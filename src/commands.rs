@@ -220,7 +220,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
             if found.is_empty() {
                 say(
                     host,
-                    &format!("No meteorites waiting to be placed within {radius} blocks."),
+                    &format!("No meteorites known within {radius} blocks."),
                 );
             }
             for (center, r, y) in found {

@@ -507,6 +507,18 @@ impl Hooks for Mod {
         meteor::chunk_loaded(&*host, event.dimension, event.chunk); // fixA: older meteorites for the compass
     }
 
+    /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
+    fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        meteor::level_load(&*host, event.dimension);
+    }
+
+    /// A `/reload`: the meteorites' biome table is built again on the overworld's next tick.
+    fn tags_updated(&self, _context: &dyn ReloadContext, event: &mut TagsUpdatedEvent) {
+        if matches!(event.cause, TagsUpdateCause::ServerDataLoad { reload: true }) {
+            meteor::tags_reloaded();
+        }
+    }
+
     fn chunk_unload(&self, _host: &mut dyn ServerHost, event: &mut ChunkUnloadEvent<'_>) {
         commands::chunk_logged(event.dimension, event.chunk, false);
     }
