@@ -204,7 +204,11 @@ fn pickup_fluid(host: &mut dyn ServerHost, level: LevelRef, t: Pos, scope: Scope
     });
     match picked {
         Ok((key, n)) => {
-            crate::storage::insert(host, scope, None, &key, n);
+            // Picked up already: what the network answers as not stored (a formation plane on it that refunds) waits
+            // in the give-back queue at this plane, never lost.
+            let stored = crate::storage::insert(host, scope, None, &key, n).clamp(0, n);
+            let (Scope::Grid(at) | Scope::Chest(at)) = scope;
+            hold(host.dimension(), at, key, n - stored);
             Pickup::PickedUp
         }
         Err(TransactionError::Aborted(p)) => p,
@@ -413,6 +417,7 @@ impl MeStorage for Formation {
             return 0;
         }
         if mode == Actionable::Modulate {
+            debug(&format!("plane: {:?} takes 1 {} to use on {:?}", self.pos, what.id(), self.target));
             self.used = Some(what.clone());
         }
         1
@@ -612,7 +617,10 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
                     refuse(dim, f.pos, before, key);
                     refund(back);
                 }
-                Use::Later => PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(PendingUse { owner: f.owner, target: f.target, back }),
+                Use::Later => {
+                    debug(&format!("plane: {:?} use of {} deferred to the level tick (source {:?})", f.pos, key.id(), back.source.map(|p| format!("{p:032x}"))));
+                    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(PendingUse { owner: f.owner, target: f.target, back });
+                }
             },
         }
     }
@@ -679,6 +687,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         mine
     };
     for u in mine {
+        debug(&format!("plane: {:?} runs its deferred use of {} on {:?}", u.back.pos, u.back.key.id(), u.target));
         let before = level.block_state(&*host, u.target);
         let open = before.and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
         let at = real(u.back.pos);
@@ -741,6 +750,7 @@ impl Drop for RefundFrame {
 
 /// A plane gives `r` back: to the storage call closing it, else at its next tick.
 fn refund(r: Refund) {
+    debug(&format!("plane: {:?} refunds {} {} ({})", r.pos, r.amount, r.key.id(), if REFUNDS.with_borrow(Vec::is_empty) { "no call open: give-back queue" } else { "to the call that took it" }));
     let left = REFUNDS.with_borrow_mut(|f| match f.last_mut() {
         Some(top) => {
             top.push(r);
@@ -768,11 +778,14 @@ pub(crate) fn settle_refunds(refunds: Vec<Refund>, key: &crate::core::AeKey, don
             rest.push(r);
         }
     }
+    if back > 0 || !rest.is_empty() {
+        debug(&format!("plane: a call that stored {done} {} answers {back} as never stored; {} refund(s) to the give-back queue", key.id(), rest.len()));
+    }
     queue_back(rest);
     back
 }
 
-/// What no `RefundFrame` answered: given back at the planes' ticks (`formation_tick`).
+/// What no `RefundFrame` answered: given back at the planes' ticks (`give_back_tick`).
 pub(crate) fn queue_back(refunds: Vec<Refund>) {
     if !refunds.is_empty() {
         GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).extend(refunds);
@@ -786,6 +799,7 @@ static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<Refund>>> = std::sync
 /// inventory of the player who put it in, when it fits there whole; else into the plane's network. What fits neither
 /// waits in `GIVE_BACK` and is tried again at the plane's ticks: nothing a use took nothing of goes on the floor.
 fn give_back(host: &mut dyn ServerHost, mut r: Refund) {
+    let (want, to) = (r.amount, r.source);
     if r.key.key_type() != crate::core::KeyType::Fluids
         && let Some(player) = r.source
         && let Some(stack) = crate::cells::stack_of(&*host, &r.key, r.amount as u32)
@@ -793,17 +807,29 @@ fn give_back(host: &mut dyn ServerHost, mut r: Refund) {
     {
         r.amount = i64::from(crate::storage::add_to_inventory(host, player, &stack));
         if r.amount <= 0 {
+            debug(&format!("plane: {:?} gives back {want} {} to player {player:032x}'s inventory", r.pos, r.key.id()));
             return;
         }
     }
     r.amount -= crate::storage::insert(host, Scope::Grid(r.pos), None, &r.key, r.amount);
+    debug(&format!("plane: {:?} gives back {want} {} (player {:?}): {} left waiting", r.pos, r.key.id(), to.map(|p| format!("{p:032x}")), r.amount.max(0)));
     if r.amount > 0 {
         queue_back(vec![r]);
     }
 }
 
-/// The formation plane's tick: what it gives back (`give_back`), once the storage call that took it has closed.
-pub(crate) fn formation_tick(host: &mut dyn ServerHost, pos: Pos) {
+/// `amount` of `key` a device at `pos` took out of the world or its network and could not store or put anywhere: it
+/// waits in the give-back queue and goes into the device's network at its next ticks (`give_back_tick`).
+pub(crate) fn hold(dim: &'static str, pos: Pos, key: crate::core::AeKey, amount: i64) {
+    if amount > 0 {
+        debug(&format!("hold: {amount} {} at {pos:?} waits to go back into the network", key.id()));
+        queue_back(vec![Refund { dim, pos, key, amount, source: None }]);
+    }
+}
+
+/// A device's tick (`devices::run_device`): what the give-back queue holds for it (`give_back`): a formation plane's
+/// refunds once the storage call that took them has closed, and what any device `hold`s.
+pub(crate) fn give_back_tick(host: &mut dyn ServerHost, pos: Pos) {
     let dim = host.dimension();
     let mine: Vec<Refund> = {
         let mut q = GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner());
@@ -959,6 +985,40 @@ mod tests {
         }
         assert_eq!(queued(lost_pos), vec![back(lost_pos, seeds(), 1)]);
         assert_eq!(outer.close(), vec![back(outer_pos, seeds(), 1)]);
+    }
+
+    /// The terminal's shift-click (`storage::quick_move`, then `settle_moves`) of 8 seeds into a network whose only
+    /// storage is a formation plane: 1 is accepted (the slot keeps 7) and taken for the use. A use that took nothing at
+    /// once is answered to that insert as never stored, so the 1 goes back to the player: all 8 accounted for, none in
+    /// the give-back queue. A use deferred to the level tick marks the plane, and the next shift-click accepts nothing.
+    #[test]
+    fn a_shift_click_into_a_plane_only_network_keeps_every_seed() {
+        use crate::grid::NetworkStorage;
+        use crate::storage::Cell;
+        let pos = [108, 64, 0];
+        let net = |f: Formation| {
+            let mut n = NetworkStorage::<Cell>::new();
+            n.mount_volatile(1, 0, Cell::Formation(f));
+            n
+        };
+        let accept = net(formation(pos)).insert(&seeds(), 8, Actionable::Simulate);
+        assert_eq!(accept, 1);
+        let in_slot = 8 - accept;
+        let frame = RefundFrame::open();
+        let mut n = net(formation(pos));
+        let took = n.insert(&seeds(), accept, Actionable::Modulate);
+        assert_eq!(took, 1);
+        let Some(Cell::Formation(f)) = n.unmount(1) else { panic!("the plane was mounted") };
+        assert_eq!(f.used, Some(seeds()));
+        // close_formation: Use::Refused gives it back to the open call.
+        refund(back(pos, seeds(), 1));
+        let stored = took - settle_refunds(frame.close(), &seeds(), took);
+        assert_eq!(stored, 0);
+        assert_eq!(in_slot + (accept - stored), 8);
+        assert!(queued(pos).is_empty());
+        let mut f = formation(pos);
+        f.pending = true;
+        assert_eq!(net(f).insert(&seeds(), 8, Actionable::Simulate), 0);
     }
 
     /// A plane with a use waiting is pending until its level's tick takes it.
