@@ -773,11 +773,6 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) {
-            knife::pressed(host, event.screen, event.button);
-            event.cancelled = true;
-            return Flow::Cancel;
-        }
         if tool::is_open(host) {
             if tool::pressed(host, event.screen, event.button) {
                 event.cancelled = true;
@@ -817,10 +812,6 @@ impl Hooks for Mod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if knife::is_open(host) {
-            knife::draw(host, event.draw, event.screen);
-            return;
-        }
         if tool::is_open(host) {
             tool::draw(host, event.draw, event.screen);
             return;

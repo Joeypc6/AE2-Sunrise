@@ -883,8 +883,8 @@ fn take_inbox(player: u128) -> Vec<Vec<u8>> {
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128, tick: u64) {
     for msg in take_inbox(player) {
         let text = String::from_utf8_lossy(&msg).to_string();
-        // A close always goes through; the rest is rate limited as the terminals' clicks.
-        if !text.starts_with("kclose") && !crate::storage::rate_ok(player) {
+        // Rate limited as the terminals' clicks.
+        if !crate::storage::rate_ok(player) {
             continue;
         }
         if let Some(rest) = text.strip_prefix("wheel ") {
@@ -931,28 +931,24 @@ pub(crate) fn forget_all() {
     crate::knife::forget_all();
 }
 
-/// The server's messages: the compass's needle, the knife's screen.
-pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+/// The server's messages: the compass's needle.
+pub(crate) fn from_server(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     if channel != NET_TOOLS {
         return false;
     }
     let text = String::from_utf8_lossy(data).to_string();
     let w: Vec<&str> = text.split_whitespace().collect();
-    match w.first().copied() {
-        Some("compass") => {
-            let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
-            let v = match w.get(1).copied() {
-                Some("here") => (Needle::Here, [0, 0]),
-                Some("none") | None => (Needle::None, [0, 0]),
-                _ => match (n(1), n(2), n(3), n(4)) {
-                    (Some(a), Some(b), Some(c), Some(d)) => (Needle::Toward([c, d]), [a, b]),
-                    _ => (Needle::None, [0, 0]),
-                },
-            };
-            *NEEDLE.lock().unwrap_or_else(|e| e.into_inner()) = v;
-        }
-        Some(k) if k.starts_with('k') => crate::knife::from_server(host, &text),
-        _ => {}
+    if w.first().copied() == Some("compass") {
+        let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
+        let v = match w.get(1).copied() {
+            Some("here") => (Needle::Here, [0, 0]),
+            Some("none") | None => (Needle::None, [0, 0]),
+            _ => match (n(1), n(2), n(3), n(4)) {
+                (Some(a), Some(b), Some(c), Some(d)) => (Needle::Toward([c, d]), [a, b]),
+                _ => (Needle::None, [0, 0]),
+            },
+        };
+        *NEEDLE.lock().unwrap_or_else(|e| e.into_inner()) = v;
     }
     true
 }
@@ -973,7 +969,6 @@ pub(crate) fn send(host: &mut dyn ClientHost, msg: &str) {
 }
 
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
-    crate::knife::client_tick(host);
     let out = std::mem::take(&mut *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for m in out {
         send(host, &m);
@@ -994,10 +989,7 @@ pub(crate) fn register(r: &mut dyn Registrar) {
     r.item_part(k, crate::cannon::Cannon);
     let k = r.item_key(crate::tool_cells::APPLICATOR);
     r.item_part(k, crate::applicator::Applicator);
-    for knife in crate::knife::KNIVES {
-        let k = r.item_key(knife);
-        r.item_part(k, crate::knife::Knife);
-    }
+    crate::knife::register(r);
     crate::paint::register(r);
 }
 
