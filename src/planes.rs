@@ -298,7 +298,7 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
     let tool = breaking_tool(&*host, fields);
     // ItemPickupStrategy.obtainBlockDrops: rolled with the owner's fake player as the breaker; everything it would
     // drop must fit, else nothing is broken.
-    let breaker = host.fake_player(level, owner_of(Some(&fields.nbt)), "[AE2]").map(|p| p.entity());
+    let breaker = fake_for(host, level, owner_of(Some(&fields.nbt))).map(|p| p.entity());
     let Ok(Some(drops)) = level.block_drops(host, t, tool.as_ref(), breaker) else { return worked };
     let keys: Vec<(crate::core::AeKey, i64)> = drops.iter().map(|d| (crate::cells::key_of(&*host, d), i64::from(d.count()))).collect();
     if keys.iter().any(|(k, n)| crate::storage::simulate(host, scope, None, k, *n, true) < *n) {
@@ -370,11 +370,14 @@ pub(crate) struct Formation {
     thrown: Vec<(crate::core::AeKey, i64)>,
     /// The UUID its fake player acts as (`owner_of`).
     owner: u128,
+    /// A use it took an item for is still waiting for its level's tick (`PENDING`): nothing more is taken until
+    /// that use has run (Java's use ran at once and blocked the plane while the block in front can't be replaced).
+    pending: bool,
 }
 
 impl MeStorage for Formation {
     fn insert(&mut self, what: &crate::core::AeKey, amount: i64, mode: Actionable) -> i64 {
-        if !self.filter.allows(what) || amount < 1 {
+        if !self.filter.allows(what) || amount < 1 || self.pending {
             return 0;
         }
         if what.key_type() == crate::core::KeyType::Fluids {
@@ -446,7 +449,8 @@ pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devi
         let nbt = crate::bus::nbt_at(&*host, level, *pos);
         let drop_items = nbt.as_ref().is_some_and(|n| nbt_i64(n, "drop_items") != 0);
         let owner = owner_of(nbt.as_ref());
-        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new(), owner }));
+        let pending = is_pending(dim, *pos);
+        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new(), owner, pending }));
     }
     out
 }
@@ -483,38 +487,97 @@ fn refuse(dim: &'static str, pos: Pos, at: Option<BlockState>, key: &crate::core
 /// (Platform.getFakePlayer with null). Every plane's fake player has the `[AE2]` profile name.
 const FAKE_UUID: u128 = 0x60C1_73A5_E1E6_4B87_85B1_272C_E424_521D;
 
-/// ItemPlacementStrategy.placeInWorld with Place Block on: the plane's fake player, at the plane and turned as
-/// Platform.configurePlayer turns it, uses `stack` on the block in front as PlaneDirectionalPlaceContext describes the
-/// click: the hit at that block's bottom centre on the face towards the plane, the nearest look DOWN (pitch 90), the
-/// horizontal direction the plane's facing (NORTH for up and down). Whether the stack was used (it shrank or went).
-fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, owner: u128, at: Pos, step: Pos, target: Pos, stack: ItemStack) -> bool {
-    let Some(fake) = host.fake_player(level, owner, "[AE2]") else { return false };
+/// Platform.getFakePlayer(level, owner): the plane's fake player, with its owner's UUID. Java's FakePlayer takes the
+/// owner's profile whether they are on or not; Sunrise makes no fake with the UUID of a player who is on (nor the single
+/// player world's own player), so then AE2's default fake player acts instead, as for a plane placed with no player.
+/// None while a player's turn runs (Sunrise hands out no fake player then).
+fn fake_for(host: &mut dyn ServerHost, level: LevelRef, owner: u128) -> Option<PlayerRef> {
+    host.fake_player(level, owner, "[AE2]").or_else(|| if owner == FAKE_UUID { None } else { host.fake_player(level, FAKE_UUID, "[AE2]") })
+}
+
+/// Platform.configurePlayer(player, facing, plane): the fake player's eye, yaw and pitch for a plane at `at` facing
+/// `step`. Java's yaw (EAST -90, NORTH 180, SOUTH 0, WEST 90) and its look DOWN for up and down; sideways it looks
+/// DOWN too (pitch 90), as PlaneDirectionalPlaceContext's getNearestLookingDirection answers DOWN, and up and down turn
+/// NORTH, its getHorizontalDirection for them. The eye is where its standing body (1.8 tall, its eye 1.62 up) stays
+/// clear of the block in front (Java's FakePlayer is in no level and is in nothing's way): over the plane's centre,
+/// raised by the eye height sideways and down.
+fn fake_pose(at: Pos, step: Pos) -> ([f64; 3], f32, f32) {
     let yaw = match step {
         [1, 0, 0] => -90.0,
         [-1, 0, 0] => 90.0,
         [0, 0, 1] => 0.0,
         _ => 180.0,
     };
-    // The eye where the fake's standing body (1.8 tall, its eye 1.62 up) stays clear of the block in front.
     let (cx, cz) = (f64::from(at[0]) + 0.5, f64::from(at[2]) + 0.5);
     let eye_y = match step[1] {
         1 => f64::from(at[1]) + 0.8,
         -1 => f64::from(at[1]) + 1.62,
         _ => f64::from(at[1]) + 0.5 + 1.62,
     };
+    ([cx, eye_y, cz], yaw, 90.0)
+}
+
+/// What became of a plane's use of an item on the block in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// The item was used up (Java's `is` shrank).
+    Used,
+    /// The use ran and took nothing (Java's placeInWorld answers 0): refused while that block stays.
+    Refused,
+    /// The fake player can't act here: Sunrise hands out no fake player during a player's turn, and refuses its action
+    /// as `Busy` then and inside an open transaction. The use waits for the level's tick (`PENDING`).
+    Later,
+}
+
+/// `maxStorage - is.getCount()` for the one item a plane uses: used when the hand is empty afterwards or holds another
+/// item (a use that shrank the stack and handed back its result).
+fn used_up(before: &str, held: Option<(&str, u32)>) -> bool {
+    match held {
+        None => true,
+        Some((id, n)) => id != before || n == 0,
+    }
+}
+
+/// An action Sunrise refused before running it: `Busy` and `Stale` (a player's turn, an open transaction, a fake gone
+/// since) wait for the level's tick; out of reach, protected, or an invalid target, setup or stack is a use that took
+/// nothing.
+fn refused_action(e: &ActionRefused) -> Use {
+    match e {
+        ActionRefused::Busy | ActionRefused::Stale => Use::Later,
+        _ => Use::Refused,
+    }
+}
+
+/// ItemPlacementStrategy.placeInWorld with Place Block on: the plane's fake player, at the plane and turned as
+/// Platform.configurePlayer turns it (`fake_pose`), uses `stack` on the block in front as PlaneDirectionalPlaceContext
+/// describes the click: that block clicked (it can be replaced, so a block item places there), the hit at its bottom
+/// centre on the face towards the plane, no secondary use.
+fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, owner: u128, at: Pos, step: Pos, target: Pos, stack: ItemStack) -> Use {
+    let Some(fake) = fake_for(host, level, owner) else {
+        debug(&format!("plane: no fake player for {owner:032x} at {at:?} now"));
+        return Use::Later;
+    };
+    let (eye, yaw, pitch) = fake_pose(at, step);
     let hit = BlockHit::new([f64::from(target[0]) + 0.5, f64::from(target[1]), f64::from(target[2]) + 0.5], [-step[0], -step[1], -step[2]], false);
-    let before = stack.clone();
-    let setup = PlayerActionSetup::new(Some(stack), [cx, eye_y, cz], yaw, 90.0, false);
+    let before = crate::cells::sid(&stack);
+    let setup = PlayerActionSetup::new(Some(stack), eye, yaw, pitch, false);
     match fake.perform_action_scoped(host, PlayerAction::UseOn { hand: Hand::Main, pos: target, hit }, setup) {
-        // `maxStorage - is.getCount()`: what is left in the hand afterwards is put away (setItemInHand EMPTY).
-        Ok(r) => r.held.is_none_or(|h| h != before),
-        Err(_) => false,
+        Ok(r) => {
+            let used = used_up(before, r.held.as_ref().map(|h| (crate::cells::sid(h), h.count())));
+            debug(&format!("plane: {before} used on {target:?}: {:?}, used {used}", r.outcome));
+            if used { Use::Used } else { Use::Refused }
+        }
+        Err(e) => {
+            debug(&format!("plane: {before} on {target:?} refused: {e:?}"));
+            refused_action(&e)
+        }
     }
 }
 
 /// A closed formation plane: the block (or fluid) it took goes in front, the items it took are thrown out.
 pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
     let Some(level) = here(&*host) else { return };
+    let dim = host.dimension();
     // FluidPlacementStrategy: BucketItem.emptyContents (`level_place_fluid`): the source into air or a block it
     // replaces, into a block that takes it (waterlogging), or hissing away where water evaporates. Not where the same
     // fluid's source already is (canPlace). A fluid it can't place goes back and is refused while the block stays.
@@ -527,20 +590,30 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
         let placed = !same
             && host.fluid_key(key.id()).is_some_and(|k| matches!(host.transaction(|host, tx| level.place_fluid(host, f.target, k, None, false, tx).map_err(|_| ())), Ok(true)));
         if !placed {
-            refuse(host.dimension(), f.pos, before, key);
-            give_back(host.dimension(), f.pos, key.clone(), 1000);
+            refuse(dim, f.pos, before, key);
+            refund(Refund { dim, pos: f.pos, key: key.clone(), amount: 1000, source: None });
         }
     }
-    if let Some(key) = &f.used
-        && let Some(stack) = crate::cells::stack_of(&*host, key, 1)
-    {
+    if let Some(key) = &f.used {
+        // Who put it in, if a player's action did (a terminal's shift-click): where a use that waited and took nothing
+        // gives it back (Java left it in their inventory).
+        let acting = host.players().acting_player();
+        let source = acting.and_then(|p| p.entity().uuid(host));
+        let back = Refund { dim, pos: f.pos, key: key.clone(), amount: 1, source };
         let at = real(f.pos);
         let step = [f.target[0] - at[0], f.target[1] - at[1], f.target[2] - at[2]];
         let before = level.block_state(&*host, f.target);
-        if !use_on_front(host, level, f.owner, at, step, f.target, stack) {
-            // Nothing was placed: refused while that block stays, and the item goes back to the network.
-            refuse(host.dimension(), f.pos, before, key);
-            give_back(host.dimension(), f.pos, key.clone(), 1);
+        match crate::cells::stack_of(&*host, key, 1) {
+            // An item the host can't make a stack of is never used: back where it came from.
+            None => refund(back),
+            Some(stack) => match use_on_front(host, level, f.owner, at, step, f.target, stack) {
+                Use::Used => {}
+                Use::Refused => {
+                    refuse(dim, f.pos, before, key);
+                    refund(back);
+                }
+                Use::Later => PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(PendingUse { owner: f.owner, target: f.target, back }),
+            },
         }
     }
     // ItemPlacementStrategy.spawnItemEntity: from the plane's own block, just past its face along its facing (0.525 and
@@ -566,39 +639,336 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
     }
 }
 
-/// Items a plane took for a use that placed nothing, put back into its network at its next tick (not while the
-/// storage call that took them is still closing).
-static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<(&'static str, Pos, crate::core::AeKey, i64)>>> = std::sync::LazyLock::new(Default::default);
-
-fn give_back(dim: &'static str, pos: Pos, key: crate::core::AeKey, amount: i64) {
-    GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, key, amount));
+/// An item (or fluid) a plane took and gives back: its plane, and the player whose action put it in, if one did.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Refund {
+    dim: &'static str,
+    pos: Pos,
+    key: crate::core::AeKey,
+    amount: i64,
+    source: Option<u128>,
 }
 
-/// The formation plane's tick: what it took back into its network (Java's placeInWorld answered 0 and never took it);
-/// an item that doesn't fit is dropped at the plane, a fluid that doesn't fit is kept for the next tick.
+/// A use a plane took an item for where its fake player couldn't act (`Use::Later`), run at its level's tick.
+struct PendingUse {
+    owner: u128,
+    target: Pos,
+    back: Refund,
+}
+
+static PENDING: std::sync::LazyLock<std::sync::Mutex<Vec<PendingUse>>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether the plane at `pos` has a use waiting for its level's tick.
+fn is_pending(dim: &'static str, pos: Pos) -> bool {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| u.back.dim == dim && u.back.pos == pos)
+}
+
+/// The formation planes' uses that waited for this level's tick (`level_tick_post`, where Sunrise lets a fake player
+/// act), each run as it would have when its item was taken. One that takes nothing is refused while the block in front
+/// stays, and its item goes back (`give_back`); one whose block in front can no longer be replaced (Java's plane would
+/// have been blocked and taken nothing), or whose fake player still can't act, goes back unrefused.
+pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
+    let dim = host.dimension();
+    let mine: Vec<PendingUse> = {
+        let mut q = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            return;
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|u| u.back.dim == dim);
+        *q = rest;
+        mine
+    };
+    for u in mine {
+        let before = level.block_state(&*host, u.target);
+        let open = before.and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
+        let at = real(u.back.pos);
+        let step = [u.target[0] - at[0], u.target[1] - at[1], u.target[2] - at[2]];
+        let used = match crate::cells::stack_of(&*host, &u.back.key, 1) {
+            Some(stack) if open => use_on_front(host, level, u.owner, at, step, u.target, stack),
+            _ => Use::Later,
+        };
+        match used {
+            Use::Used => {}
+            Use::Refused => {
+                refuse(dim, u.back.pos, before, &u.back.key);
+                give_back(host, u.back);
+            }
+            Use::Later => give_back(host, u.back),
+        }
+    }
+}
+
+thread_local! {
+    /// The storage calls open now, innermost last, each with what its planes gave back (`RefundFrame`).
+    static REFUNDS: std::cell::RefCell<Vec<Vec<Refund>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A storage call's collection of what its formation planes give back as they close (`storage::with_storage_in`):
+/// `storage::insert` answers it as never taken, so it stays where it came from, as Java's placeInWorld answering 0
+/// left it. What a call doesn't answer goes back through `give_back` at the plane's tick, also if the call unwinds.
+pub(crate) struct RefundFrame {
+    depth: usize,
+    open: bool,
+}
+
+impl RefundFrame {
+    pub(crate) fn open() -> Self {
+        let depth = REFUNDS.with_borrow_mut(|f| {
+            f.push(Vec::new());
+            f.len() - 1
+        });
+        Self { depth, open: true }
+    }
+
+    /// What the planes gave back while it was the innermost call.
+    pub(crate) fn close(mut self) -> Vec<Refund> {
+        self.open = false;
+        Self::pop(self.depth)
+    }
+
+    fn pop(depth: usize) -> Vec<Refund> {
+        REFUNDS.with_borrow_mut(|f| if f.len() > depth { f.drain(depth..).flatten().collect() } else { Vec::new() })
+    }
+}
+
+impl Drop for RefundFrame {
+    fn drop(&mut self) {
+        if self.open {
+            queue_back(Self::pop(self.depth));
+        }
+    }
+}
+
+/// A plane gives `r` back: to the storage call closing it, else at its next tick.
+fn refund(r: Refund) {
+    let left = REFUNDS.with_borrow_mut(|f| match f.last_mut() {
+        Some(top) => {
+            top.push(r);
+            None
+        }
+        None => Some(r),
+    });
+    if let Some(r) = left {
+        queue_back(vec![r]);
+    }
+}
+
+/// Of the `done` of `key` a storage call stored, how much its planes gave back (never taken: the caller keeps it); the
+/// rest of what they gave back (another key, or more than the call stored) goes back at their next tick.
+pub(crate) fn settle_refunds(refunds: Vec<Refund>, key: &crate::core::AeKey, done: i64) -> i64 {
+    let mut back = 0;
+    let mut rest = Vec::new();
+    for mut r in refunds {
+        if r.key == *key && back < done {
+            let n = r.amount.min(done - back);
+            back += n;
+            r.amount -= n;
+        }
+        if r.amount > 0 {
+            rest.push(r);
+        }
+    }
+    queue_back(rest);
+    back
+}
+
+/// What no `RefundFrame` answered: given back at the planes' ticks (`formation_tick`).
+pub(crate) fn queue_back(refunds: Vec<Refund>) {
+    if !refunds.is_empty() {
+        GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).extend(refunds);
+    }
+}
+
+/// Items and fluids planes took and give back after the storage call that took them closed.
+static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<Refund>>> = std::sync::LazyLock::new(Default::default);
+
+/// An item or fluid a plane gives back, nearest first to where Java left it (Java never took it): an item into the
+/// inventory of the player who put it in, when it fits there whole; else into the plane's network. What fits neither
+/// waits in `GIVE_BACK` and is tried again at the plane's ticks: nothing a use took nothing of goes on the floor.
+fn give_back(host: &mut dyn ServerHost, mut r: Refund) {
+    if r.key.key_type() != crate::core::KeyType::Fluids
+        && let Some(player) = r.source
+        && let Some(stack) = crate::cells::stack_of(&*host, &r.key, r.amount as u32)
+        && crate::storage::inventory_room(host, player, &stack) >= stack.count()
+    {
+        r.amount = i64::from(crate::storage::add_to_inventory(host, player, &stack));
+        if r.amount <= 0 {
+            return;
+        }
+    }
+    r.amount -= crate::storage::insert(host, Scope::Grid(r.pos), None, &r.key, r.amount);
+    if r.amount > 0 {
+        queue_back(vec![r]);
+    }
+}
+
+/// The formation plane's tick: what it gives back (`give_back`), once the storage call that took it has closed.
 pub(crate) fn formation_tick(host: &mut dyn ServerHost, pos: Pos) {
     let dim = host.dimension();
-    let mine: Vec<(crate::core::AeKey, i64)> = {
+    let mine: Vec<Refund> = {
         let mut q = GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner());
         if q.is_empty() {
             return;
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|(d, p, _, _)| *d == dim && *p == pos);
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|r| r.dim == dim && r.pos == pos);
         *q = rest;
-        mine.into_iter().map(|(_, _, k, n)| (k, n)).collect()
+        mine
     };
-    for (key, n) in mine {
-        let left = n - crate::storage::insert(host, Scope::Grid(pos), None, &key, n);
-        if left <= 0 {
-            continue;
+    for r in mine {
+        give_back(host, r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::AeKey;
+
+    fn seeds() -> AeKey {
+        AeKey::item("minecraft:wheat_seeds", "", 0, 0)
+    }
+
+    fn back(pos: Pos, key: AeKey, amount: i64) -> Refund {
+        Refund { dim: "test:planes", pos, key, amount, source: None }
+    }
+
+    fn queued(pos: Pos) -> Vec<Refund> {
+        GIVE_BACK.lock().unwrap().iter().filter(|r| r.pos == pos).cloned().collect()
+    }
+
+    fn formation(pos: Pos) -> Formation {
+        Formation {
+            pos,
+            target: add(pos, [1, 0, 0]),
+            open: true,
+            refused: Default::default(),
+            filter: Default::default(),
+            can_throw: true,
+            drop_items: false,
+            placed: None,
+            used: None,
+            thrown: Vec::new(),
+            owner: FAKE_UUID,
+            pending: false,
         }
-        if key.key_type() == crate::core::KeyType::Fluids {
-            give_back(dim, pos, key, left);
-        } else if let Some(level) = here(&*host)
-            && let Some(stack) = crate::cells::stack_of(&*host, &key, left as u32)
+    }
+
+    /// Platform.configurePlayer's yaw for each facing (EAST -90, NORTH 180, SOUTH 0, WEST 90), up and down turned
+    /// NORTH (PlaneDirectionalPlaceContext.getHorizontalDirection), always looking DOWN, the eye over the plane's centre.
+    #[test]
+    fn the_fake_player_turns_as_configure_player() {
+        let at = [10, 64, -3];
+        let (eye, yaw, pitch) = fake_pose(at, [1, 0, 0]);
+        assert_eq!((eye, yaw, pitch), ([10.5, 64.5 + 1.62, -2.5], -90.0, 90.0));
+        assert_eq!(fake_pose(at, [-1, 0, 0]).1, 90.0);
+        assert_eq!(fake_pose(at, [0, 0, 1]).1, 0.0);
+        assert_eq!(fake_pose(at, [0, 0, -1]).1, 180.0);
+        assert_eq!(fake_pose(at, [0, 1, 0]).1, 180.0);
+        assert_eq!(fake_pose(at, [0, -1, 0]).1, 180.0);
+        // Its standing body (eye 1.62 up, 1.8 tall) never reaches into the block it uses the item on.
+        for step in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]] {
+            let (eye, _, _) = fake_pose(at, step);
+            let (feet, head) = (eye[1] - 1.62, eye[1] - 1.62 + 1.8);
+            let target = add(at, step);
+            let (lo, hi) = (f64::from(target[1]), f64::from(target[1]) + 1.0);
+            let overlaps_y = feet < hi && head > lo;
+            let overlaps_xz = (eye[0] - 0.3 < f64::from(target[0]) + 1.0 && eye[0] + 0.3 > f64::from(target[0]))
+                && (eye[2] - 0.3 < f64::from(target[2]) + 1.0 && eye[2] + 0.3 > f64::from(target[2]));
+            assert!(!(overlaps_y && overlaps_xz), "facing {step:?}: the body is in the way");
+        }
+    }
+
+    /// `maxStorage - is.getCount()`: a seed planted leaves an empty hand; one that stays (or comes back the same) took
+    /// nothing; a use that handed back another item shrank the stack.
+    #[test]
+    fn a_use_counts_when_the_item_left_the_hand() {
+        assert!(used_up("minecraft:wheat_seeds", None));
+        assert!(!used_up("minecraft:wheat_seeds", Some(("minecraft:wheat_seeds", 1))));
+        assert!(used_up("minecraft:glass_bottle", Some(("minecraft:potion", 1))));
+    }
+
+    /// A use Sunrise wouldn't run in a player's turn or an open transaction waits for the level's tick; one it refused
+    /// for the place itself took nothing.
+    #[test]
+    fn a_busy_fake_player_waits_for_the_level_tick() {
+        assert_eq!(refused_action(&ActionRefused::Busy), Use::Later);
+        assert_eq!(refused_action(&ActionRefused::Stale), Use::Later);
+        assert_eq!(refused_action(&ActionRefused::OutOfReach), Use::Refused);
+        assert_eq!(refused_action(&ActionRefused::Protected), Use::Refused);
+    }
+
+    /// ItemPlacementStrategy.placeInWorld: one item a call; none of an item refused at this block; none at all while a
+    /// use it took an item for still waits.
+    #[test]
+    fn the_plane_takes_one_item_a_call_and_none_while_a_use_waits() {
+        let mut f = formation([0, 64, 0]);
+        assert_eq!(f.insert(&seeds(), 8, Actionable::Simulate), 1);
+        assert_eq!(f.insert(&seeds(), 8, Actionable::Modulate), 1);
+        assert_eq!(f.insert(&seeds(), 8, Actionable::Modulate), 0);
+        let mut f = formation([0, 64, 0]);
+        f.refused.insert(seeds());
+        assert_eq!(f.insert(&seeds(), 8, Actionable::Modulate), 0);
+        assert_eq!(f.insert(&AeKey::item("minecraft:torch", "", 0, 0), 8, Actionable::Modulate), 1);
+        let mut f = formation([0, 64, 0]);
+        f.pending = true;
+        assert_eq!(f.insert(&seeds(), 8, Actionable::Modulate), 0);
+        assert_eq!(f.insert(&AeKey::fluid("minecraft:water", ""), 1000, Actionable::Modulate), 0);
+    }
+
+    /// A refused item given back while the storage call that took it is open is that call's to answer (the caller
+    /// keeps it, as Java's placeInWorld answering 0 left it); with no call open it waits for the plane's tick.
+    #[test]
+    fn a_refused_item_goes_back_to_the_call_that_took_it() {
+        let pos = [101, 64, 0];
+        let frame = RefundFrame::open();
+        refund(back(pos, seeds(), 1));
+        let got = frame.close();
+        assert_eq!(got, vec![back(pos, seeds(), 1)]);
+        assert_eq!(settle_refunds(got, &seeds(), 1), 1);
+        assert!(queued(pos).is_empty());
+
+        let pos = [102, 64, 0];
+        refund(back(pos, seeds(), 1));
+        assert_eq!(queued(pos), vec![back(pos, seeds(), 1)]);
+    }
+
+    /// Only the inserted key, and no more than the call stored, is answered; the rest waits for the plane's tick.
+    #[test]
+    fn a_call_answers_only_what_it_stored() {
+        let pos = [103, 64, 0];
+        let torch = AeKey::item("minecraft:torch", "", 0, 0);
+        let got = vec![back(pos, seeds(), 2), back(pos, torch.clone(), 1)];
+        assert_eq!(settle_refunds(got, &seeds(), 1), 1);
+        let mut left = queued(pos);
+        left.sort_by(|a, b| a.key.id().cmp(b.key.id()));
+        assert_eq!(left, vec![back(pos, torch, 1), back(pos, seeds(), 1)]);
+    }
+
+    /// A nested storage call collects what its own planes give back; an unwound call's refunds wait for the tick.
+    #[test]
+    fn nested_calls_collect_their_own_refunds() {
+        let (outer_pos, inner_pos, lost_pos) = ([104, 64, 0], [105, 64, 0], [106, 64, 0]);
+        let outer = RefundFrame::open();
+        let inner = RefundFrame::open();
+        refund(back(inner_pos, seeds(), 1));
+        assert_eq!(inner.close(), vec![back(inner_pos, seeds(), 1)]);
+        refund(back(outer_pos, seeds(), 1));
         {
-            let at = real(pos);
-            let _ = level.spawn_item(host, f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5, stack, 10);
+            let _dropped = RefundFrame::open();
+            refund(back(lost_pos, seeds(), 1));
         }
+        assert_eq!(queued(lost_pos), vec![back(lost_pos, seeds(), 1)]);
+        assert_eq!(outer.close(), vec![back(outer_pos, seeds(), 1)]);
+    }
+
+    /// A plane with a use waiting is pending until its level's tick takes it.
+    #[test]
+    fn a_waiting_use_marks_its_plane() {
+        let pos = [107, 64, 0];
+        assert!(!is_pending("test:planes", pos));
+        PENDING.lock().unwrap().push(PendingUse { owner: FAKE_UUID, target: add(pos, [1, 0, 0]), back: back(pos, seeds(), 1) });
+        assert!(is_pending("test:planes", pos));
+        assert!(!is_pending("test:other", pos));
+        PENDING.lock().unwrap().retain(|u| u.back.pos != pos);
     }
 }
