@@ -272,6 +272,10 @@ impl ResourceHandler<ItemResource> for ChargerItems {
 /// ChargerBlock.useItemOn / useWithoutItem: what's in it comes out to the player; else one of the held item goes in.
 pub(crate) fn charger_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let level = here(&*host)?;
+    // ChargerBlock.onActivated: PASS while sneaking (isInAlternateUseMode).
+    if sneaking(&*host, click.player) {
+        return None;
+    }
     let be = host.block_entity(level, click.pos)?;
     let inside = be.item_slot(&*host, 0).ok().flatten();
     let player = host.player(click.player)?;
@@ -297,6 +301,16 @@ pub(crate) fn charger_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> 
         let _ = LivingRef::new(e).set_hand_item(host, click.hand, with_count(&held, held.count() - 1));
     }
     Some(InteractionResult::SuccessServer)
+}
+
+/// Whether `charger_use` takes a click (read on either side, the client's prediction): not sneaking, and the
+/// charger gives back what it holds or takes what it charges.
+pub(crate) fn charger_takes(host: &dyn Host, level: LevelRef, click: &BlockClick<'_>) -> bool {
+    if sneaking(host, click.player) {
+        return false;
+    }
+    let inside = host.block_entity(level, click.pos).and_then(|b| b.item_slot(host, 0).ok().flatten());
+    inside.is_some() || click.stack.is_some_and(|s| chargeable(host, sid(s)))
 }
 
 /// ChargerBlockEntity.doWork, every 10 ticks (TickRates.Charger): a powered item charges from the buffer, then the
@@ -620,17 +634,23 @@ pub(crate) struct ChargerBlock;
 #[mod_api::sunrise_part]
 impl BlockPart for ChargerBlock {
     fn use_item_on(&self, side: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
-        // Server-only, as before the hook fired on both sides.
-        let HostSide::Server(host) = side else { return None };
+        // The client answers as the server will (`charger_takes`), so a taken click never predicts the held block.
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(crate::devices::predict_use(&*h, event.click)),
+        };
         // An item the charger doesn't take goes on to its own use (ChargerBlock.useItemOn's PASS): a crank or any block
         // is placed against the charger, as in AE2. Without an answer the beacon template's default would end the click.
         Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
     fn use_without_item(&self, side: HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
-        // Server-only, as before the hook fired on both sides.
-        let HostSide::Server(host) = side else { return None };
-        charger_use(host, event.click)
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(crate::devices::predict_use(&*h, event.click)),
+        };
+        // Never the beacon template's use: nothing to give back or take passes.
+        Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 }
 

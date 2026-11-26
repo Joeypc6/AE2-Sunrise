@@ -305,6 +305,10 @@ pub(crate) fn wap_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opti
     if crate::net::block_id(&*host, level, click.pos) != WAP {
         return None;
     }
+    // WirelessAccessPointBlock.use: not while sneaking (isInAlternateUseMode).
+    if sneaking(&*host, click.player) {
+        return None;
+    }
     let entity = host.block_entity(level, click.pos)?;
     let player = host.player(click.player)?;
     let _ = player.open_menu(host, entity);

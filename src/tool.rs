@@ -37,23 +37,20 @@ impl ItemPart for NetworkTool {
     }
 }
 
-/// polish: a controller used with an empty main hand (not sneaking) shows its network's status, as upstream's
-/// controller screen did; the same screen as the network tool's.
+/// ControllerBlock.onActivated: the controller's network status (NetworkStatusMenu.CONTROLLER_TYPE, the same screen as
+/// the network tool's), with whatever the hand holds and sneaking or not (the game skips the block for a sneaking
+/// player holding an item); the main hand is asked first and takes it.
 pub(crate) fn controller_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
-    if click.stack.is_some() || click.hand != Hand::Main {
+    if click.hand != Hand::Main {
         return None;
     }
     let level = here(&*host)?;
     if crate::net::block_id(&*host, level, click.pos) != "ae2:controller" {
         return None;
     }
-    let player = host.player(click.player)?;
-    let e = player.entity();
-    if e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false) {
-        return None;
+    if let Some(lines) = status_lines(host.dimension(), click.pos) {
+        let _ = crate::util::send_to_player(host, click.player, NET_STATUS, lines.join("\n").as_bytes());
     }
-    let lines = status_lines(host.dimension(), click.pos)?;
-    let _ = crate::util::send_to_player(host, click.player, NET_STATUS, lines.join("\n").as_bytes());
     Some(InteractionResult::SuccessServer)
 }
 

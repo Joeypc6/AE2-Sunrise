@@ -1292,6 +1292,12 @@ fn p2p_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: 
 
 /// The tunnel kind an item attunes a tunnel to (AE2's `ae2:p2p_attunements/*` tags, and InitP2PAttunements' items
 /// with an energy or fluid storage).
+/// Whether `p2p_use` takes a click on tunnel `block` with `stack` (read on either side): a memory card, or an item
+/// that attunes it to another kind.
+pub(crate) fn p2p_takes(host: &dyn Host, stack: &ItemStack, block: &str) -> bool {
+    sid(stack) == "ae2:memory_card" || attunement(host, stack).is_some_and(|kind| kind != block)
+}
+
 fn attunement(host: &dyn Host, stack: &ItemStack) -> Option<&'static str> {
     let item = sid(stack);
     for kind in P2P_KINDS {
