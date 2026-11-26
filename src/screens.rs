@@ -1172,9 +1172,10 @@ pub(crate) fn from_server(host: &dyn ClientHost, channel: &str, data: &[u8]) {
                 // A terminal opened: AE2's terminal settings, the search box focused, the last search kept or not.
                 let s = crate::config::config().settings;
                 // Back from a sub-menu (AEBaseMenu.isReturnedFromSubScreen): MEStorageScreen.init puts the
-                // remembered search back and leaves JEI's alone; the port keeps the list's scroll too.
+                // remembered search back and leaves JEI's alone; the list starts at its top (a new screen's scroll bar).
                 if take_returning() {
                     c.search_focus = s[crate::config::S_AUTO_FOCUS] && !s[crate::config::S_EXTERNAL_SEARCH];
+                    c.scroll = 0;
                     c.tag_hits.clear();
                     opened = true;
                     continue;
