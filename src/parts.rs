@@ -1365,9 +1365,10 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
     let player = click.player;
     let e = host.player(player)?.entity();
     let sneaking = e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false);
-    let say = |host: &mut dyn ServerHost, t: &str| {
+    // MemoryCardItem.notifyUser: PlayerMessages' line on the action bar.
+    let say = |host: &mut dyn ServerHost, key: &str| {
         if let Some(p) = host.player(player) {
-            let _ = p.action_bar(host, Text::literal(t));
+            let _ = p.action_bar(host, Text::translate(key, Vec::new()));
         }
     };
     let own = crate::bus::nbt_at(&*host, level, pos).unwrap_or_default();
@@ -1385,7 +1386,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
             d.remove(&java("ae2:p2p_freq"));
         });
         replace_held(host, player, &stack, card);
-        say(host, "Settings saved to memory card.");
+        say(host, "chat.ae2.SavedSettings");
         debug(&format!("memory card: saved {block} at {pos:?}"));
         return Some(InteractionResult::SuccessServer);
     }
@@ -1394,7 +1395,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
         return None;
     };
     if from.to_string_lossy() != menu {
-        say(host, "Invalid memory card settings for this machine.");
+        say(host, "chat.ae2.InvalidMachine");
         return Some(InteractionResult::SuccessServer);
     }
     let mut out = own;
@@ -1409,7 +1410,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
         }
     }
     crate::bus::set_nbt_at(host, level, pos, out);
-    say(host, "Settings loaded from memory card.");
+    say(host, "chat.ae2.LoadedSettings");
     debug(&format!("memory card: loaded onto {block} at {pos:?}"));
     Some(InteractionResult::SuccessServer)
 }
@@ -1420,16 +1421,24 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
     let dim = host.dimension();
     let player = click.player;
     let (freq, output) = crate::net::p2p_info(dim, pos).map_or((0, false), |i| (i.freq, i.output));
-    let say = |host: &mut dyn ServerHost, t: String| {
+    // MemoryCardItem.notifyUser: PlayerMessages' line on the action bar.
+    let say = |host: &mut dyn ServerHost, key: &str| {
         if let Some(p) = host.player(player) {
-            let _ = p.action_bar(host, Text::literal(&t));
+            let _ = p.action_bar(host, Text::translate(key, Vec::new()));
         }
     };
     if sid(&stack) == "ae2:memory_card" {
         let e = host.player(player)?.entity();
         let sneaking = e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false);
         if sneaking {
-            let freq = if freq != 0 && !output {
+            // P2PTunnelPart.onPartShiftActivate: a new frequency for an output, an unset one, or the one the card
+            // already holds (SETTINGS_RESET); else the tunnel's own (SETTINGS_SAVED).
+            let stored = custom_data(&stack).and_then(|d| match d.get(&java("ae2:p2p_freq")) {
+                Some(Tag::Long(f)) => Some(*f),
+                _ => None,
+            });
+            let renew = output || freq == 0 || stored == Some(freq);
+            let freq = if !renew {
                 freq
             } else {
                 (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as i64) & 0x7FFF_FFFF_FFFF) | 1
@@ -1441,11 +1450,16 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
                 d.insert(java("ae2:p2p_kind"), Tag::String(java(block)));
             });
             replace_held(host, player, &stack, card);
-            say(host, format!("P2P input, frequency {:04X}", freq & 0xFFFF));
+            say(host, if renew { "chat.ae2.ResetSettings" } else { "chat.ae2.SavedSettings" });
             return Some(InteractionResult::SuccessServer);
         }
-        let data = custom_data(&stack)?;
-        let Some(Tag::Long(f)) = data.get(&java("ae2:p2p_freq")).cloned() else { return None };
+        let data = custom_data(&stack);
+        let Some(Tag::Long(f)) = data.as_ref().and_then(|d| d.get(&java("ae2:p2p_freq"))).cloned() else {
+            // A card holding no tunnel's settings: INVALID_MACHINE.
+            say(host, "chat.ae2.InvalidMachine");
+            return Some(InteractionResult::SuccessServer);
+        };
+        let data = data.cloned().unwrap_or_default();
         let kind = match data.get(&java("ae2:p2p_kind")) {
             Some(Tag::String(j)) => j.to_string_lossy(),
             _ => block.to_owned(),
@@ -1455,13 +1469,13 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
         } else {
             with_state(|s| s.p2p_pending.insert((dim, pos), (f, true)));
         }
-        say(host, format!("P2P output, frequency {:04X}", f & 0xFFFF));
+        say(host, "chat.ae2.LoadedSettings");
         return Some(InteractionResult::SuccessServer);
     }
     match attunement(&*host, &stack) {
         Some(kind) if kind != block => {
+            // Attunement says nothing (P2PTunnelPart.onPartActivate).
             convert_tunnel(host, level, pos, kind, freq, output);
-            say(host, format!("Attuned: {}", kind.trim_start_matches("ae2:").replace('_', " ")));
             Some(InteractionResult::SuccessServer)
         }
         _ => None,

@@ -327,7 +327,7 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
             let readable = cell.is_some_and(|c| crate::cells::is_cell_item(crate::cells::sid(&c)));
             let (_, online, _) = crate::net::device_state(dim, pos);
             if !readable || !online {
-                let _ = player.action_bar(host, Text::literal("ME Chest cannot read storage cell."));
+                let _ = player.action_bar(host, Text::translate("chat.ae2.ChestCannotReadStorageCell", Vec::new()));
                 return Some(InteractionResult::Success);
             }
             chest_term = true;

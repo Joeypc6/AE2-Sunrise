@@ -30,9 +30,10 @@ fn sneaking(host: &dyn Host, player: u128) -> bool {
     })
 }
 
-fn say(host: &mut dyn ServerHost, player: u128, text: &str) {
+/// `displayClientMessage(PlayerMessages.*, true)`: AE2's translated line `key` on the action bar.
+fn say(host: &mut dyn ServerHost, player: u128, key: &str) {
     if let Some(p) = host.player(player) {
-        let _ = p.action_bar(host, Text::literal(text));
+        let _ = p.action_bar(host, Text::translate(key, Vec::new()));
     }
 }
 
@@ -126,7 +127,7 @@ pub(crate) fn use_item(host: &mut dyn ServerHost, stack: &ItemStack, hand: Hand,
         return None;
     }
     if read_cell(stack).item_count > 0 {
-        say(host, player, "Only empty storage cells can be disassembled.");
+        say(host, player, "chat.ae2.OnlyEmptyCellsCanBeDisassembled");
         return Some(InteractionResult::SuccessServer);
     }
     let mut parts: Vec<Option<ItemStack>> = Vec::new();
@@ -248,7 +249,7 @@ pub(crate) fn provider_use(host: &mut dyn ServerHost, held: &ItemStack, click: &
             d.remove(&java("ae2:p2p_kind"));
         });
         if replace_card(host, player, click.hand, held, card) {
-            say(host, player, "Settings saved to memory card.");
+            say(host, player, "chat.ae2.SavedSettings");
         }
         return Some(InteractionResult::SuccessServer);
     }
@@ -257,7 +258,7 @@ pub(crate) fn provider_use(host: &mut dyn ServerHost, held: &ItemStack, click: &
         return None;
     };
     if from.to_string_lossy() != PROVIDER {
-        say(host, player, "Invalid memory card settings for this machine.");
+        say(host, player, "chat.ae2.InvalidMachine");
         return Some(InteractionResult::SuccessServer);
     }
     let mut out = own;
@@ -271,7 +272,7 @@ pub(crate) fn provider_use(host: &mut dyn ServerHost, held: &ItemStack, click: &
     if let Some(Tag::List(list)) = saved.get(&java("patterns")) {
         paste_patterns(host, level, pos, player, list);
     }
-    say(host, player, "Settings loaded from memory card.");
+    say(host, player, "chat.ae2.LoadedSettings");
     Some(InteractionResult::SuccessServer)
 }
 

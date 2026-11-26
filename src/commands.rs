@@ -95,6 +95,11 @@ fn say(host: &mut dyn ServerHost, line: &str) {
     let _ = host.commands().feedback(Text::literal(line), true);
 }
 
+/// `sendSuccess(.., true)` of AE2's translated line `key` with `args` (PlayerMessages, `commands.ae2.*`).
+fn say_tr(host: &mut dyn ServerHost, key: &str, args: Vec<Text>) {
+    let _ = host.commands().feedback(Text::translate(key, args), true);
+}
+
 fn int_arg(c: &CommandInvocation, name: &str) -> Option<i32> {
     match c.argument(name) {
         Some(CommandArgumentValue::Integer(n)) => Some(*n),
@@ -159,7 +164,7 @@ pub(crate) fn run(
 
 fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation, words: &[&str]) {
     match words {
-        [] => say(host, USAGE),
+        [] => say_tr(host, "commands.ae2.usage", Vec::new()),
         ["list"] => say(
             host,
             "reloadconfig, chunklogger, tickmonitor, channelmode, spatial, testmeteorites",
@@ -178,14 +183,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["chunklogger"] => {
             let on = !CHUNK_LOGGER.fetch_xor(true, Ordering::Relaxed);
-            say(
-                host,
-                if on {
-                    "Chunk Logging is now on"
-                } else {
-                    "Chunk Logging is now off"
-                },
-            );
+            say_tr(host, if on { "commands.ae2.ChunkLoggerOn" } else { "commands.ae2.ChunkLoggerOff" }, Vec::new());
         }
         ["tickmonitor"] => {
             let on = match c.argument("enable") {
@@ -200,11 +198,8 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["channelmode"] => match word_arg(c, "mode") {
             None => {
-                let line = format!(
-                    "Current channel mode: {}",
-                    channel_mode_name(crate::grid::channel_factor())
-                );
-                say(host, &line);
+                let name = channel_mode_name(crate::grid::channel_factor());
+                say_tr(host, "chat.ae2.ChannelModeCurrent", vec![Text::literal(name)]);
             }
             Some(mode) => match channel_mode(mode) {
                 None => say(host, &format!("Unknown channel mode: {mode}")),
@@ -213,13 +208,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
                     crate::grid::CHANNEL_MODE.store(f, Ordering::Relaxed);
                     save_channel_mode(&*host, channel_mode_name(f));
                     let grids = crate::net::mark_all_dirty();
-                    say(
-                        host,
-                        &format!(
-                            "Channel mode set to {}. Updated {grids} grids.",
-                            channel_mode_name(f)
-                        ),
-                    );
+                    say_tr(host, "chat.ae2.ChannelModeSet", vec![Text::literal(channel_mode_name(f)), Text::literal(grids.to_string())]);
                 }
             },
         },
@@ -245,7 +234,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
                 );
             }
         }
-        _ => say(host, USAGE),
+        _ => say_tr(host, "commands.ae2.usage", Vec::new()),
     }
 }
 
@@ -285,14 +274,19 @@ fn spatial(
     };
     let known = |p: i32| p >= 1 && p <= last;
     match (words, plot) {
+        // SpatialStorageCommand.listPlots: none, else up to 5 as "Plot #n ... Origin: x,y,z" (the newest plots
+        // here, as the port keeps no last-transition times; nor plot sizes, so no Size).
         ([], _) => {
-            say(host, &format!("{last} spatial storage plots in use."));
-            for p in 1..=last.min(20) {
+            if last < 1 {
+                say_tr(host, "chat.ae2.NoSpatialIOPlots", Vec::new());
+            }
+            for p in (1..=last).rev().take(5) {
                 let o = crate::spatial::plot_origin(p);
-                say(
-                    host,
-                    &format!("Plot {p}: origin {} {} {}", o[0], o[1], o[2]),
-                );
+                let line = Text::translate("chat.ae2.Plot", Vec::new())
+                    .append(Text::literal(format!(" #{p} ")))
+                    .append(Text::translate("chat.ae2.Origin", Vec::new()))
+                    .append(Text::literal(format!(": {},{},{}", o[0], o[1], o[2])));
+                let _ = host.commands().feedback(line, true);
             }
         }
         (["info"], Some(p)) if known(p) => {
@@ -377,10 +371,7 @@ fn spatial(
             crate::wireless::give_back(host, uuid, cell);
             say(host, &format!("Gave a spatial storage cell of plot {p}."));
         }
-        (_, Some(p)) => say(
-            host,
-            &format!("There is no spatial storage plot with id {p}."),
-        ),
+        (_, Some(p)) => say_tr(host, "chat.ae2.PlotNotFound", vec![Text::literal(p.to_string())]),
         _ => say(host, help("spatial")),
     }
 }
