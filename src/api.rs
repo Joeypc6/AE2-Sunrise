@@ -24,9 +24,80 @@
 //! Prefer the Machine Work library's shared capability (`machine_work::MACHINE_WORK`, an optional dependency): the ETA asks
 //! the machine a provider pushes into for it first, and Jade or a recipe viewer can read the same answer. This API stays
 //! as the fallback for mods without the library (`eta.rs` has the order).
+//!
+//! A block of another mod that joins AE2's networks as one grid node (Ender IO's ME conduit: each conduit bundle is
+//! one IGridNode with CABLE or DENSE_CABLE flags, made with `GridHelper.createManagedNode`). The mod names
+//! `ae2 = { version = "^15.4.15", optional = true }` and its block entity reports its node every server tick; AE2
+//! takes it into the grid at its next rebuild (a new or changed node makes one at once) and lets it go 40 ticks after
+//! its last report, or at once when it is removed. It joins AE2's blocks beside it where its side bit is set and the
+//! AE2 block takes a cable on the facing side (`accepts_cable`), whatever the cable's colour, and another reported
+//! node where both facing bits are set:
+//!
+//! ```rust,ignore
+//! fn conduit_tick(host: &mut dyn mod_api::ServerHost, pos: [i32; 3], dense: bool, sides: u8) {
+//!     mod_api::if_installed!(host, ae2, {
+//!         ae2::api::report_external_node(host, pos, ae2::api::ExternalNode::cable(dense, sides));
+//!     });
+//! }
+//! fn conduit_removed(host: &mut dyn mod_api::ServerHost, pos: [i32; 3]) {
+//!     mod_api::if_installed!(host, ae2, {
+//!         ae2::api::remove_external_node(host, pos);
+//!     });
+//! }
+//! ```
+//!
+//! `accepts_cable` says whether to draw the conduit's arm toward an AE2 block, and `channels_in_use` gives the
+//! channels its connections carry (as a smart cable shows them).
 
-use mod_api::{Host, LevelRef};
+use mod_api::{Host, LevelRef, ServerHost};
 use std::sync::Mutex;
+
+/// A grid node another mod's block is (Ender IO's conduit bundle): a cable as AE2's own, transparent (it joins
+/// every colour).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExternalNode {
+    /// false: a CABLE node (8 channels); true: DENSE_CABLE (32).
+    pub dense: bool,
+    /// The sides it may connect on: bit i for side i, in Direction's 3D order down, up, north, south, west, east.
+    pub sides: u8,
+    /// AE per tick it draws (IManagedGridNode.setIdlePowerUsage).
+    pub idle_power: f64,
+    /// The player who placed it (IManagedGridNode.setOwningPlayer); kept for later, AE2 doesn't use it yet.
+    pub owner: Option<u128>,
+}
+
+impl ExternalNode {
+    /// A cable node on `sides` that draws nothing and has no owner.
+    pub fn cable(dense: bool, sides: u8) -> Self {
+        Self { dense, sides, idle_power: 0.0, owner: None }
+    }
+}
+
+/// The node at `pos` in the host's level (`host.dimension()`) is there this tick. Call it every server tick from the
+/// block's tick; a new node or a change joins at the next rebuild (the next tick), and a node not reported for 40
+/// ticks leaves.
+pub fn report_external_node(host: &mut dyn ServerHost, pos: [i32; 3], node: ExternalNode) {
+    crate::net::report_external(host.dimension(), pos, node);
+}
+
+/// The node at `pos` in the host's level is gone (its block broken or unloaded): it leaves the grid at once.
+pub fn remove_external_node(host: &mut dyn ServerHost, pos: [i32; 3]) {
+    crate::net::remove_external(host.dimension(), pos);
+}
+
+/// Whether the AE2 block (or cable bus cell) at `pos` in `level` takes a cable on its side `side` (0..6, Direction
+/// order: the side facing the other mod's block): a cable's side with no part or facade, a part's outer node (toggle
+/// bus, quartz fiber, ME P2P tunnel), a block's open side (not a drive's front, a part's back only). False for
+/// anything that isn't AE2's.
+pub fn accepts_cable(host: &dyn Host, level: LevelRef, pos: [i32; 3], side: usize) -> bool {
+    crate::net::accepts_cable(host, level, pos, side)
+}
+
+/// The channels the node at `pos` in the host's level carries, as of the last rebuild: the most over its connections
+/// (as a smart cable shows them, CablePart.getChannelsOnSide). None when it isn't on a grid.
+pub fn channels_in_use(host: &dyn Host, pos: [i32; 3]) -> Option<u32> {
+    crate::net::channels_at(host.dimension(), pos)
+}
 
 /// What a machine takes for one craft of a processing pattern (one push of its inputs).
 #[derive(Clone, Copy, Debug, PartialEq)]
