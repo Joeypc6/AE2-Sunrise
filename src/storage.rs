@@ -649,9 +649,23 @@ pub(crate) fn with_storage_in<R>(
     host: &mut dyn ServerHost,
     dim: &'static str,
     scope: Scope,
-    mut own: Own<'_>,
+    own: Own<'_>,
     f: impl FnOnce(&mut NetworkStorage<Cell>) -> R,
 ) -> Option<R> {
+    let (result, refunds) = with_storage_refunds(host, dim, scope, own, f)?;
+    crate::planes::queue_back(refunds);
+    Some(result)
+}
+
+/// `with_storage_in`, with what the formation planes it closed gave back (`planes::RefundFrame`) for the caller to answer.
+fn with_storage_refunds<R>(
+    host: &mut dyn ServerHost,
+    dim: &'static str,
+    scope: Scope,
+    mut own: Own<'_>,
+    f: impl FnOnce(&mut NetworkStorage<Cell>) -> R,
+) -> Option<(R, Vec<crate::planes::Refund>)> {
+    let refunds = crate::planes::RefundFrame::open();
     // CraftingServiceStorage: what goes in here is noted for the CPUs of this grid.
     let watch_grid = match scope {
         Scope::Grid(p) => crate::net::device_state(dim, p).0.unwrap_or(usize::MAX),
@@ -679,7 +693,7 @@ pub(crate) fn with_storage_in<R>(
     // The storage buses move items live (`parts::ExtStore`), through this host.
     let result = crate::ext_cache::with_host(host, || f(&mut o.mounted.storage));
     close(host, o, &mut own);
-    Some(result)
+    Some((result, refunds.close()))
 }
 
 /// A storage bus saw its container change from outside: the level's terminals list again.
@@ -748,18 +762,23 @@ pub(crate) fn pay_moved(dim: &'static str, pos: Pos, key: &AeKey, moved: i64) {
 }
 
 /// A powered insert into `scope`'s storage: how much went in.
+///
+/// A formation plane whose use took nothing gives its item back to this call (`planes::RefundFrame`): it counts as
+/// never stored and costs no power, so the caller keeps it, as Java's placeInWorld answering 0 left it at the source.
 pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
     crate::parts::note_max_stack(&*host, key);
     let dim = host.dimension();
     let at = scope_pos(scope);
-    with_storage(host, scope, own, |st| {
+    let Some((done, refunds)) = with_storage_refunds(host, dim, scope, own, |st| {
         let fits = st.insert(key, amount, Actionable::Simulate);
         let want = power_allows(dim, at, key, fits);
-        let done = if want > 0 { st.insert(key, want, Actionable::Modulate) } else { 0 };
-        pay_moved(dim, at, key, done);
-        done
-    })
-    .unwrap_or(0)
+        if want > 0 { st.insert(key, want, Actionable::Modulate) } else { 0 }
+    }) else {
+        return 0;
+    };
+    let done = done - crate::planes::settle_refunds(refunds, key, done);
+    pay_moved(dim, at, key, done);
+    done
 }
 
 /// A powered extraction from `scope`'s storage: how much came out.
@@ -1454,23 +1473,22 @@ fn settle_moves(host: &mut dyn ServerHost, player: u128) {
     }
 }
 
-/// A stack into the player's inventory (Inventory.add: onto the same item first, then an empty slot); what doesn't
-/// fit goes back into the network, or at their feet.
-fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, stack: ItemStack) {
-    let res = ItemResource::of(&stack);
+/// Inventory.add's plan for `stack` in `player`'s main inventory: onto the same item first, then empty slots, the
+/// selected slot first each time. The slots with how many each takes, and what doesn't fit.
+fn inventory_plan(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> (Vec<(i32, u32)>, u32) {
     let mut left = stack.count();
     let selected = host.player(player).and_then(|p| p.selected_slot(&*host)).unwrap_or(0) as i32;
     let order: Vec<i32> = std::iter::once(selected).chain(0..36).collect();
     let current: Vec<(i32, Option<ItemStack>)> = order.iter().map(|s| (*s, ItemPlace::PlayerSlot { player, slot: *s }.stack_owned(host))).collect();
     let mut plan: Vec<(i32, u32)> = Vec::new();
-    let most = max_stack(&*host, &stack);
+    let most = max_stack(&*host, stack);
     for pass in 0..2 {
         for (slot, now) in &current {
             if left == 0 || plan.iter().any(|(s, _)| s == slot) {
                 continue;
             }
             let room = match now {
-                Some(s) if pass == 0 && s.is_stackable_with(&stack) => most.saturating_sub(s.count()),
+                Some(s) if pass == 0 && s.is_stackable_with(stack) => most.saturating_sub(s.count()),
                 None if pass == 1 => most,
                 _ => 0,
             };
@@ -1481,7 +1499,19 @@ fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, st
             }
         }
     }
-    let _ = host.transaction(|host, tx| {
+    (plan, left)
+}
+
+/// How much of `stack` fits in `player`'s main inventory.
+pub(crate) fn inventory_room(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> u32 {
+    stack.count() - inventory_plan(host, player, stack).1
+}
+
+/// `stack` into `player`'s main inventory (Inventory.add): what didn't go in (all of it when the write was refused).
+pub(crate) fn add_to_inventory(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> u32 {
+    let (plan, left) = inventory_plan(host, player, stack);
+    let res = ItemResource::of(stack);
+    let wrote = host.transaction(|host, tx| {
         for (slot, n) in &plan {
             if (ItemPlace::PlayerSlot { player, slot: *slot }).insert(host, tx, &res, *n).unwrap_or(0) != *n {
                 return Err(());
@@ -1489,6 +1519,13 @@ fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, st
         }
         Ok(())
     });
+    if wrote.is_ok() { left } else { stack.count() }
+}
+
+/// A stack into the player's inventory (Inventory.add: onto the same item first, then an empty slot); what doesn't
+/// fit goes back into the network, or at their feet.
+fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, stack: ItemStack) {
+    let left = add_to_inventory(host, player, &stack);
     if left == 0 {
         return;
     }

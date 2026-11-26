@@ -477,6 +477,8 @@ impl Hooks for Mod {
             net::level_tick(host, event.level);
             bus::level_tick(host, event.level);
             storage::level_tick(host, event.level);
+            // The formation planes' uses that couldn't run where their items were taken (a player's turn).
+            planes::level_tick(host, event.level);
             let dim = host.dimension();
             let tick = net::with_net(dim, |n| n.tick);
             world::transform_scan(host, event.level, dim, tick);
