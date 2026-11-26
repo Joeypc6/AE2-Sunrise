@@ -13,22 +13,46 @@ use mod_api::*;
 /// Where a plane keeps its item's components (its enchantments).
 const ENCH: &str = "hz_item_components";
 
-/// A plane placed by a player: its item's components onto its block entity (or onto its hosted part).
+/// Where a plane keeps the UUID of the player who placed it (its grid node's owning player), as two longs.
+const OWNER: &str = "hz_owner";
+
+/// A plane placed by a player: its owner (IGridConnectedBlockEntity.setOwner) and, for an annihilation plane, its
+/// item's components onto its block entity (a hosted part's are written by `bus::place`).
 pub(crate) fn placed(host: &mut dyn ServerHost, event: &EntityPlaceEvent) {
     let Some(placer) = event.placer else { return };
     let Some(level) = here(&*host) else { return };
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let block = crate::net::block_id(&*host, level, pos);
-    if block != "ae2:annihilation_plane" {
+    if block != "ae2:annihilation_plane" && block != "ae2:formation_plane" {
         return;
     }
+    let owner = placer.uuid(host);
     let living = LivingRef::new(placer);
-    let held = [Hand::Main, Hand::Off].into_iter().filter_map(|h| living.hand_item_owned(&*host, h)).find(|s| crate::cells::sid(s) == "ae2:annihilation_plane");
-    let Some(components) = held.as_ref().and_then(|s| components_of(&*host, s)) else { return };
+    let held = [Hand::Main, Hand::Off].into_iter().filter_map(|h| living.hand_item_owned(&*host, h)).find(|s| crate::cells::sid(s) == block);
+    let components = if block == "ae2:annihilation_plane" { held.as_ref().and_then(|s| components_of(&*host, s)) } else { None };
     let Some(be) = host.block_entity(level, pos) else { return };
     let mut nbt = be.data(&*host).unwrap_or_default();
-    nbt.insert(java(ENCH), Tag::Compound(components));
+    if let Some(c) = components {
+        nbt.insert(java(ENCH), Tag::Compound(c));
+    }
+    if let Some(u) = owner {
+        set_owner(&mut nbt, u);
+    }
     let _ = be.replace_data(host, nbt);
+}
+
+/// Notes `uuid` as the plane's owner in its nbt.
+pub(crate) fn set_owner(nbt: &mut Compound, uuid: u128) {
+    nbt.insert(java(OWNER), Tag::LongArray(vec![(uuid >> 64) as i64, uuid as i64]));
+}
+
+/// The UUID the plane's fake player acts as (GridNode.getOwningPlayerProfileId): its owner's, else AE2's
+/// `FakePlayer.DEFAULT_UUID` (Platform.getFakePlayer with null), for a plane placed with no player.
+fn owner_of(nbt: Option<&Compound>) -> u128 {
+    match nbt.and_then(|n| n.get(&java(OWNER))) {
+        Some(Tag::LongArray(v)) if v.len() == 2 => (u128::from(v[0] as u64) << 64) | u128::from(v[1] as u64),
+        _ => FAKE_UUID,
+    }
 }
 
 /// A plane's item's component patch (`minecraft:enchantments` among them).
@@ -260,8 +284,10 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
         return worked;
     }
     let tool = breaking_tool(&*host, fields);
-    // ItemPickupStrategy: everything it would drop must fit, else nothing is broken.
-    let Ok(Some(drops)) = level.block_drops(host, t, tool.as_ref(), None) else { return worked };
+    // ItemPickupStrategy.obtainBlockDrops: rolled with the owner's fake player as the breaker; everything it would
+    // drop must fit, else nothing is broken.
+    let breaker = host.fake_player(level, owner_of(Some(&fields.nbt)), "[AE2]").map(|p| p.entity());
+    let Ok(Some(drops)) = level.block_drops(host, t, tool.as_ref(), breaker) else { return worked };
     let keys: Vec<(crate::core::AeKey, i64)> = drops.iter().map(|d| (crate::cells::key_of(&*host, d), i64::from(d.count()))).collect();
     if keys.iter().any(|(k, n)| crate::storage::simulate(host, scope, None, k, *n, true) < *n) {
         return worked;
@@ -330,6 +356,8 @@ pub(crate) struct Formation {
     /// The item used on the block in front (Place Block on): one taken, used by the plane's fake player at close.
     used: Option<crate::core::AeKey>,
     thrown: Vec<(crate::core::AeKey, i64)>,
+    /// The UUID its fake player acts as (`owner_of`).
+    owner: u128,
 }
 
 impl MeStorage for Formation {
@@ -403,8 +431,10 @@ pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devi
         let around = level.entities_in_owned(&*host, lo, [lo[0] + 17.0, lo[1] + 17.0, lo[2] + 17.0]).unwrap_or_default().len();
         let can_throw = (around as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
         let refused = refused_at(&*host, level, dim, *pos, target);
-        let drop_items = crate::bus::nbt_at(&*host, level, *pos).is_some_and(|n| nbt_i64(&n, "drop_items") != 0);
-        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new() }));
+        let nbt = crate::bus::nbt_at(&*host, level, *pos);
+        let drop_items = nbt.as_ref().is_some_and(|n| nbt_i64(n, "drop_items") != 0);
+        let owner = owner_of(nbt.as_ref());
+        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new(), owner }));
     }
     out
 }
@@ -437,16 +467,16 @@ fn refuse(dim: &'static str, pos: Pos, at: Option<BlockState>, key: &crate::core
     e.1.insert(key.clone());
 }
 
-/// AE2's `FakePlayer.DEFAULT_UUID` (60C173A5-E1E6-4B87-85B1-272CE424521D) with its `[AE2]` profile: the plane's
-/// fake player (Platform.getFakePlayer with no owner; the port keeps no owner for a plane).
+/// AE2's `FakePlayer.DEFAULT_UUID` (60C173A5-E1E6-4B87-85B1-272CE424521D): the fake player of a plane with no owner
+/// (Platform.getFakePlayer with null). Every plane's fake player has the `[AE2]` profile name.
 const FAKE_UUID: u128 = 0x60C1_73A5_E1E6_4B87_85B1_272C_E424_521D;
 
 /// ItemPlacementStrategy.placeInWorld with Place Block on: the plane's fake player, at the plane and turned as
 /// Platform.configurePlayer turns it, uses `stack` on the block in front as PlaneDirectionalPlaceContext describes the
 /// click: the hit at that block's bottom centre on the face towards the plane, the nearest look DOWN (pitch 90), the
 /// horizontal direction the plane's facing (NORTH for up and down). Whether the stack was used (it shrank or went).
-fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, at: Pos, step: Pos, target: Pos, stack: ItemStack) -> bool {
-    let Some(fake) = host.fake_player(level, FAKE_UUID, "[AE2]") else { return false };
+fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, owner: u128, at: Pos, step: Pos, target: Pos, stack: ItemStack) -> bool {
+    let Some(fake) = host.fake_player(level, owner, "[AE2]") else { return false };
     let yaw = match step {
         [1, 0, 0] => -90.0,
         [-1, 0, 0] => 90.0,
@@ -495,7 +525,7 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
         let at = real(f.pos);
         let step = [f.target[0] - at[0], f.target[1] - at[1], f.target[2] - at[2]];
         let before = level.block_state(&*host, f.target);
-        if !use_on_front(host, level, at, step, f.target, stack) {
+        if !use_on_front(host, level, f.owner, at, step, f.target, stack) {
             // Nothing was placed: refused while that block stays, and the item goes back to the network.
             refuse(host.dimension(), f.pos, before, key);
             give_back(host.dimension(), f.pos, key.clone(), 1);

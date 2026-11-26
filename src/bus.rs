@@ -803,16 +803,23 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
     let be = host.block_entity(level, pos)?;
     let mut nbt = be.data(&*host).unwrap_or_default();
     write_cell(&mut nbt, &c);
-    // A hosted annihilation plane keeps its item's enchantments on its own part's nbt.
-    if item == "ae2:annihilation_plane"
-        && let Some(comps) = crate::planes::components_of(&*host, stack)
+    // A hosted plane keeps its owner (the placing player), and an annihilation plane its item's enchantments, on its
+    // own part's nbt.
+    if (item == "ae2:annihilation_plane" || item == "ae2:formation_plane")
         && let Some(Tag::Compound(mut p)) = nbt.get(&java(&part_key(side))).cloned()
     {
         let mut own = match p.get(&java("nbt")) {
             Some(Tag::Compound(n)) => n.clone(),
             _ => Compound::new(),
         };
-        own.insert(java("hz_item_components"), Tag::Compound(comps));
+        if item == "ae2:annihilation_plane"
+            && let Some(comps) = crate::planes::components_of(&*host, stack)
+        {
+            own.insert(java("hz_item_components"), Tag::Compound(comps));
+        }
+        if let Some(u) = e.uuid(host) {
+            crate::planes::set_owner(&mut own, u);
+        }
         p.insert(java("nbt"), Tag::Compound(own));
         nbt.insert(java(&part_key(side)), Tag::Compound(p));
     }
