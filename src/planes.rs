@@ -13,6 +13,18 @@ use mod_api::*;
 /// Where a plane keeps its item's components (its enchantments).
 const ENCH: &str = "hz_item_components";
 
+/// A plane's item components from its nbt: the port's own copy (a hosted part, or a block placed before Sunrise kept
+/// them), else the block entity's `components`, which Sunrise fills from the placed item (BlockItem's
+/// applyComponentsFromItemStack), as Java keeps them on the block entity.
+fn plane_components(nbt: &Compound) -> Option<&Compound> {
+    for key in [ENCH, "components"] {
+        if let Some(Tag::Compound(c)) = nbt.get(&java(key)) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Where a plane keeps the UUID of the player who placed it (its grid node's owning player), as two longs.
 const OWNER: &str = "hz_owner";
 
@@ -67,7 +79,7 @@ pub(crate) fn components_of(host: &dyn Host, stack: &ItemStack) -> Option<Compou
 /// keeps the enchantments it was placed with (EnchantmentUtil.setEnchantments) and its custom name (CustomNameUtil),
 /// from `nbt`, its block entity's or its hosted part's.
 pub(crate) fn keep_components(stack: &mut ItemStack, nbt: &Compound) {
-    let Some(Tag::Compound(c)) = nbt.get(&java(ENCH)) else { return };
+    let Some(c) = plane_components(nbt) else { return };
     let mut patch = Compound::new();
     for k in ["minecraft:enchantments", "minecraft:custom_name"] {
         if let Some(v) = c.get(&java(k)) {
@@ -85,13 +97,13 @@ static PLACED_WITH: std::sync::LazyLock<std::sync::Mutex<std::collections::HashM
 
 fn note_placed_with(dim: &'static str, pos: Pos, nbt: &Compound) {
     let mut m = PLACED_WITH.lock().unwrap_or_else(|e| e.into_inner());
-    match nbt.get(&java(ENCH)) {
-        Some(Tag::Compound(_)) => {
+    match plane_components(nbt) {
+        Some(c) => {
             let mut only = Compound::new();
-            only.insert(java(ENCH), nbt.get(&java(ENCH)).cloned().unwrap_or(Tag::Compound(Compound::new())));
+            only.insert(java(ENCH), Tag::Compound(c.clone()));
             m.insert((dim, pos), only);
         }
-        _ => {
+        None => {
             m.remove(&(dim, pos));
         }
     }
@@ -122,7 +134,7 @@ fn breaking_tool(host: &dyn Host, fields: &Fields) -> Option<ItemStack> {
     let mut nbt = Compound::new();
     nbt.insert(java("id"), Tag::String(java("minecraft:diamond_pickaxe")));
     nbt.insert(java("count"), Tag::Int(1));
-    if let Some(Tag::Compound(c)) = fields.nbt.get(&java(ENCH)) {
+    if let Some(c) = plane_components(&fields.nbt) {
         if let Some(e) = c.get(&java("minecraft:enchantments")) {
             let mut only = Compound::new();
             only.insert(java("minecraft:enchantments"), e.clone());
@@ -139,7 +151,7 @@ fn enchantments(fields: &Fields) -> Vec<(String, i32)> {
 
 /// polish: the same from a plane's (or hosted plane part's) nbt, for Jade.
 pub(crate) fn enchantments_of(nbt: &Compound) -> Vec<(String, i32)> {
-    let Some(Tag::Compound(c)) = nbt.get(&java(ENCH)) else { return Vec::new() };
+    let Some(c) = plane_components(nbt) else { return Vec::new() };
     let Some(Tag::Compound(e)) = c.get(&java("minecraft:enchantments")) else { return Vec::new() };
     // Either `{levels: {id: n}}` or `{id: n}`.
     let map = match e.get(&java("levels")) {
