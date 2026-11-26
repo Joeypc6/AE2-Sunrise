@@ -8,8 +8,8 @@ Applied Energistics 2 (TeamAppliedEnergistics, LGPL-3.0; textures, models, sound
 **Early Access:** everything below works and is tested, but it is a large mod on a young modding API. Expect rough
 edges, and report what you find in this repository's issues.
 
-- **Mod id** `ae2`, **version** 15.4.14.
-- **Game build:** pinned to Sunrise Dev 2026-11-22, game commit `7cfdf81463ebb4a19705768273909f7f3f03601d`,
+- **Mod id** `ae2`, **version** 15.4.15.
+- **Game build:** pinned to Sunrise Dev 2026-11-26, game commit `ba1f24e4ad41246b558230aa665539dc768b1287`,
   Minecraft 26.3. The launcher compiles the mod from this source against that build; a newer build needs a repinned
   release.
 - **Native code is not sandboxed:** the launcher asks you to trust it before building it.
@@ -34,12 +34,24 @@ edges, and report what you find in this repository's issues.
 - **Autocrafting:** crafting CPUs (storage, co-processors, monitors), crafting, processing and smithing patterns,
   pattern providers, molecular assemblers, the crafting status screen with a time-left estimate.
 - **The cable bus:** parts and facades sharing one cable block, with their own hit boxes and menus.
-- **P2P tunnels** (ME, items, fluids, redstone, light), **spatial storage** (pylons, IO port, cells, anchor), the
+- **P2P tunnels** (ME, items, fluids, redstone, light, FE), **spatial storage** (pylons, IO port, cells, anchor), the
   **quantum network bridge**.
 - **World:** meteorites with their mysterious cubes and presses, certus quartz growth and the growth accelerator,
   in-world crafting (fluix crystals in water, and the rest), the charger, the inscriber, the entropy manipulator, the
   matter cannon, the Fluix Researcher villager and its trades.
 - **Config files** in `config/ae2/`, with AE2's own keys and defaults.
+
+## Not yet as in Java AE2
+
+- Sub-screens (craft amount, the crafting plan, priority, terminal settings) are drawn over the terminal rather than
+  opened as screens of their own, and the first spatial transition can take a few seconds (both wait on Sunrise).
+- Wireless terminals, portable cells, the network tool's toolbox and the cutting knife use the mod's own screens, not
+  item menus.
+- The cable bus is many helper blocks (`ae2:hz_*`) rather than one `ae2:cable_bus`.
+- Meteorites are placed just after their chunk is generated, not during generation.
+- No placement preview for parts and facades; `showPlacementPreview`, `enableGuideHotkey`,
+  `craftingSimulatedExtraction` and `craftingCalculationTimePerTick` are read but have no effect.
+- The developer items (`debug_*`) and the test-only commands are not included.
 
 ## Building it yourself
 
