@@ -626,6 +626,11 @@ fn seed(host: &mut dyn ServerHost, player: u128) -> bool {
 /// Opens the item in `slot` (its use, or a hotkey): AE2's checks, then its menu (MenuOpener.open with the item's
 /// locator).
 pub(crate) fn open(host: &mut dyn ServerHost, player: u128, slot: i32) -> bool {
+    open_as(host, player, slot, MenuReplace::CloseFirst)
+}
+
+/// `open`, the old menu replaced as `replace` says (a sub-menu returning: `MenuReplace::InPlace`).
+fn open_as(host: &mut dyn ServerHost, player: u128, slot: i32, replace: MenuReplace) -> bool {
     crate::cells::ids(&*host);
     let Some(stack) = ItemPlace::PlayerSlot { player, slot }.stack_owned(host) else { return false };
     let item = sid(&stack);
@@ -668,6 +673,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: u128, slot: i32) -> bool {
     let Some(index) = inventory_index(slot) else { return false };
     let selected = host.player(player).and_then(|p| p.selected_slot(&*host)).map(|s| s as i32);
     let mut request = ModMenuOpen::new(key, Text::translate(kind.title_key(), Vec::new()));
+    request.replace = replace;
     request.opening_hand = if slot == OFF_HAND_SLOT {
         Some(Hand::Off)
     } else if selected == Some(slot) {
@@ -709,6 +715,11 @@ pub(crate) fn open(host: &mut dyn ServerHost, player: u128, slot: i32) -> bool {
 pub(crate) fn close(host: &mut dyn ServerHost, player: u128, why: Option<&'static str>) {
     let Some(s) = session(player) else { return };
     update(player, |x| x.why = why);
+    // A sub-menu of the terminal is open (its host is this session): it closes, and its removal ends the session.
+    if crate::submenu::is_open(player) {
+        crate::submenu::close(host, player);
+        return;
+    }
     if let Some(menu) = open_menu(&*host, player, &s)
         && menu.close_container(host)
         && session(player).is_none()
@@ -751,13 +762,59 @@ fn end(host: &mut dyn ServerHost, player: u128) {
     debug(&format!("wireless: {player:x} closed ({:?})", s.why));
 }
 
-/// MenuPart::menu_removed for an item menu: its session ends, if it was this window's.
+/// MenuPart::menu_removed for an item menu: its session ends, if it was this window's. Not while a sub-menu opens over
+/// it: the item stays its host (Java's sub-menus find the item again through their locator).
 fn removed(host: &mut dyn ServerHost, player: u128, menu: &str, window: i32) {
     let Some(s) = session(player) else { return };
     if s.kind.screen() != menu || s.window.is_some_and(|w| w != window) {
         return;
     }
+    if crate::submenu::keeps_host(player) {
+        debug(&format!("wireless: {player:x}'s {menu} kept for its sub-menu"));
+        return;
+    }
     end(host, player);
+}
+
+/// The wireless terminal a sub-menu may open from (ISubMenuHost, WirelessTerminalMenuHost): its slot, item and the hand
+/// it is in (`None` off the hands).
+pub(crate) fn sub_host(host: &dyn Host, player: u128) -> Option<(i32, &'static str, Option<Hand>)> {
+    let s = session(player).filter(|s| s.kind.wireless())?;
+    let selected = host.player(player).and_then(|p| p.selected_slot(host)).map(|x| x as i32);
+    let hand = if s.slot == OFF_HAND_SLOT {
+        Some(Hand::Off)
+    } else if selected == Some(s.slot) {
+        Some(Hand::Main)
+    } else {
+        None
+    };
+    Some((s.slot, s.item, hand))
+}
+
+/// A sub-menu of a wireless terminal closed (not back to the terminal): the session ends with AE2's message, if any.
+/// The crafting grid stays: Java clears it only from the terminal's own screen (CraftingTermScreen.onClose).
+pub(crate) fn sub_ended(host: &mut dyn ServerHost, player: u128) {
+    let Some(s) = with_server(|sv| sv.sessions.remove(&player)) else {
+        storage::closed(player);
+        return;
+    };
+    if storage::is_remote(player) {
+        storage::closed(player);
+    }
+    if let Some(key) = s.why {
+        say(host, player, key);
+    }
+    debug(&format!("wireless: {player:x}'s sub-menu closed ({:?})", s.why));
+}
+
+/// WirelessTerminalMenuHost's return to its main menu (the item's locator): the terminal in `slot` opens again in place
+/// of the sub-menu, with every check of a first open. The old session goes without its close (the grid is not
+/// cleared: no screen closed).
+pub(crate) fn reopen(host: &mut dyn ServerHost, player: u128, slot: i32) -> bool {
+    if with_server(|sv| sv.sessions.remove(&player)).is_some() && storage::is_remote(player) {
+        storage::closed(player);
+    }
+    open_as(host, player, slot, MenuReplace::InPlace)
 }
 
 pub(crate) fn logged_out(player: u128) {

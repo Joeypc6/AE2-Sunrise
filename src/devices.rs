@@ -412,19 +412,31 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
             chest_term = true;
         }
     }
-    let entity = host.block_entity(level, pos)?;
+    host.block_entity(level, pos)?;
+    open_block_menu(host, click.player, pos, &block, chest_term, false);
+    Some(InteractionResult::SuccessServer)
+}
+
+/// Opens the menu of the block at `pos` for `player` (`ServerPlayer.openMenu` on its block entity) and records them as
+/// its viewer: a use, or a sub-menu returning to its host's main menu (ISubMenuHost.returnToMainMenu, MenuOpener.returnTo
+/// with the block's locator). `staged`: the open may install later (from a menu's handler), so its window is learnt
+/// at the next check instead of read now.
+pub(crate) fn open_block_menu(host: &mut dyn ServerHost, player: u128, pos: Pos, block: &str, chest_term: bool, staged: bool) -> bool {
+    let Some(level) = here(&*host) else { return false };
+    let (Some(p), Some(entity)) = (host.player(player), host.block_entity(level, pos)) else { return false };
+    let dim = host.dimension();
     crate::screens::set_server_chest_term(chest_term);
-    let opened = matches!(player.open_menu(host, entity), Ok(true));
+    let opened = matches!(p.open_menu(host, entity), Ok(true));
     crate::screens::set_server_chest_term(false);
     if opened {
-        let window = player.container_menu(&*host).and_then(|m| m.container_id(&*host));
-        crate::storage::opened(click.player, window, dim, pos, &block, chest_term);
-        crate::parts::opened(click.player);
-        if crate::sky_chest::is_sky_chest(&block) {
-            crate::sky_chest::opened(click.player, dim, pos, window);
+        let window = if staged { None } else { p.container_menu(&*host).and_then(|m| m.container_id(&*host)) };
+        crate::storage::opened(player, window, dim, pos, block, chest_term);
+        crate::parts::opened(player);
+        if crate::sky_chest::is_sky_chest(block) {
+            crate::sky_chest::opened(player, dim, pos, window);
         }
     }
-    Some(InteractionResult::SuccessServer)
+    opened
 }
 
 #[mod_api::sunrise_part]

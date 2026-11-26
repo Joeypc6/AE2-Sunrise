@@ -1198,6 +1198,9 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
         Some("close") => {
             with_state(|s| s.plans.remove(&player));
         }
+        // The sub-menus: `subopen <what> ...` from a host's screen, `sub <window> <action> ...` from a sub-menu's.
+        Some("subopen") => crate::submenu::open_message(host, player, &mut words),
+        Some("sub") => crate::submenu::message(host, player, &mut words),
         // enc: the encoder's amount dialog, and the crafting terminal's Ctrl for JEI's "+".
         Some("encamt") => {
             let cell = words.next().and_then(|w| w.parse().ok());
@@ -1302,12 +1305,19 @@ pub(crate) fn clears_grid(player: u128) -> bool {
 }
 
 fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64) -> Result<String, String> {
+    let key = storage::viewer_key(player, index).ok_or("no such entry")?;
+    plan_for(host, player, &key, amount)
+}
+
+/// The plan's text for the client (`#plan`, `#cpus`, `#name` and the rows), kept for `start`: CraftConfirmMenu.planJob
+/// on the terminal the player has open (or a sub-menu of it: its host).
+pub(crate) fn plan_for(host: &mut dyn ServerHost, player: u128, key: &AeKey, amount: i64) -> Result<String, String> {
+    let key = key.clone();
     let (pos, block, chest) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
     if chest || !storage::is_terminal(&block) {
         return Err("not a terminal".into());
     }
     let dim = host.dimension();
-    let key = storage::viewer_key(player, index).ok_or("no such entry")?;
     // fixD: the grid over every level it reaches.
     let parts = joint_grids(dim, pos);
     if parts.is_empty() {
@@ -1355,8 +1365,24 @@ fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64)
 
 /// CraftConfirmMenu.startJob: the plan goes to a free CPU on the terminal's network big enough for it (most
 /// co-processors first, then the smallest storage).
-fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> Result<usize, String> {
+pub(crate) fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> Result<usize, String> {
     let req = with_state(|s| s.plans.remove(&player)).ok_or("no plan")?;
+    let r = submit(host, player, &req, chosen);
+    // CraftConfirmMenu keeps its plan when the submit fails (CraftErrorScreen, then Start again).
+    if r.is_err() {
+        with_state(|s| {
+            s.plans.entry(player).or_insert(req);
+        });
+    }
+    r
+}
+
+/// A player's plan dropped (its CraftConfirmMenu closed).
+pub(crate) fn drop_plan(player: u128) {
+    with_state(|s| s.plans.remove(&player));
+}
+
+fn submit(host: &mut dyn ServerHost, player: u128, req: &PlanReq, chosen: usize) -> Result<usize, String> {
     let (pos, _, _) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
     let dim = host.dimension();
     if pos != req.terminal || dim != req.dim {

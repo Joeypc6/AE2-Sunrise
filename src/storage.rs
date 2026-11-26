@@ -1023,6 +1023,19 @@ pub(crate) fn viewer_for_button(host: &dyn Host, player: u128) -> Option<(Pos, S
     (d2 <= 64.0).then_some((pos, block, chest))
 }
 
+/// The player's viewer record, as a sub-menu's host (ISubMenuHost: the menu it returns to): its level, position (a
+/// hosted part's virtual one; a wireless terminal's access point), block, whether it is an ME chest's own terminal and
+/// whether it is a wireless terminal's.
+pub(crate) fn viewer_host(player: u128) -> Option<(&'static str, Pos, String, bool, bool)> {
+    with_store(|s| s.viewers.get(&player).map(|v| (v.dim, v.pos, v.block.clone(), v.chest_term, v.remote)))
+}
+
+/// A sub-menu's host check each tick (AEBaseMenu.stillValid on the host): the record's block still there, in this
+/// level and within reach; a failed check drops the record.
+pub(crate) fn viewer_alive(host: &dyn Host, player: u128) -> bool {
+    viewer_checked(host, player).is_some()
+}
+
 /// The key a player's terminal list has at `index` (as the server sent it).
 pub(crate) fn viewer_key(player: u128, index: usize) -> Option<AeKey> {
     with_store(|s| s.viewers.get(&player).and_then(|v| v.sent.keys.get(index)).filter(|(_, n)| *n >= 0).map(|(k, _)| k.clone()))

@@ -37,6 +37,8 @@ mod part_screens;
 mod parts;
 mod screens;
 mod storage;
+// AE2's sub-menus (CraftAmountMenu, CraftConfirmMenu, PriorityMenu, SetStockAmountMenu) as real menus.
+mod submenu;
 mod term_ui;
 mod util;
 mod spatial;
@@ -137,7 +139,7 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
-        if priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(channel, data) {
+        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(channel, data) {
             return Ok(());
         }
         if !part_screens::from_server(channel, data) {
@@ -425,6 +427,7 @@ impl Hooks for Mod {
                 storage::NET_EXTRAS,
                 tool::NET_STATUS,
                 priority::NET_PRIORITY,
+                submenu::NET_SUB,
             ] {
                 reg.play_to_client(PayloadId(ch.into()), Some(Arc::new(FromServer(ch))));
             }
@@ -433,6 +436,7 @@ impl Hooks for Mod {
         world::register(r);
         powered::register(r);
         wireless::register(r);
+        submenu::register(r);
         meteor::register(r);
         handtools::register(r);
         anchor::register(r);
@@ -619,6 +623,11 @@ impl Hooks for Mod {
     /// setting the player's client told the server): the crafting grid back into the network.
     fn player_container_close(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerCloseEvent<'_>) {
         let player = event.player.uuid();
+        // A sub-menu's own close is its `menu_removed`'s (`submenu`); the host's menu closing as a sub-menu opens
+        // keeps its record (the sub-menu's host, which it returns to).
+        if submenu::is_sub_menu(event.menu_type) || submenu::keeps_host(player) {
+            return;
+        }
         let closed = match event.pos {
             Some(pos) => storage::container_closed(player, host.dimension(), pos),
             None => event.menu.and_then(|m| m.container_id(&*host)).and_then(|w| storage::menu_closed(player, w)),
@@ -631,12 +640,19 @@ impl Hooks for Mod {
         }
     }
 
+    /// A sub-menu installed (its window, for the messages from its screen).
+    fn player_container_open(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerOpenEvent<'_>) {
+        let window = event.menu.and_then(|m| m.container_id(&*host));
+        submenu::container_open(event.player, event.menu_type, window);
+    }
+
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
         if let HostSide::Server(host) = host
             && let Some(player) = event.player.entity().uuid(host)
         {
             storage::player_tick(host, player);
             wireless::player_tick(host, player);
+            submenu::player_tick(host, player);
             access_term::player_tick(host, player);
             ct_transfer::player_tick(host, player);
             let tick = net::with_net(host.dimension(), |n| n.tick);
@@ -646,6 +662,7 @@ impl Hooks for Mod {
 
     fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         wireless::logged_out(event.player);
+        submenu::logged_out(event.player);
         handtools::logged_out(event.player);
     }
 
@@ -686,6 +703,7 @@ impl Hooks for Mod {
         craft_cards::forget_all();
         wrench::forget_all();
         wireless::forget_all();
+        submenu::forget_all();
         access_term::forget_all();
         ct_transfer::forget_all();
         handtools::forget_all();
@@ -724,7 +742,6 @@ impl Hooks for Mod {
         bus::client_tick(host);
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
-        priority::client_tick(host);
         handtools::client_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
@@ -837,7 +854,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if priority::pressed(event.screen) || term_ui::pressed(host, event.screen, event.button) || wireless::portable_middle(event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
+        if term_ui::pressed(host, event.screen, event.button) || wireless::portable_middle(event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -851,7 +868,6 @@ impl Hooks for Mod {
         }
         craft_screens::render_post(host, event.draw, event.screen);
         term_ui::render_post(host, event.draw, event.screen);
-        priority::render_post(host, event.draw, event.screen);
         toolbox::belt_draw(host, event.draw, event.screen);
         mod_api::if_installed!(host, jei, {
             crate::jei_extra::render_post(host, event.draw, event.screen); // polish
@@ -872,7 +888,7 @@ impl Hooks for Mod {
             tool::scrolled(event.scroll[1]);
             return Flow::Cancel;
         }
-        if term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
+        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -904,7 +920,11 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if priority::key(event.screen, event.key) || term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+        if submenu::key(host, event.screen, event.key) {
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
+        if term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -931,6 +951,10 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
+        if submenu::typed(event.screen, event.c) {
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
         if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
@@ -946,7 +970,6 @@ impl Hooks for Mod {
         term_ui::closing();
         part_screens::closing();
         screens::panels_clear();
-        priority::closing();
     }
 
     /// CellState.getStateColor on the cell's light (StorageCellItem's colour handler).
