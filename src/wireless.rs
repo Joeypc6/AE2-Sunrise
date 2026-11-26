@@ -263,7 +263,6 @@ pub(crate) fn wap_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opti
     }
     let entity = host.block_entity(level, click.pos)?;
     let player = host.player(click.player)?;
-    crate::devices::pad_slots(host, entity, WAP);
     let _ = player.open_menu(host, entity);
     Some(InteractionResult::SuccessServer)
 }

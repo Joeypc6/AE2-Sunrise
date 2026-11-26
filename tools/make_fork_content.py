@@ -204,12 +204,9 @@ def main(source):
         if rel.startswith(f"assets/{ID}/items/") and CELL_ITEM(os.path.basename(rel)):
             data = cell_tint(data)
         out[rel] = data
-    # The stand-in a terminal's shift-click leaves when the whole stack went into the network (storage.rs MOVED).
-    out[f"data/{ID}/sunrise/item/hz_moved.json"] = (json.dumps({"template": "minecraft:barrier", "max_stack_size": 1}, indent=2) + "\n").encode()
     lang = f"assets/{ID}/lang/en_us.json"
     if lang in out:
         table = json.loads(out[lang].decode("utf-8", "replace"))
-        table["item.ae2.hz_moved"] = "Moved"
         # This port's own screen lines (craft_screens.rs, condenser.rs), in English only.
         table.update(PORT_LANG)
         out[lang] = json.dumps(table, indent=2, ensure_ascii=False).encode()

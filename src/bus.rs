@@ -569,9 +569,6 @@ fn open_pending(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
             continue;
         }
         let (Some(p), Some(entity)) = (host.player(player), host.block_entity(level, pos)) else { continue };
-        // The twin's own id (`net::block_id` names the cable it stands for, which declares no slots).
-        let block = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
-        crate::devices::pad_slots(host, entity, &block);
         if matches!(p.open_menu(host, entity), Ok(true)) {
             let window = p.container_menu(&*host).and_then(|m| m.container_id(&*host));
             crate::storage::opened(player, window, dim, hosted(pos, side), &id, false);

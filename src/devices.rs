@@ -334,7 +334,6 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
         }
     }
     let entity = host.block_entity(level, pos)?;
-    pad_slots(host, entity, &block);
     crate::screens::set_server_chest_term(chest_term);
     let opened = matches!(player.open_menu(host, entity), Ok(true));
     crate::screens::set_server_chest_term(false);
@@ -993,26 +992,5 @@ fn screen_tooltip_lines(host: &dyn ClientHost, block: &str, data: &[i32], at: [f
     }
     if !crate::part_screens::screen_tooltip(host, block, data, at, lines) {
         crate::screens::screen_tooltip(host, block, at, lines);
-    }
-}
-
-/// Workaround (Sunrise #4463, fixed by #4505 after Dev 2026-11-22): a new mod block entity holds no item slots until one is written, and the menu it opens
-/// is sized by the slots it holds (`lan::menu::shown`), not by its container's. A shift-click on such a menu is then
-/// mapped to the wrong inventory slot: the clicked slot keeps its stack while it moves (a duplicate). Writing the last
-/// slot once makes the block entity hold all of them; clearing it leaves the contents as they were.
-pub(crate) fn pad_slots(host: &mut dyn ServerHost, entity: BlockEntityRef, block: &str) {
-    let Some(c) = crate::Mod::container_of(block) else { return };
-    let Some(last) = c.slots.checked_sub(1) else { return };
-    if !matches!(entity.item_slot(&*host, last as u32), Ok(None)) {
-        return;
-    }
-    let Some(filler) = crate::cells::new_stack(&*host, "minecraft:stone", 1) else { return };
-    let r = host.transaction(|host, tx| {
-        entity.set_item_slot(host, tx, last as u32, Some(filler)).map_err(|_| ())?;
-        entity.set_item_slot(host, tx, last as u32, None).map_err(|_| ())?;
-        Ok::<(), ()>(())
-    });
-    if r.is_err() {
-        crate::util::debug(&format!("pad_slots {block}: the slots couldn't be written"));
     }
 }

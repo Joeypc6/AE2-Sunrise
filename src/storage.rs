@@ -7,7 +7,7 @@
 //!   transaction (the block entity a hook has out of the world comes in as `own`);
 //! - a click on the item grid is a menu button (`menu_button`, with the player and the cursor stack); a shift-click
 //!   from the inventory is taken by `menu_quick_move` and made at the level's tick end, through `ItemPlace::PlayerSlot`
-//!   in a transaction (the hook can't say the whole stack moved);
+//!   in a transaction;
 //! - the list goes to the viewer on the `ae2:items` channel (only what changed, at most 29 000 bytes a message), and
 //!   the crafting terminal's result on `ae2:extras`;
 //! - the crafting grid's result is worked out by the game's own recipe matcher (`LevelRef::recipe_for`).
@@ -1351,13 +1351,9 @@ fn crafting_result(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<ItemSta
     level.recipe_for(host, &crafting, &RecipeInput::Crafting { width: 3, height: 3, slots: cells }).ok().flatten().map(|m| m.output)
 }
 
-/// The stand-in a shift-click leaves in the clicked slot when all of it went into the network (`menu_quick_move`'s
-/// stack can't be empty); the player's inventory check takes it out the same tick (`sweep_moved`).
-pub(crate) const MOVED: &str = "ae2:hz_moved";
-
 /// `menu_quick_move` on a terminal: a shift-click from the inventory goes into the network (MEStorageMenu.
 /// quickMoveStack), made in the hook with the player's state swapped in: the clicked stack is the hook's `stack`, which
-/// keeps what didn't fit (or the stand-in). Other slots route as the game does.
+/// keeps what didn't fit (`None` when all of it goes). Other slots route as the game does.
 pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, container_slots: usize, entity: &mut Fields, source: &mut Option<ItemStack>) -> bool {
     if slot < container_slots {
         return false;
@@ -1377,9 +1373,6 @@ pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, conta
     let pattern = sid(stack) == "ae2:blank_pattern" || crate::autocraft::is_pattern(sid(stack));
     if pattern && here(&*host).is_some_and(|l| crate::net::block_id(&*host, l, pos) == "ae2:pattern_encoding_terminal") {
         return false;
-    }
-    if sid(stack) == MOVED {
-        return true;
     }
     let scope = if chest { Scope::Chest(pos) } else { Scope::Grid(pos) };
     let own: Own<'_> = if chest { Some((pos, entity)) } else { None };
@@ -1404,23 +1397,6 @@ pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, conta
     with_store(|s| s.moves.push(PendingMove { player, dim, pos, chest, slot: inv, stack: stack.clone(), accept }));
     *source = with_count(stack, count - accept);
     true
-}
-
-/// `player_inventory_changed`: the stand-ins go (their items went into the network already).
-pub(crate) fn sweep_moved(host: &mut dyn ServerHost, player: u128, stacks: &[Option<ItemStack>]) {
-    let marked: Vec<(i32, ItemStack)> = stacks
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| s.as_ref().filter(|s| sid(s) == MOVED).map(|s| (i, s.clone())))
-        .map(|(i, s)| (match i { 36..=39 => 100 + (i as i32 - 36), 40 => -106, _ => i as i32 }, s))
-        .collect();
-    for (slot, s) in marked {
-        let place = ItemPlace::PlayerSlot { player, slot };
-        let _ = host.transaction(|host, tx| match place.extract(host, tx, &ItemResource::of(&s), s.count()).unwrap_or(0) {
-            n if n == s.count() => Ok(()),
-            _ => Err(()),
-        });
-    }
 }
 
 /// `player_tick_post` (the player's state in place): stacks for their inventory from the terminal's shift-clicks.

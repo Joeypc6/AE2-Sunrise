@@ -592,12 +592,6 @@ impl Hooks for Mod {
         }
     }
 
-    fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {
-        if event.stacks.iter().flatten().any(|s| cells::sid(s) == storage::MOVED) {
-            storage::sweep_moved(host, event.player, event.stacks);
-        }
-    }
-
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
         if let HostSide::Server(host) = host
             && let Some(player) = event.player.entity().uuid(host)

@@ -326,7 +326,6 @@ pub(crate) fn link_use(
         return None;
     }
     let entity = host.block_entity(level, click.pos)?;
-    crate::devices::pad_slots(host, entity, LINK);
     let _ = player.open_menu(host, entity);
     Some(InteractionResult::SuccessServer)
 }
