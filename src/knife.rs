@@ -76,7 +76,7 @@ fn is_metal_ingot(host: &dyn Host, stack: &ItemStack) -> bool {
     Identifier::parse("ae2:metal_ingots")
         .ok()
         .and_then(|id| tags.key(&id))
-        .is_some_and(|t| tags.is_in_tag(stack.item(), t) == Some(true))
+        .is_some_and(|t| tags.is_in_tag(stack.item(), t.typed::<ItemKey>()) == Some(true))
 }
 
 fn press(host: &dyn Host, name: &str) -> Option<ItemStack> {

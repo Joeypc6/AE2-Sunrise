@@ -68,7 +68,7 @@ fn tag_items(host: &dyn Host, kind: &str) -> Vec<String> {
         return Vec::new();
     };
     // A missing or not-yet-ready tag lists nothing, as the old empty read did.
-    let TagMembers::Members(keys) = tags.items(tag) else {
+    let TagMembers::Members(keys) = tags.items(tag.typed::<ItemKey>()) else {
         return Vec::new();
     };
     keys.into_iter().map(|k| crate::cells::key_id(k).to_owned()).collect()

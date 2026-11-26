@@ -329,7 +329,7 @@ fn standard_shot(
                     && may_change(&*host, player, pos, c.face, None)
                 {
                     // Level.destroyBlock(pos, true): its drops, then air.
-                    if matches!(level.destroy_block(host, pos, true, None, false), Ok(_)) {
+                    if matches!(level.destroy_block(host, pos, true, None, None, false), Ok(Some(_))) {
                         destroyed = true;
                         penetration = left;
                     }

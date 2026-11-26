@@ -4,7 +4,7 @@
 //!
 //! The logic is the upstream port's `rebuild` and power pass (`ae2-horizon/mixins/ae2/me.rs`), on the fork's API:
 //! one state per level (`NETS`, keyed by the level's id) instead of the swapped thread locals, block reads through
-//! `LevelRef`, block states through `set_block_property_with`, and FE through the game's energy buffer on the
+//! `LevelRef`, block states through `set_block_property`, and FE through the game's energy buffer on the
 //! acceptor and the controller (`block_entity_energy`), which the fork's `ENERGY` capability answers for every mod.
 
 use crate::config::config;
@@ -674,8 +674,8 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         net.dirty = true;
     }
     for (pos, key, value) in std::mem::take(&mut net.prop_sets) {
-        if level.block_property(host, pos, key).is_some_and(|v| v != value) {
-            host.set_block_property_with(pos, key, &value, 3);
+        if level.block_property(host, pos, key).map(str::to_owned).is_some_and(|v| v != value) {
+            crate::util::set_prop(host, pos, key, &value, 3);
         }
     }
     let tick = net.tick;
@@ -735,7 +735,7 @@ pub(crate) fn block_id(host: &dyn Host, level: LevelRef, pos: Pos) -> String {
 }
 
 fn part_back(host: &dyn Host, level: LevelRef, p: Pos) -> Pos {
-    let f = facing_dir(level.block_property(host, p, "facing").as_deref());
+    let f = facing_dir(level.block_property(host, p, "facing").map(str::to_owned).as_deref());
     [-f[0], -f[1], -f[2]]
 }
 
@@ -743,7 +743,7 @@ fn part_back(host: &dyn Host, level: LevelRef, p: Pos) -> Pos {
 fn side_closed(host: &dyn Host, level: LevelRef, p: Pos, block: &str, d: Pos) -> bool {
     // [blocks] A quantum bridge's sides by its formed role (`qnb::side_closed`).
     if crate::qnb::is_qnb(block) {
-        let role = level.block_property(host, p, "qnb");
+        let role = level.block_property(host, p, "qnb").map(str::to_owned);
         return crate::qnb::side_closed(role.as_deref(), &block_id(host, level, add(p, d)));
     }
     let name = ae2_name(block).unwrap_or("");
@@ -753,7 +753,7 @@ fn side_closed(host: &dyn Host, level: LevelRef, p: Pos, block: &str, d: Pos) ->
     if !matches!(name, "drive" | "charger" | "inscriber" | "growth_accelerator" | "wireless_access_point") {
         return false;
     }
-    let Some(facing) = level.block_property(host, p, "facing") else { return false };
+    let Some(facing) = level.block_property(host, p, "facing").map(str::to_owned) else { return false };
     let front = facing_dir(Some(facing.as_str()));
     let back = [-front[0], -front[1], -front[2]];
     match name {
@@ -1180,12 +1180,12 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
 /// cells' charge, formed crafting CPUs, cable arms on parts' backs).
 fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, looks: Looks) {
     let set = |host: &mut dyn ServerHost, p: Pos, key: &str, value: &str, flags: i32| {
-        if level.block_property(host, p, key).is_some_and(|v| v != value) {
-            host.set_block_property_with(p, key, value, flags);
+        if level.block_property(host, p, key).map(str::to_owned).is_some_and(|v| v != value) {
+            crate::util::set_prop(host, p, key, value, flags);
         }
     };
     for (p, on, powered) in looks.lit {
-        let channel = level.block_property(host, p, "with_channel");
+        let channel = level.block_property(host, p, "with_channel").map(str::to_owned);
         let want = if on || (channel.is_some() && powered) { "true" } else { "false" };
         set(host, p, "powered", want, 3);
         set(host, p, "with_channel", if on { "true" } else { "false" }, 3);
@@ -1277,7 +1277,7 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
             let joined = crate::links::faces_outer(host, level, q, *p)
                 || is_network_block(&other)
                 && (links(host, level, *p, name, q, &other)
-                    || (other == "ae2:me_p2p_tunnel" && add(q, facing_dir(level.block_property(host, q, "facing").as_deref())) == *p));
+                    || (other == "ae2:me_p2p_tunnel" && add(q, facing_dir(level.block_property(host, q, "facing").map(str::to_owned).as_deref())) == *p));
             set(host, *p, key, if joined { "true" } else { "false" }, 2);
         }
     }

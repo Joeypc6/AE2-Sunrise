@@ -241,9 +241,9 @@ pub(crate) fn wap_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields)
     fields.data[1] = range_for(n).min(32_000.0) as i32;
     let look = if active { "has_channel" } else if online { "on" } else { "off" };
     if let Some(level) = here(&*host)
-        && level.block_property(&*host, pos, "state").is_some_and(|v| v != look)
+        && level.block_property(&*host, pos, "state").map(str::to_owned).is_some_and(|v| v != look)
     {
-        host.set_block_property_with(pos, "state", look, 2);
+        crate::util::set_prop(host, pos, "state", look, 2);
     }
     let linkable = fields.items[1].as_ref().is_some_and(|s| crate::powered::is_wireless_terminal(sid(s)));
     if linkable && fields.items[2].is_none() {

@@ -18,7 +18,9 @@ pub(crate) struct NetworkTool;
 
 #[mod_api::sunrise_part]
 impl ItemPart for NetworkTool {
-    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+    fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         let player = host.player(event.click.player)?;
         let e = player.entity();
         if e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false) {

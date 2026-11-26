@@ -12,7 +12,7 @@ pub(crate) fn register(e: &mut RegisterCommandsEvent<'_>) {
             _ => host.dimension(),
         };
         for line in crate::autocraft::eta::debug_lines(host, dim) {
-            let _ = host.commands().feedback(Text::literal(line));
+            let _ = host.commands().feedback(Text::literal(line), false);
         }
         Ok(1)
     }));

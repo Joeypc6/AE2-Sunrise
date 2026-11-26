@@ -126,7 +126,7 @@ pub(crate) fn prop(host: &dyn Host, level: LevelRef, pos: Pos, key: &str) -> Opt
     if is_hosted(pos) {
         return (key == "facing").then(|| SIDE_NAMES[host_cell(pos).1].to_owned());
     }
-    level.block_property(host, pos, key)
+    level.block_property(host, pos, key).map(str::to_owned)
 }
 
 fn side_of(d: Pos) -> Option<usize> {
@@ -523,8 +523,8 @@ fn set_look(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, block: &str, r
     }
     if cur == block {
         let r = look.to_string();
-        if level.block_property(&*host, pos, "rotation").as_deref() != Some(r.as_str()) {
-            host.set_block_property_with(pos, "rotation", &r, 3);
+        if level.block_property(&*host, pos, "rotation").map(str::to_owned).as_deref() != Some(r.as_str()) {
+            crate::util::set_prop(host, pos, "rotation", &r, 3);
         }
         return;
     }
@@ -652,7 +652,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     });
     let (block, rot) = want_state(&c, arms, lit);
     let cur = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
-    let now: u32 = level.block_property(&*host, pos, "rotation").and_then(|r| r.parse().ok()).unwrap_or(0);
+    let now: u32 = level.block_property(&*host, pos, "rotation").map(str::to_owned).and_then(|r| r.parse().ok()).unwrap_or(0);
     if cur != block || now != rot {
         LOOKS.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, block, rot));
     }
@@ -1297,12 +1297,12 @@ fn note_draw_failure(id: &str, why: &str) {
 
 /// CableBusRenderer: the cable with its arms, each part's own model on its side, the facades as plates.
 pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let d = drawn_of(&event.entity.nbt);
+    let d = drawn_of(&event.entity.nbt());
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(event.pos, d.clone());
     // [blocks] The client's climbing reads it too.
     crate::misc_blocks::note_cell(event.pos, &d.cell.parts);
     let draw = &mut *event.draw;
-    let looks = match event.entity.nbt.get(&java("looks")) {
+    let looks = match event.entity.nbt().get(&java("looks")) {
         Some(Tag::Compound(l)) => l.clone(),
         _ => Compound::new(),
     };
@@ -1329,7 +1329,7 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
     {
         let mut on: Vec<(&str, &str)> = (0..6).map(|s| (SIDE_NAMES[s], if on_mask >> s & 1 == 1 { "true" } else { "false" })).collect();
         on.push(("x_core", if core_parts { "true" } else { "false" }));
-        draw.block(k, &on);
+        let _ = crate::util::state_of(host, k, &on).is_some_and(|s| draw.block(s));
     }
     // fixE: a smart cable's lit lines over them, side by side, from the same tinted overlays and rules as a plain
     // smart cable's block entity (cable_lights: a light a channel, a dense cable's a light each 4, up to 8).
@@ -1360,13 +1360,13 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         }
         draw.push();
         draw.translate(t);
-        if !draw.block(k, &props) {
+        if !crate::util::state_of(host, k, &props).is_some_and(|s| draw.block(s)) {
             note_draw_failure(id, "block refused");
         }
         draw.pop();
     }
     // [blocks] The monitors' screens.
-    crate::monitors::submit(host, draw, &event.entity.nbt, &d.cell.parts, &looks);
+    crate::monitors::submit(host, draw, &event.entity.nbt(), &d.cell.parts, &looks);
     for s in 0..6 {
         let Some(f) = &d.cell.facades[s] else { continue };
         let Some(k) = block_key(host, f) else { continue };
@@ -1374,7 +1374,7 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         draw.push();
         draw.translate([b[0] as f32, b[1] as f32, b[2] as f32]);
         draw.scale([(b[3] - b[0]) as f32, (b[4] - b[1]) as f32, (b[5] - b[2]) as f32]);
-        draw.block(k, &[]);
+        let _ = crate::util::state_of(host, k, &[]).is_some_and(|s| draw.block(s));
         draw.pop();
     }
 }
@@ -1703,10 +1703,8 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
     }
 }
 
-pub(crate) fn draw_outline(host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
-    if event.stage != RenderLevelStage::AfterTranslucentBlocks {
-        return;
-    }
+/// Drawn with the frame's custom geometry (`submit_custom_geometry`), depth tested.
+pub(crate) fn draw_outline(host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
     let aim = aimed_boxes(host);
     // What the outline is on, for the tests (a line each time it changes).
     thread_local! {
@@ -1729,7 +1727,7 @@ pub(crate) fn draw_outline(host: &dyn ClientHost, event: &mut RenderLevelStageEv
             lines.push(WorldLine::new(c[i], c[j], 0x6600_0000, 2.0, WorldDepth::Tested));
         }
     }
-    let _ = event.draw.lines(&lines);
+    let _ = draw.lines(&lines);
 }
 
 /// A quick move in a cable bus menu: the acting player's open part (node, side, its own slot count).

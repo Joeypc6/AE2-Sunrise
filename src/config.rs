@@ -1,6 +1,6 @@
 //! AE2's options (AEConfig): `config/ae2/common.json` and `config/ae2/client.json`, AE2 15.4.12's sections, keys,
 //! defaults, ranges and comments (ConfigSection's shape: a `<key>_comment` beside a commented key). Read through the
-//! fork's `config_files` service when a server starts and when the client starts (`load`); a file that isn't JSON goes
+//! game's `config/` folder (`Host::config_dir`) when a server starts and when the client starts (`load`); a file that isn't JSON goes
 //! aside as `<file>.bak` and the defaults are written (AEConfig.makeBackupAndReset); missing keys are written back.
 //! The reader is upstream's (`../ae2-horizon/mixins/ae2/me.rs`, `ConfigReader`), nested in `load` so no
 //! `serde_json` type is in an injection point's signature.
@@ -203,7 +203,7 @@ pub(crate) fn load(host: &dyn Host) {
     use mod_api::serde_json::{Map, Value};
 
     struct Reader<'a> {
-        files: &'a dyn ConfigFiles,
+        dir: &'a std::path::Path,
         path: &'static str,
         had: Value,
         fresh: bool,
@@ -211,25 +211,22 @@ pub(crate) fn load(host: &dyn Host) {
     }
 
     impl<'a> Reader<'a> {
-        fn open(files: &'a dyn ConfigFiles, path: &'static str) -> Self {
+        fn open(dir: &'a std::path::Path, path: &'static str) -> Self {
             let empty = Value::Object(Map::new());
-            let cp = ConfigPath::new(path).ok();
-            let bytes = cp.as_ref().and_then(|p| files.read(p).ok());
+            let bytes = read_file(dir, path);
             let (had, fresh) = match bytes.map(|b| mod_api::serde_json::from_slice::<Value>(&b)) {
                 None => (empty, true),
                 Some(Ok(doc)) if doc.is_object() => (doc, false),
                 Some(_) => {
                     // AEConfig.makeBackupAndReset: the broken file kept beside, the defaults used.
-                    if let (Some(p), Some(bak)) = (cp.as_ref(), ConfigPath::new(&format!("{path}.bak")).ok()) {
-                        if let Ok(b) = files.read(p) {
-                            let _ = files.write(&bak, &b);
-                        }
+                    if let Some(b) = read_file(dir, path) {
+                        write_file(dir, &format!("{path}.bak"), &b);
                     }
                     crate::util::debug(&format!("config: {path} isn't a JSON object: kept as {path}.bak, defaults used"));
                     (empty, true)
                 }
             };
-            Self { files, path, had, fresh, out: Map::new() }
+            Self { dir, path, had, fresh, out: Map::new() }
         }
 
         fn section(&mut self, section: &str) -> Option<&mut Map<String, Value>> {
@@ -296,16 +293,16 @@ pub(crate) fn load(host: &dyn Host) {
         fn finish(self) {
             let out = Value::Object(self.out);
             if self.fresh || out != self.had {
-                if let (Ok(p), Ok(text)) = (ConfigPath::new(self.path), mod_api::serde_json::to_string_pretty(&out)) {
-                    let _ = self.files.write(&p, text.as_bytes());
+                if let Ok(text) = mod_api::serde_json::to_string_pretty(&out) {
+                    write_file(self.dir, self.path, text.as_bytes());
                 }
             }
         }
     }
 
-    let files = host.config_files();
-    let mut common = Reader::open(files, COMMON_PATH);
-    let mut client = Reader::open(files, CLIENT_PATH);
+    let dir = host.config_dir();
+    let mut common = Reader::open(dir, COMMON_PATH);
+    let mut client = Reader::open(dir, CLIENT_PATH);
 
     // In the file as in AE2, with nothing to do in this port.
     common.boolean("general", "unsupportedDeveloperTools", false, "");
@@ -410,17 +407,27 @@ pub(crate) fn update_client(host: &dyn Host, change: impl FnOnce(&mut AeConfig))
         *guard = Arc::new(cfg.clone());
         cfg
     };
-    let files = host.config_files();
-    let Ok(path) = ConfigPath::new(CLIENT_PATH) else { return };
-    let mut doc = files
-        .read(&path)
-        .ok()
+    let dir = host.config_dir();
+    let mut doc = read_file(dir, CLIENT_PATH)
         .and_then(|b| mod_api::serde_json::from_slice::<mod_api::serde_json::Value>(&b).ok())
         .filter(mod_api::serde_json::Value::is_object)
         .unwrap_or_else(|| mod_api::serde_json::Value::Object(mod_api::serde_json::Map::new()));
     write_client_doc(&mut doc, &cfg.settings, cfg.power_tr);
     if let Ok(text) = mod_api::serde_json::to_string_pretty(&doc) {
-        let _ = files.write(&path, text.as_bytes());
+        write_file(dir, CLIENT_PATH, text.as_bytes());
+    }
+}
+
+/// A file under the game's `config/` folder (`Host::config_dir`), by its relative path.
+pub(crate) fn read_file(dir: &std::path::Path, path: &str) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(path)).ok()
+}
+
+/// Writes a file under the game's `config/` folder, making its folder (`config/ae2/`) first.
+pub(crate) fn write_file(dir: &std::path::Path, path: &str, bytes: &[u8]) {
+    let path = dir.join(path);
+    if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, bytes)) {
+        crate::util::debug(&format!("config: {} not written: {e}", path.display()));
     }
 }
 

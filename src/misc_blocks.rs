@@ -74,7 +74,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
             .block(&*host, p)
             .is_some_and(|b| matches!(b.id(&*host), Some(LIGHT_DETECTOR | CRANK)))
         {
-            let _ = level.destroy_block(host, p, true, None, false);
+            let _ = level.destroy_block(host, p, true, None, None, false);
         }
     }
 }
@@ -141,7 +141,7 @@ fn light_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     let Some(level) = here(&*host) else { return };
     let dim = host.dimension();
     // A fixture with nothing behind it drops (canSurvive, asked as its support changes).
-    let facing = facing_dir(level.block_property(&*host, pos, "facing").as_deref());
+    let facing = facing_dir(level.block_property(&*host, pos, "facing").map(str::to_owned).as_deref());
     let behind = add(pos, [-facing[0], -facing[1], -facing[2]]);
     let held = level
         .block_face_sturdy(&*host, behind, face_of(facing), SupportType::Full)
@@ -211,11 +211,11 @@ pub(crate) fn takes_crank(block: &str, front: Option<Pos>, d: Pos) -> bool {
 
 /// What a crank at `pos` facing `facing` turns: the block behind it, if it takes a crank there.
 fn target(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<(Pos, String)> {
-    let facing = facing_dir(level.block_property(host, pos, "facing").as_deref());
+    let facing = facing_dir(level.block_property(host, pos, "facing").map(str::to_owned).as_deref());
     let t = add(pos, [-facing[0], -facing[1], -facing[2]]);
     let block = crate::net::block_id(host, level, t);
     let front = level
-        .block_property(host, t, "facing")
+        .block_property(host, t, "facing").map(str::to_owned)
         .map(|f| facing_dir(Some(f.as_str())));
     takes_crank(&block, front, facing).then_some((t, block))
 }
@@ -259,7 +259,7 @@ pub(crate) fn crank_use(
             let hits = nbt_i64(&nbt, "hits") + 1;
             set_nbt_i64(&mut nbt, "hits", hits);
             if hits > 10 {
-                let _ = level.destroy_block(host, pos, true, None, false);
+                let _ = level.destroy_block(host, pos, true, None, None, false);
                 return Some(InteractionResult::SuccessServer);
             }
         }
@@ -386,13 +386,13 @@ pub(crate) fn crank_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     else {
         return;
     };
-    let turns = nbt_i64(&event.entity.nbt, "turns");
-    let left = nbt_i64(&event.entity.nbt, "rotation");
+    let turns = nbt_i64(&event.entity.nbt(), "turns");
+    let left = nbt_i64(&event.entity.nbt(), "rotation");
     let draw = &mut *event.draw;
     let moving = if left > 0 { draw.partial() } else { 0.0 };
     let angle = -(360.0 / TURN_TICKS as f32) * ((turns * TURN_TICKS - left) as f32 + moving);
     let facing = level
-        .block_property(host, event.pos, "facing")
+        .block_property(host, event.pos, "facing").map(str::to_owned)
         .unwrap_or_else(|| "north".to_owned());
     let c = [0.5, 0.5, 0.5];
     draw.push();
@@ -405,7 +405,7 @@ pub(crate) fn crank_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
         _ => {}
     }
     draw.rotate_about([0.0, 0.0, 1.0], angle.rem_euclid(360.0), c);
-    draw.block(key, &[]);
+    let _ = crate::util::state_of(host, key, &[]).is_some_and(|s| draw.block(s));
     draw.pop();
 }
 

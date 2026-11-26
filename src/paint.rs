@@ -397,7 +397,7 @@ pub(crate) fn update_tag(nbt: &Compound) -> Option<Compound> {
 /// out than the one before), one of the three paint textures by its seed, tinted its colour's medium variant (lumen:
 /// the white variant, drawn full bright).
 pub(crate) fn submit(_host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let dots = dots_of(&event.entity.nbt);
+    let dots = dots_of(&event.entity.nbt());
     if dots.is_empty() {
         return;
     }

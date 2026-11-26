@@ -129,7 +129,7 @@ pub(crate) fn refresh(host: &dyn Host) {
                 if let Ok(id) = Identifier::parse(tag)
                     && let Some(key) = tags.key(&id)
                 {
-                    for item in tag_items(tags.items(key)) {
+                    for item in tag_items(tags.items(key.typed::<ItemKey>())) {
                         ammo.entry(crate::cells::key_id(item).to_owned())
                             .or_insert(weight);
                     }
@@ -161,7 +161,7 @@ pub(crate) fn refresh(host: &dyn Host) {
         if let Ok(id) = Identifier::parse(&format!("c:dyes/{name}"))
             && let Some(key) = tags.key(&id)
         {
-            for item in tag_items(tags.items(key)) {
+            for item in tag_items(tags.items(key.typed::<ItemKey>())) {
                 dye_tags
                     .entry(crate::cells::key_id(item).to_owned())
                     .or_insert(c);

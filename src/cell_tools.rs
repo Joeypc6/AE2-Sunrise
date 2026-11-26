@@ -351,7 +351,7 @@ pub(crate) fn memory_card_decorations(event: &mut ItemDecorationsEvent<'_>) {
     let (x, y) = (event.x, event.y);
     for (i, c) in color_code(freq).iter().enumerate() {
         let i = i as f32;
-        event.draw.fill([x + 7.0 + i % 4.0, y + 6.0 + (i / 4.0).floor(), 1.0, 1.0], 0xFF00_0000 | c);
+        let _ = event.draw.fill([x + 7.0 + i % 4.0, y + 6.0 + (i / 4.0).floor(), 1.0, 1.0], 0xFF00_0000 | c);
     }
 }
 

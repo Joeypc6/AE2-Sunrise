@@ -594,9 +594,9 @@ fn prepare(host: &dyn ClientHost) {
                     continue;
                 }
                 let tagged = if e.key.key_type() == KeyType::Fluids {
-                    hits.tags.iter().any(|(_, name)| host.fluid_in_tag(e.key.id(), name) == Some(true))
+                    host.fluid_key(e.key.id()).is_some_and(|fluid| hits.tags.iter().any(|(tag, _)| host.tags().fluid_in_tag(fluid, tag.typed::<FluidKey>()) == Some(true)))
                 } else {
-                    crate::cells::item_key(host, e.key.id()).is_some_and(|item| hits.tags.iter().any(|(tag, _)| host.tags().is_in_tag(item, *tag) == Some(true)))
+                    crate::cells::item_key(host, e.key.id()).is_some_and(|item| hits.tags.iter().any(|(tag, _)| host.tags().is_in_tag(item, tag.typed::<ItemKey>()) == Some(true)))
                 };
                 if tagged {
                     hits.hits.insert(id.to_string());
@@ -1060,7 +1060,7 @@ pub(crate) fn clicked_block(host: &dyn ClientHost, pos: Pos, face: [i32; 3]) {
     if level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).as_deref() != Some("ae2:chest") {
         return;
     }
-    let facing = facing_dir(level.block_property(host, pos, "facing").as_deref());
+    let facing = facing_dir(level.block_property(host, pos, "facing").map(str::to_owned).as_deref());
     let top = if facing[1] != 0 { [0, 0, -1] } else { [0, 1, 0] };
     let sneak = host.is_key_down("key.keyboard.left.shift");
     with_client(|c| {

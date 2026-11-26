@@ -20,7 +20,7 @@ const TEXT: u32 = 0xFF40_4040;
 static CONTROLLER: OnceLock<TicketController> = OnceLock::new();
 
 pub(crate) fn register(r: &mut dyn Registrar) {
-    let _ = CONTROLLER.set(r.register_ticket_controller("spatial_anchor", true));
+    let _ = CONTROLLER.set(r.register_ticket_controller("spatial_anchor", Some(std::sync::Arc::new(validate))));
 }
 
 /// SpatialAnchorBlockEntity.updatePowerConsumption: AE a tick for `n` chunks.
@@ -173,7 +173,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     // Lit while online (SpatialAnchorBlock's POWERED look).
     let lit = (online && active).to_string();
     if level
-        .block_property(&*host, pos, "powered")
+        .block_property(&*host, pos, "powered").map(str::to_owned)
         .is_some_and(|v| v != lit)
     {
         crate::net::with_net(dim, |n| n.prop_sets.push((pos, "powered", lit)));
@@ -213,11 +213,12 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
             with_state(|s| s.held.remove(&(dim, pos))).unwrap_or_default();
         // Tickets a reload left without the table: the level's own list.
         if let Some(ctl) = CONTROLLER.get().copied() {
-            for (owner, c, _) in level.mod_forced_chunks(&*host, ctl).unwrap_or_default() {
+            let _ = level.visit_mod_forced_chunks(&*host, ctl, &mut |owner, c, _| {
                 if owner == TicketOwner::Block(pos) {
                     chunks.insert(c);
                 }
-            }
+                std::ops::ControlFlow::Continue(())
+            });
         }
         for c in chunks {
             set_forced(host, level, pos, c, false);
@@ -226,18 +227,13 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
 }
 
 /// ChunkLoadingService's validation as a level loads its tickets: those of a block that is no anchor any more go.
-pub(crate) fn validate(host: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
-    if CONTROLLER.get().copied() != Some(event.controller) {
-        return;
-    }
-    let level = host.level(host.dimension());
-    for (pos, _) in event.validation.block_tickets() {
-        let block = level
-            .and_then(|l| l.block(&*host, pos))
-            .and_then(|b| b.id(&*host).map(str::to_owned));
+fn validate(host: &mut dyn ServerHost, level: LevelRef, validation: &mut dyn TicketValidation) {
+    let owners: Vec<[i32; 3]> = validation.block_tickets().keys().copied().collect();
+    for pos in owners {
+        let block = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned));
         // Unknown (not loaded): kept; the anchor's own tick lets go of what it no longer needs.
         if block.is_some_and(|b| b != ANCHOR) {
-            event.validation.remove_block_tickets(pos);
+            validation.remove_block_tickets(pos);
         }
     }
 }
@@ -458,11 +454,11 @@ static SHOWN: Mutex<Option<HashMap<Pos, (Vec<[i32; 2]>, i64)>>> = Mutex::new(Non
 pub(crate) fn submit(event: &mut BlockEntitySubmitEvent<'_>) {
     let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let shown = g.get_or_insert_with(HashMap::new);
-    if nbt_i64(&event.entity.nbt, "overlay") == 0 {
+    if nbt_i64(&event.entity.nbt(), "overlay") == 0 {
         shown.remove(&event.pos);
         return;
     }
-    let chunks: Vec<[i32; 2]> = match event.entity.nbt.get(&java("chunks")) {
+    let chunks: Vec<[i32; 2]> = match event.entity.nbt().get(&java("chunks")) {
         Some(Tag::LongArray(v)) => v
             .iter()
             .take(1024)
@@ -509,10 +505,8 @@ pub(crate) fn walls(chunks: &[[i32; 2]], y0: f64, y1: f64) -> Vec<[[f64; 3]; 4]>
     out
 }
 
-pub(crate) fn draw_overlay(host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
-    if event.stage != RenderLevelStage::AfterTranslucentBlocks {
-        return;
-    }
+/// Drawn with the frame's custom geometry (`submit_custom_geometry`), depth tested.
+pub(crate) fn draw_overlay(host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
     let now = host
         .level(host.dimension())
         .and_then(|l| l.game_time(host))
@@ -536,7 +530,7 @@ pub(crate) fn draw_overlay(host: &dyn ClientHost, event: &mut RenderLevelStageEv
         }
     }
     quads.truncate(2048);
-    let _ = event.draw.quads(&quads);
+    let _ = draw.quads(&quads);
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@
 use crate::util::*;
 use mod_api::*;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// Something done at a place in a level that earns the players near an advancement's trigger.
 static DUE: Mutex<Vec<(&'static str, Pos, &'static str)>> = Mutex::new(Vec::new());
@@ -49,7 +49,7 @@ pub(crate) fn brackets(channels: u32) -> &'static [&'static str] {
 /// AppEngAdvancementTrigger.Instance: no conditions to test.
 struct Always;
 impl CriterionTest for Always {
-    fn test(&self, _criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
+    fn test(&mut self, _criterion: &dyn CriterionContext) -> Result<bool, CriterionTestError> {
         Ok(true)
     }
 }
@@ -110,7 +110,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
                 continue;
             }
             if let Ok(trigger) = Identifier::parse(&format!("ae2:{id}")) {
-                let _ = player.trigger_criterion(host, &trigger, Arc::new(Always));
+                let _ = player.trigger_criterion(host, &trigger, &mut Always);
             }
         }
     }

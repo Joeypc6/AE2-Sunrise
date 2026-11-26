@@ -450,33 +450,33 @@ pub(crate) fn use_on(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Optio
     }
     let face = click.hit.face;
     if raw == "ae2:pattern_provider" {
-        let current = level.block_property(&*host, pos, "push_direction").filter(|d| d != "all").map(|d| facing_dir(Some(&d)));
+        let current = level.block_property(&*host, pos, "push_direction").map(str::to_owned).filter(|d| d != "all").map(|d| facing_dir(Some(&d)));
         let next = provider_next_side(current, face).map_or("all", facing_name);
-        host.set_block_property_with(pos, "push_direction", next, 3);
+        crate::util::set_prop(host, pos, "push_direction", next, 3);
         return Some(InteractionResult::SuccessServer);
     }
-    let facing = facing_dir(level.block_property(&*host, pos, "facing").as_deref());
-    level.block_property(&*host, pos, "facing")?;
+    let facing = facing_dir(level.block_property(&*host, pos, "facing").map(str::to_owned).as_deref());
+    level.block_property(&*host, pos, "facing").map(str::to_owned)?;
     if has_spin(&name) {
-        let spin = level.block_property(&*host, pos, "spin").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let spin = level.block_property(&*host, pos, "spin").map(str::to_owned).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
         let (f, up) = (turn_about(facing, face), turn_about(spin_up(facing, spin), face));
         if let Some(s) = spin_for(f, up) {
-            host.set_block_property_with(pos, "facing", facing_name(f), 3);
-            host.set_block_property_with(pos, "spin", &s.to_string(), 3);
+            crate::util::set_prop(host, pos, "facing", facing_name(f), 3);
+            crate::util::set_prop(host, pos, "spin", &s.to_string(), 3);
         }
         return Some(InteractionResult::SuccessServer);
     }
     if facing_only(&name) {
         let f = turn_about(facing, face);
         if f != facing {
-            host.set_block_property_with(pos, "facing", facing_name(f), 3);
+            crate::util::set_prop(host, pos, "facing", facing_name(f), 3);
         }
         return Some(InteractionResult::SuccessServer);
     }
     if horizontal(&name) {
         // About the vertical axis whichever face was clicked (they stand upright).
         let f = turn_about(facing, [0, 1, 0]);
-        host.set_block_property_with(pos, "facing", facing_name(f), 3);
+        crate::util::set_prop(host, pos, "facing", facing_name(f), 3);
         return Some(InteractionResult::SuccessServer);
     }
     if crate::bus::hostable(&raw) {
@@ -489,7 +489,7 @@ pub(crate) fn use_on(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Optio
             if any && !ae2_at(&*host, neg(next)) {
                 continue;
             }
-            host.set_block_property_with(pos, "facing", facing_name(next), 3);
+            crate::util::set_prop(host, pos, "facing", facing_name(next), 3);
             break;
         }
         return Some(InteractionResult::SuccessServer);

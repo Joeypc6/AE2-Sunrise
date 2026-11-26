@@ -40,7 +40,9 @@ pub(crate) struct MemoryCard;
 
 #[mod_api::sunrise_part]
 impl ItemPart for MemoryCard {
-    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+    fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         debug(&format!("memory card: used at {:?}", event.click.pos));
         let level = here(&*host)?;
         // On a cable bus: the tunnel under the hit point.
@@ -66,7 +68,9 @@ pub(crate) struct CardUse;
 
 #[mod_api::sunrise_part]
 impl ItemPart for CardUse {
-    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+    fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         crate::wrench::card_use(host, event.stack, event.click)
     }
 }
@@ -92,7 +96,7 @@ pub(crate) fn register(r: &mut dyn Registrar) {
     use crate::capdefer;
     for (kind, blocks) in kinds() {
         let names: Vec<&str> = blocks.iter().map(String::as_str).collect();
-        let ty = r.block_entity_type(kind).blocks(&names).build();
+        let ty = r.block_entity_type(kind).blocks(&names).ticker_when(ticks_on).build();
         r.block_entity_part(&ty, Device).expect("AE2's block entity types are native");
         // Stage 4: what interfaces and tunnels answer other mods (asked before the game's own).
         match kind {
@@ -177,7 +181,9 @@ pub(crate) struct BusWrench;
 
 #[mod_api::sunrise_part]
 impl ItemPart for BusWrench {
-    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+    fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         crate::bus::wrench(host, event.click).or_else(|| crate::wrench::use_on(host, event.click))
     }
 }
@@ -187,7 +193,9 @@ pub(crate) struct BusPlace;
 
 #[mod_api::sunrise_part]
 impl ItemPart for BusPlace {
-    fn on_item_use_first(&self, host: &mut dyn ServerHost, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+    fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         crate::bus::place(host, event.stack, event.click)
     }
 }
@@ -298,7 +306,7 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
         return None;
     }
     // A crafting block opens its CPU's status only when formed (AbstractCraftingUnitBlock.useWithoutItem).
-    if crate::net::is_crafting(&block) && level.block_property(&*host, pos, "structure").as_deref() != Some("true") {
+    if crate::net::is_crafting(&block) && level.block_property(&*host, pos, "structure").map(str::to_owned).as_deref() != Some("true") {
         return None;
     }
     crate::cells::ids(&*host);
@@ -310,9 +318,9 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
     let dim = host.dimension();
     let mut chest_term = false;
     if block == "ae2:chest" {
-        let facing = facing_dir(level.block_property(&*host, pos, "facing").as_deref());
+        let facing = facing_dir(level.block_property(&*host, pos, "facing").map(str::to_owned).as_deref());
         // Its top as its front and spin put it (FacingWithSpinStrategy).
-        let spin = level.block_property(&*host, pos, "spin").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let spin = level.block_property(&*host, pos, "spin").map(str::to_owned).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
         let top = crate::wrench::spin_up(facing, spin);
         if click.hit.face == top {
             let cell = host.block_entity(level, pos).and_then(|b| b.item_slot(&*host, 0).ok().flatten());
@@ -343,11 +351,15 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
 
 #[mod_api::sunrise_part]
 impl BlockPart for Device {
-    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+    fn use_without_item(&self, side: HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         use_block(host, event.click)
     }
 
-    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
+    fn use_item_on(&self, side: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         // A tunnel used with a memory card or an attunement item.
         if let Some(level) = here(&*host) {
             let pos = crate::bus::aimed_node(&*host, level, event.click).unwrap_or(event.click.pos);
@@ -505,11 +517,11 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
 
 /// CraftingMonitorRenderer: the job's final output on the monitor's front.
 fn monitor_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some(Tag::String(shown)) = event.entity.nbt.get(&java("shown")) else { return };
+    let Some(Tag::String(shown)) = event.entity.nbt().get(&java("shown")) else { return };
     let Some(key) = crate::cells::key_from_string(&shown.to_string_lossy()) else { return };
     let Some(stack) = crate::cells::stack_of(host, &key, 1) else { return };
     let Some(level) = host.level(host.dimension()) else { return };
-    let facing = level.block_property(host, event.pos, "facing").unwrap_or_else(|| "north".to_owned());
+    let facing = level.block_property(host, event.pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
     let draw = &mut *event.draw;
     draw.push();
     let c = [0.5, 0.5, 0.5];
@@ -530,10 +542,10 @@ fn monitor_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>)
 
 /// The drive's cells (DriveModel's cell parts): each in a hole of the drive's front, with its status light.
 fn drive_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some(Tag::List(cells)) = event.entity.nbt.get(&java("cells")) else { return };
+    let Some(Tag::List(cells)) = event.entity.nbt().get(&java("cells")) else { return };
     let Some(level) = host.level(host.dimension()) else { return };
-    let facing = level.block_property(host, event.pos, "facing").unwrap_or_else(|| "north".to_owned());
-    let spin: f32 = level.block_property(host, event.pos, "spin").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let facing = level.block_property(host, event.pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
+    let spin: f32 = level.block_property(host, event.pos, "spin").map(str::to_owned).and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let draw = &mut *event.draw;
     draw.push();
     let c = [0.5, 0.5, 0.5];
@@ -605,19 +617,18 @@ fn write_tick_fields(v: &mut BlockEntityView<'_>, before: &Fields, after: Fields
     }
 }
 
+/// Which blocks' entities tick (EntityBlock.getTicker): devices, cable bus cells, sky stone chests and the small
+/// machines on the server; on the client, the ambient particles and the assembler's sparks (polish).
+fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> bool {
+    let Ok(block) = meta.name(state.block()) else { return false };
+    if side == LogicalSide::Client {
+        return crate::effects::client_ticks(block);
+    }
+    crate::net::is_device(block) || crate::bus::is_cell_block(block) || crate::sky_chest::ticks(block) || crate::misc_blocks::ticks(block)
+}
+
 #[mod_api::sunrise_part]
 impl BlockEntityPart for Device {
-    fn block_entity_ticks(&self, _host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
-        event.ticks = crate::net::is_device(event.block) || crate::bus::is_cell_block(event.block) || crate::sky_chest::ticks(event.block) || crate::misc_blocks::ticks(event.block);
-    }
-
-    // polish: client ticks for the ambient particles and the assembler's sparks.
-    fn block_entity_client_ticks(&self, _host: &dyn ClientHost, event: &mut BlockEntityClientTicksEvent<'_>) {
-        if crate::effects::client_ticks(event.block) {
-            event.ticks = true;
-        }
-    }
-
     fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
         crate::effects::client_tick(event);
     }
@@ -658,43 +669,43 @@ impl BlockEntityPart for Device {
     }
 
     fn block_entity_update_tag(&self, event: &mut BlockEntityUpdateTagEvent<'_>) -> Option<Compound> {
-        if event.entity.nbt.contains_key(&java("cable")) {
-            return Some(crate::bus::update_tag(&event.entity.nbt));
+        if event.entity.nbt().contains_key(&java("cable")) {
+            return Some(crate::bus::update_tag(&event.entity.nbt()));
         }
         // [tools] A paint block's splotches.
         if crate::paint::is_paint(event.entity.id()) {
-            return crate::paint::update_tag(&event.entity.nbt);
+            return crate::paint::update_tag(&event.entity.nbt());
         }
         // A sky stone chest's lid, the sky stone tank's fluid.
         let id = event.entity.id();
         // [blocks] The crank's turns; the spatial anchor's overlay.
         if id == crate::misc_blocks::CRANK {
-            return Some(crate::misc_blocks::update_tag(&event.entity.nbt));
+            return Some(crate::misc_blocks::update_tag(&event.entity.nbt()));
         }
         if id == crate::anchor::ANCHOR {
-            return Some(crate::anchor::update_tag(&event.entity.nbt));
+            return Some(crate::anchor::update_tag(&event.entity.nbt()));
         }
         if crate::sky_chest::is_sky_chest(id) || id == crate::sky_chest::TANK {
-            return crate::sky_chest::update_tag(&event.entity.nbt);
+            return crate::sky_chest::update_tag(&event.entity.nbt());
         }
         // polish: the charger's item, the assembler's craft (their renderers).
-        if let Some(tag) = crate::effects::update_tag(id, &event.entity.nbt) {
+        if let Some(tag) = crate::effects::update_tag(id, &event.entity.nbt()) {
             return Some(tag);
         }
         // The drive's cells' looks (DriveBlockEntity.writeToStream): what its renderer draws.
         // The inscriber's window (InscriberBlockEntity.writeToStream): its items and the press.
-        if let Some(look) = event.entity.nbt.get(&java("look")) {
+        if let Some(look) = event.entity.nbt().get(&java("look")) {
             let mut out = Compound::new();
             out.insert(java("look"), look.clone());
             return Some(out);
         }
         // The crafting monitor's item (CraftingMonitorBlockEntity.writeToStream).
-        if let Some(shown) = event.entity.nbt.get(&java("shown")) {
+        if let Some(shown) = event.entity.nbt().get(&java("shown")) {
             let mut out = Compound::new();
             out.insert(java("shown"), shown.clone());
             return Some(out);
         }
-        let cells = event.entity.nbt.get(&java("cells"))?;
+        let cells = event.entity.nbt().get(&java("cells"))?;
         let mut out = Compound::new();
         out.insert(java("cells"), cells.clone());
         Some(out)

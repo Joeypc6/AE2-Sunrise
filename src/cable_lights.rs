@@ -183,7 +183,7 @@ fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     let on = (0..6)
         .filter(|s| is(SIDE_NAMES[*s]))
         .fold(0u32, |m, s| m | 1 << s);
-    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(&event.entity.nbt));
+    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(&event.entity.nbt()));
     // Drawn from the state and the block entity alone: the game keeps it until either changes.
     if draw_lights(&mut *event.draw, &pieces) {
         event.draw.keep();
@@ -245,7 +245,7 @@ impl BlockEntityPart for SmartCable {
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
         let mut out = Compound::new();
-        out.insert(java("lights"), Tag::Int(pack(lights_in(&event.entity.nbt))));
+        out.insert(java("lights"), Tag::Int(pack(lights_in(&event.entity.nbt()))));
         Some(out)
     }
 
@@ -286,11 +286,11 @@ pub(crate) fn apply(
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashSet::new)
             .insert((dim, p));
-        if first && let Some(core) = level.block_property(&*host, p, "x_core") {
+        if first && let Some(core) = level.block_property(&*host, p, "x_core").map(str::to_owned) {
             // Clients only, shapes known: the arms stay as they are.
             let other = if core == "true" { "false" } else { "true" };
-            host.set_block_property_with(p, "x_core", other, 2 | 16);
-            host.set_block_property_with(p, "x_core", &core, 2 | 16);
+            crate::util::set_prop(host, p, "x_core", other, 2 | 16);
+            crate::util::set_prop(host, p, "x_core", &core, 2 | 16);
             debug(&format!(
                 "smart cable lights: {p:?} had no block entity; state set again"
             ));

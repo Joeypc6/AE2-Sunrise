@@ -1363,11 +1363,14 @@ pub(crate) fn pattern_decoration(host: &dyn ClientHost, event: &mut ItemDecorati
     let Some((_, outputs, _)) = crate::autocraft::pattern_lists(event.stack) else { return };
     let Some((out, _)) = outputs.first() else { return };
     let at = [event.x, event.y];
-    event.draw.fill([at[0], at[1], 16.0, 16.0], 0xFF8B_8B8B);
+    let _ = event.draw.fill([at[0], at[1], 16.0, 16.0], 0xFF8B_8B8B);
     if out.key_type() == KeyType::Fluids {
-        event.draw.fluid(out.id(), at, 16.0);
+        // The fluid's still sprite (an item decoration's canvas draws no fluid), water in its biome-less tint.
+        let (ns, path) = out.id().split_once(':').unwrap_or(("minecraft", out.id()));
+        let tint = if out.id() == "minecraft:water" { 0xFF3F_76E4 } else { 0xFFFF_FFFF };
+        let _ = event.draw.atlas_sprite(&format!("{ns}:block/{path}_still"), [at[0], at[1], 16.0, 16.0], tint);
     } else if let Some(st) = stack_of(host, out, 1) {
-        event.draw.gui_draw_item_with(&st, at, None);
+        let _ = event.draw.item(&st, at, 0);
     }
 }
 

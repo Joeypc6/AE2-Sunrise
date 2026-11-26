@@ -400,7 +400,7 @@ fn with_transforms<R>(host: &dyn Host, f: impl FnOnce(&[Transform]) -> R) -> R {
 /// The fluid tag the block at `p` counts as (water, or a waterlogged block; lava).
 pub(crate) fn fluid_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<&'static str> {
     let b = crate::net::block_id(host, level, p);
-    if b == "minecraft:water" || b == "minecraft:bubble_column" || level.block_property(host, p, "waterlogged").as_deref() == Some("true") {
+    if b == "minecraft:water" || b == "minecraft:bubble_column" || level.block_property(host, p, "waterlogged").map(str::to_owned).as_deref() == Some("true") {
         Some("minecraft:water")
     } else if b == "minecraft:lava" {
         Some("minecraft:lava")
@@ -510,7 +510,7 @@ fn try_transform(host: &mut dyn ServerHost, level: LevelRef, fluid: Option<&str>
         if s.count() <= 1 {
             let _ = e.discard(host);
         } else if let Some(less) = with_count(s, s.count() - 1) {
-            let _ = ItemEntityRef::new(*e).set_stack(host, less);
+            let _ = ItemEntityRef::new(*e).set_stack(host, Some(less));
         }
     }
     if let Some(out) = new_stack(&*host, &result, count).map(crate::qnb::with_frequency) {
@@ -582,7 +582,7 @@ pub(crate) fn entropy_apply(host: &mut dyn ServerHost, level: LevelRef, click_po
         let mut name = here_id.clone();
         if name == "minecraft:water" || name == "minecraft:lava" {
             // A source is the fluid's id; anything else its flowing form.
-            if level.block_property(&*host, pos, "level").as_deref() != Some("0") {
+            if level.block_property(&*host, pos, "level").map(str::to_owned).as_deref() != Some("0") {
                 name = name.replace("minecraft:", "minecraft:flowing_");
             }
         }
@@ -619,13 +619,17 @@ pub(crate) struct ChargerBlock;
 
 #[mod_api::sunrise_part]
 impl BlockPart for ChargerBlock {
-    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
+    fn use_item_on(&self, side: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         // An item the charger doesn't take goes on to its own use (ChargerBlock.useItemOn's PASS): a crank or any block
         // is placed against the charger, as in AE2. Without an answer the beacon template's default would end the click.
         Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
-    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+    fn use_without_item(&self, side: HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+        // Server-only, as before the hook fired on both sides.
+        let HostSide::Server(host) = side else { return None };
         charger_use(host, event.click)
     }
 }

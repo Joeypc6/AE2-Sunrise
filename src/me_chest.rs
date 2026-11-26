@@ -59,7 +59,7 @@ fn face_vec(d: Direction) -> Pos {
 /// power allows.
 pub(crate) fn chest_items(host: &mut dyn ServerHost, at: BlockSide) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
     let side = at.side?;
-    let front = facing_dir(at.level.block_property(&*host, at.pos, "facing").as_deref());
+    let front = facing_dir(at.level.block_property(&*host, at.pos, "facing").map(str::to_owned).as_deref());
     if face_vec(side) == front {
         let inner = at.level.capability(host, &ITEMS, at.pos, None)?;
         return Some(Box::new(CellSlot { inner: Box::new(crate::bus::Slice { inner, base: 0, len: 1 }) }));
@@ -145,13 +145,13 @@ impl ResourceHandler<ItemResource> for CellInput {
 /// ChestRenderer: the cell in the chest's front, its status light beside it (the drive's cell plates, `cells` in the
 /// update tag as the drive's).
 pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some(Tag::List(cells)) = event.entity.nbt.get(&java("cells")) else { return };
+    let Some(Tag::List(cells)) = event.entity.nbt().get(&java("cells")) else { return };
     let Some(Tag::String(look)) = cells.first() else { return };
     let look = look.to_string_lossy();
     let Some((model, state)) = look.split_once(':') else { return };
     let Some(level) = host.level(host.dimension()) else { return };
-    let facing = level.block_property(host, event.pos, "facing").unwrap_or_else(|| "north".to_owned());
-    let spin: f32 = level.block_property(host, event.pos, "spin").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let facing = level.block_property(host, event.pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
+    let spin: f32 = level.block_property(host, event.pos, "spin").map(str::to_owned).and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let draw = &mut *event.draw;
     draw.push();
     let c = [0.5, 0.5, 0.5];

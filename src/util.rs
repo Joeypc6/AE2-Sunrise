@@ -97,6 +97,20 @@ pub(crate) fn here(host: &dyn Host) -> Option<LevelRef> {
     host.level(host.dimension())
 }
 
+/// `block`'s state with `props` set and the rest at their defaults (`Block.defaultBlockState().setValue(..)`), for a
+/// draw; None when the block lacks one of them.
+pub(crate) fn state_of(host: &dyn Host, block: BlockKey, props: &[(&str, &str)]) -> Option<BlockState> {
+    let c: Vec<StateConstraint> = props.iter().map(|&(n, v)| StateConstraint::new(n, v)).collect();
+    BlockState::of(&host.block_states(), block, &c).ok()
+}
+
+/// One property of the block at `pos` in the level in place, with Block's update flags (`Level.setBlock` of
+/// `state.setValue`): what the API's former `set_block_property_with` did. Whether it was written.
+pub(crate) fn set_prop(host: &mut dyn ServerHost, pos: Pos, key: &str, value: &str, flags: i32) -> bool {
+    let Some(level) = here(&*host) else { return false };
+    matches!(level.set_block_property(host, pos, key, value, BlockUpdateFlags::from_bits_retain(flags)), Ok(true))
+}
+
 /// A debug line in `ae2-debug.log` in the game's folder, written only while a file `ae2-debug` is there (tests).
 pub(crate) fn debug(line: &str) {
     use std::io::Write;

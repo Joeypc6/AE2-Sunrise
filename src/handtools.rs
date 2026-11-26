@@ -75,7 +75,9 @@ impl ItemPart for Staff {
         let Some(player) = p.entity().uuid(host) else {
             return;
         };
-        let old = event.stack.clone();
+        let Some(old) = event.stack.project() else {
+            return;
+        };
         if item_power(&old) <= STAFF_AE {
             return;
         }
@@ -175,7 +177,7 @@ fn entropy_name(host: &dyn Host, level: LevelRef, pos: Pos) -> (String, String) 
     let id = crate::net::block_id(host, level, pos);
     let mut name = id.clone();
     if (name == "minecraft:water" || name == "minecraft:lava")
-        && level.block_property(host, pos, "level").as_deref() != Some("0")
+        && level.block_property(host, pos, "level").map(str::to_owned).as_deref() != Some("0")
     {
         name = name.replace("minecraft:", "minecraft:flowing_");
     }
@@ -302,7 +304,6 @@ fn smelt(
 
 /// TntBlock.onCaughtFire / TinyTNTBlock.startFuse: the block primed (the player its owner) and gone.
 fn prime(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, kind: &str) -> bool {
-    let dim = host.dimension();
     let mut nbt = Compound::new();
     nbt.insert(
         java("fuse"),
@@ -313,7 +314,7 @@ fn prime(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, kind: &str) -> bo
         f64::from(pos[1]),
         f64::from(pos[2]) + 0.5,
     ];
-    if host.summon(dim, kind, at, nbt).is_none() {
+    if !matches!(level.summon(host, kind, at, nbt), Ok(Some(_))) {
         return false;
     }
     if let Some(air) = host.block_state_id("minecraft:air") {
@@ -474,7 +475,7 @@ fn aimed_source(host: &dyn Host, level: LevelRef, player: u128) -> Option<(Pos, 
             last = p;
             let b = crate::net::block_id(host, level, p);
             if (b == "minecraft:water" || b == "minecraft:lava")
-                && level.block_property(host, p, "level").as_deref() == Some("0")
+                && level.block_property(host, p, "level").map(str::to_owned).as_deref() == Some("0")
             {
                 let face = if SIDES.contains(&face) {
                     face
@@ -503,7 +504,7 @@ impl ItemPart for Entropy {
         let front = add(event.pos, event.face);
         let fb = crate::net::block_id(&*host, level, front);
         let source = (fb == "minecraft:water" || fb == "minecraft:lava")
-            && level.block_property(&*host, front, "level").as_deref() == Some("0");
+            && level.block_property(&*host, front, "level").map(str::to_owned).as_deref() == Some("0");
         let pos = if source { front } else { event.pos };
         let held = event.stack.clone();
         Some(entropy_use(
@@ -542,7 +543,9 @@ impl ItemPart for Entropy {
         let Some(player) = p.entity().uuid(host) else {
             return;
         };
-        let old = event.stack.clone();
+        let Some(old) = event.stack.project() else {
+            return;
+        };
         if item_power(&old) <= ENTROPY_AE {
             return;
         }

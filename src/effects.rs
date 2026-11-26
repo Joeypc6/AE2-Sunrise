@@ -125,7 +125,7 @@ pub(crate) fn device_looks(host: &mut dyn ServerHost, pos: Pos, block: &str, fie
             let on = crate::net::device_state(dim, pos).1;
             if let Some(level) = here(&*host)
                 && level
-                    .block_property(&*host, pos, "powered")
+                    .block_property(&*host, pos, "powered").map(str::to_owned)
                     .is_some_and(|v| v != on.to_string())
             {
                 crate::net::with_net(dim, |n| n.prop_sets.push((pos, "powered", on.to_string())));
@@ -328,7 +328,7 @@ pub(crate) fn client_tick(event: &mut BlockEntityClientTickEvent<'_>) {
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let prop = |key: &str| level.block_property(&*host, pos, key);
+    let prop = |key: &str| level.block_property(&*host, pos, key).map(str::to_owned);
     let mid = centre(pos);
     match id.as_str() {
         // VibrationChamberBlock.animateTick: smoke and a flame at its vent while it burns.
@@ -404,8 +404,8 @@ pub(crate) fn assembler_submit(host: &dyn ClientHost, event: &mut BlockEntitySub
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let powered = level.block_property(host, event.pos, "powered").as_deref() == Some("true");
-    let making = match event.entity.nbt.get(&java("crafting")) {
+    let powered = level.block_property(host, event.pos, "powered").map(str::to_owned).as_deref() == Some("true");
+    let making = match event.entity.nbt().get(&java("crafting")) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
@@ -436,7 +436,7 @@ pub(crate) fn assembler_submit(host: &dyn ClientHost, event: &mut BlockEntitySub
 
 /// ChargerBlockEntityRenderer: the item it holds, upright in its middle, turned with the block.
 pub(crate) fn charger_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let id = match event.entity.nbt.get(&java("holds")) {
+    let id = match event.entity.nbt().get(&java("holds")) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => return,
     };
@@ -447,10 +447,10 @@ pub(crate) fn charger_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmi
         return;
     };
     let facing = level
-        .block_property(host, event.pos, "facing")
+        .block_property(host, event.pos, "facing").map(str::to_owned)
         .unwrap_or_else(|| "north".to_owned());
     let spin: f32 = level
-        .block_property(host, event.pos, "spin")
+        .block_property(host, event.pos, "spin").map(str::to_owned)
         .and_then(|s| s.parse().ok())
         .unwrap_or(0.0);
     let draw = &mut *event.draw;

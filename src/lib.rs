@@ -388,8 +388,6 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // `/<ns>` commands menu: the client's side of its channel.
         commands_menu::register_payload(r);
-        // Item entities in water (`entity_tick_post`): told after each one's own tick.
-        r.entity_tick_each("minecraft:item");
         // AE2's machine recipes, read with `recipes_of_type`: Sunrise refuses a recipe file whose serializer no mod
         // registered, so each type and its serializer (the files' `type`, the same id) are declared here.
         // [tools] `ae2:matter_cannon`: the matter cannon's ammo (a data pack's; AE2's own are in `tool_cells`).
@@ -551,11 +549,6 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// [blocks] The spatial anchors' saved chunk tickets.
-    fn validate_tickets(&self, host: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
-        anchor::validate(host, event);
-    }
-
     /// [blocks] A blast's items: AE2's explosion transforms (entangled singularities).
     fn explosion_detonate(&self, host: &mut dyn ServerHost, event: &mut ExplosionDetonateEvent<'_>) {
         world::explosion_transform(host, event.entities);
@@ -576,30 +569,24 @@ impl Hooks for Mod {
         if bus::is_drawn_cell(event.pos) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
-        bus::draw_outline(host, event);
+    fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        bus::draw_outline(host, event.draw);
         // [blocks] The spatial anchors' overlay.
-        anchor::draw_overlay(host, event);
+        anchor::draw_overlay(host, event.draw);
     }
 
-    fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
-        // AE2's clearGridOnClose (a terminal setting the player's client told the server): the crafting grid back
-        // into the network.
-        if let Some((dim, pos, block)) = storage::menu_closed(event.uuid, event.window)
-            && block == "ae2:crafting_terminal"
-            && autocraft::clears_grid(event.uuid)
-        {
-            storage::clear_grid_on_close(host, dim, pos);
-        }
-    }
-
-    /// PlayerContainerEvent.Close: main tells `menu_closed` only of menus a mod opened with no block, so a block's
-    /// menu (a terminal, a drive, a hosted part's) ends its record here (AE2's menus' `removed`).
+    /// PlayerContainerEvent.Close (AE2's menus' `removed`): a block's menu (a terminal, a drive, a hosted part's) ends
+    /// its record by its block, a menu a mod opened with no block by its window. AE2's clearGridOnClose (a terminal
+    /// setting the player's client told the server): the crafting grid back into the network.
     fn player_container_close(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerCloseEvent<'_>) {
-        let Some(pos) = event.pos else { return };
-        if let Some((dim, pos, block)) = storage::container_closed(event.player, event.dimension, pos)
+        let player = event.player.uuid();
+        let closed = match event.pos {
+            Some(pos) => storage::container_closed(player, host.dimension(), pos),
+            None => event.menu.and_then(|m| m.container_id(&*host)).and_then(|w| storage::menu_closed(player, w)),
+        };
+        if let Some((dim, pos, block)) = closed
             && block == "ae2:crafting_terminal"
-            && autocraft::clears_grid(event.player)
+            && autocraft::clears_grid(player)
         {
             storage::clear_grid_on_close(host, dim, pos);
         }
@@ -684,14 +671,12 @@ impl Hooks for Mod {
     }
 
     /// Items lying in water (AE2's in-world transformation).
-    /// Told after each item entity's own tick (`entity_tick_each("minecraft:item")` in `register`).
+    /// Told after each entity's own tick.
     fn entity_tick_post(&self, host: HostSide, event: &mut EntityTickPostEvent<'_>) {
         let HostSide::Server(host) = host else { return };
         world::POST_TICKS.store(true, std::sync::atomic::Ordering::Relaxed);
-        for (&entity, &kind) in event.entities.iter().zip(event.kinds) {
-            if kind == "minecraft:item" || kind == "item" {
-                world::item_entity_tick(host, event.dimension, entity, 1);
-            }
+        if event.kind == "minecraft:item" || event.kind == "item" {
+            world::item_entity_tick(host, event.dimension, event.entity, 1);
         }
     }
 
@@ -713,11 +698,11 @@ impl Hooks for Mod {
         });
     }
 
-    fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
-        screens::gui_size(event.batch.size());
-        // FinishedJobToast.
-        if !event.gui_hidden {
-            term_ui::hud(host, event.batch);
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        screens::gui_size(event.draw.size());
+        // FinishedJobToast (not under F1).
+        if host.hud_mode() == HudMode::AllVisible {
+            term_ui::hud(host, event.draw);
         }
     }
 

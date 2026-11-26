@@ -90,8 +90,9 @@ pub(crate) fn register(event: &mut RegisterCommandsEvent<'_>) {
     }
 }
 
+/// CommandSourceStack.sendSuccess(.., true), as AE2's subcommands send their lines (the operators told too).
 fn say(host: &mut dyn ServerHost, line: &str) {
-    let _ = host.commands().feedback(Text::literal(line));
+    let _ = host.commands().feedback(Text::literal(line), true);
 }
 
 fn int_arg(c: &CommandInvocation, name: &str) -> Option<i32> {
@@ -251,13 +252,8 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
 /// `general.channels` written into common.json (the file's other keys kept).
 fn save_channel_mode(host: &dyn Host, name: &str) {
     use mod_api::serde_json::{Map, Value};
-    let files = host.config_files();
-    let Ok(path) = ConfigPath::new(crate::config::COMMON_PATH) else {
-        return;
-    };
-    let mut doc = files
-        .read(&path)
-        .ok()
+    let dir = host.config_dir();
+    let mut doc = crate::config::read_file(dir, crate::config::COMMON_PATH)
         .and_then(|b| mod_api::serde_json::from_slice::<Value>(&b).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Map::new()));
@@ -270,7 +266,7 @@ fn save_channel_mode(host: &dyn Host, name: &str) {
         }
     }
     if let Ok(text) = mod_api::serde_json::to_string_pretty(&doc) {
-        let _ = files.write(&path, text.as_bytes());
+        crate::config::write_file(dir, crate::config::COMMON_PATH, text.as_bytes());
     }
 }
 

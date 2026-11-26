@@ -142,7 +142,7 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
             worked = true;
             match crate::cells::with_count(&stack, stack.count() - stored as u32) {
                 Some(left) => {
-                    let _ = ie.set_stack(host, left);
+                    let _ = ie.set_stack(host, Some(left));
                 }
                 None => {
                     let _ = e.discard(host);
@@ -153,7 +153,7 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
     let name = crate::net::block_id(&*host, level, t);
     // FluidPickupStrategy: a source, a bucket's worth, when the network has room for it.
     if matches!(name.as_str(), "minecraft:water" | "minecraft:lava") {
-        if level.block_property(&*host, t, "level").as_deref() == Some("0") {
+        if level.block_property(&*host, t, "level").map(str::to_owned).as_deref() == Some("0") {
             let key = crate::core::AeKey::fluid(&name, "");
             if crate::storage::simulate(host, scope, None, &key, 1000, true) == 1000
                 && let Some(air) = host.block_state_id("minecraft:air")
@@ -201,7 +201,7 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
         crate::net::extract_power(dim, pos, power);
     }
     // Broken with the tool, its drops (rolled with that tool) into the network, the rest at the block.
-    if !matches!(level.destroy_block(host, t, false, tool.as_ref(), false), Ok(_)) {
+    if !matches!(level.destroy_block(host, t, false, tool.as_ref(), None, false), Ok(Some(_))) {
         return worked;
     }
     for d in drops {
@@ -317,7 +317,7 @@ pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devi
         let name = crate::net::block_id(&*host, level, target);
         let open = replaceable(&name);
         let fluid = matches!(name.as_str(), "minecraft:water" | "minecraft:lava");
-        let flowing = fluid && level.block_property(&*host, target, "level").as_deref() != Some("0");
+        let flowing = fluid && level.block_property(&*host, target, "level").map(str::to_owned).as_deref() != Some("0");
         let lo = [f64::from(target[0]), f64::from(target[1]), f64::from(target[2])];
         let lying = level
             .entities_in_owned(&*host, lo, [lo[0] + 1.0, lo[1] + 1.0, lo[2] + 1.0])

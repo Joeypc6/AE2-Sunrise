@@ -229,7 +229,7 @@ impl StructureType for Meteorite {
     fn load_piece(&self, _metadata: &dyn BlockMetadata, tag: &Compound) -> Result<Arc<dyn StructurePiece>, StructureError> {
         let ints = match tag.get(&"meteor".into()) {
             Some(Tag::IntArray(v)) if v.len() == 9 => v.clone(),
-            _ => return Err(StructureError("meteorite piece: no saved meteor".into())),
+            _ => return Err(StructureError::new(std::io::Error::other("meteorite piece: no saved meteor"))),
         };
         Ok(Arc::new(Piece(Start {
             center: [ints[0], ints[1]],

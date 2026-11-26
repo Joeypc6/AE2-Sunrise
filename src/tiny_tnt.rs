@@ -120,7 +120,7 @@ pub(crate) fn spawn_primed(host: &mut dyn ServerHost, at: [f64; 3], fuse: i32) {
     let mut state = Compound::new();
     state.insert(java("Name"), Tag::String(java(TINY_TNT)));
     nbt.insert(java("block_state"), Tag::Compound(state));
-    let id = host.summon(dim, "minecraft:tnt", at, nbt);
+    let id = here(&*host).and_then(|l| l.summon(host, "minecraft:tnt", at, nbt).ok().flatten()).map(EntityRef::id);
     debug(&format!(
         "tiny_tnt: summon at {at:?} in {dim} fuse {fuse} -> {id:?} (entity found {})",
         id.is_some_and(|id| host.entity(id).is_some())
@@ -325,7 +325,7 @@ pub(crate) fn explosion_start(host: &mut dyn ServerHost, ex: &ExplosionStart<'_>
             .filter(|((d, _), _)| d == dim)
             .map(|((_, id), l)| (*id, l.at))
             .collect();
-        let found = ours(ex.source, ex.radius, ex.center, &candidates);
+        let found = ours(ex.source.map(EntityRef::id), ex.radius, ex.center, &candidates);
         if let Some(id) = found {
             s.lit.remove(&(dim.to_owned(), id));
         }

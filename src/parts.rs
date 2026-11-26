@@ -1299,7 +1299,7 @@ fn attunement(host: &dyn Host, stack: &ItemStack) -> Option<&'static str> {
         let tags = host.tags();
         if let Ok(id) = Identifier::parse(&format!("ae2:p2p_attunements/{name}"))
             && let Some(tag) = tags.key(&id)
-            && tags.is_in_tag(stack.item(), tag) == Some(true)
+            && tags.is_in_tag(stack.item(), tag.typed::<ItemKey>()) == Some(true)
         {
             return Some(kind);
         }
@@ -1322,7 +1322,7 @@ fn convert_tunnel(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str
         crate::net::mark_dirty(dim);
         return;
     }
-    let f = level.block_property(&*host, pos, "facing").unwrap_or_else(|| "north".to_owned());
+    let f = level.block_property(&*host, pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
     let Some(state) = host.block_state_id(&format!("{to}[facing={f}]")) else { return };
     let dim = host.dimension();
     with_state(|s| s.p2p_pending.insert((dim, pos), (freq, output)));

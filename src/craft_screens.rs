@@ -9,7 +9,7 @@ use crate::cells::*;
 use crate::core::{AeKey, AmountFormat, KeyType};
 use crate::screens::{key_name, spr, state_button, tr};
 use mod_api::*;
-use mod_api::client::hud_layout::{GuiDraw, PoseOp};
+use mod_api::client::hud_layout::PoseOp;
 use std::sync::Mutex;
 
 const TEXT: u32 = 0xFF40_4040;
@@ -143,12 +143,7 @@ pub(crate) fn button(d: &mut dyn DrawContext, r: [f32; 4], label: &str, enabled:
 
 /// Text at half size (AE2's small font: `pose.scale(0.5)`), `at` its top left in GUI pixels.
 pub(crate) fn half_text(d: &mut dyn DrawContext, text: &str, at: [f32; 2], color: u32, shadow: bool) {
-    let draws = vec![
-        GuiDraw::Push(vec![PoseOp::Scale(0.5, 0.5)]),
-        GuiDraw::Text { text: Text::literal(text), x: (at[0] * 2.0).round() as i32, y: (at[1] * 2.0).round() as i32, color, shadow },
-        GuiDraw::Pop,
-    ];
-    let _ = d.gui_paint(&draws);
+    scaled(d, text, at, 0.5, color, shadow);
 }
 
 /// StackSizeRenderer's small amount in a slot's corner.
@@ -954,12 +949,14 @@ fn bytes_words(bytes: i64) -> String {
 
 /// Text at `scale` (CPUSelectionList's 0.8 names, its 0.6 info bar).
 fn scaled_text(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, color: u32) {
-    let draws = vec![
-        GuiDraw::Push(vec![PoseOp::Scale(scale, scale)]),
-        GuiDraw::Text { text: Text::literal(text), x: (at[0] / scale).round() as i32, y: (at[1] / scale).round() as i32, color, shadow: false },
-        GuiDraw::Pop,
-    ];
-    let _ = d.gui_paint(&draws);
+    scaled(d, text, at, scale, color, false);
+}
+
+/// Text drawn in a child pose scaled by `scale`, at `at` (GUI pixels, rounded in the scaled pose as before).
+fn scaled(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, color: u32, shadow: bool) {
+    let text = Text::literal(text);
+    let local = [(at[0] / scale).round(), (at[1] / scale).round()];
+    let _ = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&[PoseOp::Scale(scale, scale)], None, &mut |c: &mut dyn GuiCanvas| c.text(&text, local, color, shadow)));
 }
 
 fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
