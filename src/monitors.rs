@@ -20,7 +20,7 @@ pub(crate) fn is_monitor(id: &str) -> bool {
     matches!(id, "ae2:storage_monitor" | "ae2:conversion_monitor")
 }
 
-fn nbt_str(nbt: &Compound, key: &str) -> String {
+pub(crate) fn nbt_str(nbt: &Compound, key: &str) -> String {
     match nbt.get(&java(key)) {
         Some(Tag::String(s)) => s.to_string_lossy().to_string(),
         _ => String::new(),

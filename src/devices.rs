@@ -203,8 +203,12 @@ pub(crate) struct BusPlace;
 #[mod_api::sunrise_part]
 impl ItemPart for BusPlace {
     fn on_item_use_first(&self, side: HostSide<'_>, event: &mut OnItemUseFirstEvent<'_>) -> Option<InteractionResult> {
-        // Server-only, as before the hook fired on both sides.
-        let HostSide::Server(host) = side else { return None };
+        // A part's item is its own block's item: the client takes the click where the server places the part, so it
+        // never predicts that block placed (`bus::place_predicted`); elsewhere both sides defer alike.
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return crate::bus::place_predicted(&*h, event.stack, event.click),
+        };
         crate::bus::place(host, event.stack, event.click)
     }
 }
@@ -301,6 +305,60 @@ impl MenuPart for Menus {
     }
 }
 
+/// The blocks whose use opens their screen (each Java block's onActivated or use opening its menu).
+pub(crate) fn has_screen(block: &str) -> bool {
+    MENU_BLOCKS.contains(&block)
+        || crate::parts::has_screen(block)
+        || crate::autocraft::has_screen(block)
+        || crate::generators::has_screen(block)
+        || crate::sky_chest::has_screen(block)
+        || crate::machines::has_screen(block)
+        || crate::wireless::has_screen(block)
+        || crate::qnb::has_screen(block)
+        || crate::anchor::has_screen(block)
+        // SpatialIOPortBlock.onActivated (SpatialIOPortMenu).
+        || block == "ae2:spatial_io_port"
+}
+
+/// A crafting block that is part of a formed CPU (its `structure` state).
+fn formed(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
+    level.block_property(host, pos, "structure") == Some("true")
+}
+
+/// The answer the server's use of an AE2 block gives (`use_block`, the tunnels' `p2p_use`, and the uses claimed in
+/// `Mod::use_item_on_block`), worked out from what the client reads: Success where the server takes the click (a
+/// screen, the charger, the crank...), Pass where it lets it through to the held item. Where only the server knows
+/// (a monitor's or CPU's network, a fluid container's room), it guesses the click taken: a held block is then never
+/// placed for a moment before the screen opens, at worst it appears when the server places it.
+pub(crate) fn predict_use(host: &dyn Host, click: &BlockClick<'_>) -> InteractionResult {
+    if predict_claims(host, click) { InteractionResult::Success } else { InteractionResult::Pass }
+}
+
+fn predict_claims(host: &dyn Host, click: &BlockClick<'_>) -> bool {
+    let Some(level) = here(host) else { return false };
+    let pos = click.pos;
+    let block = crate::net::block_id(host, level, pos);
+    if crate::bus::is_cell_block(&block) {
+        return crate::bus::predict_claims(host, level, click);
+    }
+    let held = click.stack.filter(|s| s.count() > 0);
+    let sneak = crate::util::sneaking(host, click.player);
+    match block.as_str() {
+        b if crate::parts::is_p2p(b) => held.is_some_and(|s| crate::parts::p2p_takes(host, s, b)),
+        crate::dev_tools::ITEM_GEN | crate::dev_tools::PHANTOM_NODE | crate::dev_tools::CUBE_GEN => true,
+        "ae2:charger" => crate::world::charger_takes(host, level, click),
+        "ae2:controller" => click.hand == Hand::Main,
+        // SkyStoneTankBlock.use: a fluid container fills from it or empties into it.
+        crate::sky_chest::TANK => held.is_some_and(|s| crate::cells::sid(s).ends_with("bucket")),
+        // TinyTNTBlock.use: flint and steel lights it.
+        crate::tiny_tnt::TINY_TNT => held.is_some_and(|s| crate::cells::sid(s) == "minecraft:flint_and_steel"),
+        // CrankBlock.onActivated: always turns.
+        crate::misc_blocks::CRANK => true,
+        b if has_screen(b) => !sneak && (!crate::net::is_crafting(b) || formed(host, level, pos)),
+        _ => false,
+    }
+}
+
 /// A use of a drive, chest or terminal opens its screen (DriveBlock, ChestBlock, AbstractTerminalPart): the ME chest's
 /// top opens its cell's own terminal, with AE2's message when it can't read one.
 fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
@@ -318,20 +376,16 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
         debug(&format!("charger: use_block, stack {:?}", click.stack.map(crate::cells::sid)));
         return crate::world::charger_use(host, click);
     }
-    if !MENU_BLOCKS.contains(&block.as_str())
-        && !crate::parts::has_screen(&block)
-        && !crate::autocraft::has_screen(&block)
-        && !crate::generators::has_screen(&block)
-        && !crate::sky_chest::has_screen(&block)
-        && !crate::machines::has_screen(&block)
-        && !crate::wireless::has_screen(&block)
-        && !crate::qnb::has_screen(&block)
-        && !crate::anchor::has_screen(&block)
-    {
+    // ControllerBlock.onActivated: its network's status (`tool::controller_use`).
+    if block == "ae2:controller" {
+        return crate::tool::controller_use(host, click);
+    }
+    if !has_screen(&block) {
         return None;
     }
-    // A crafting block opens its CPU's status only when formed (AbstractCraftingUnitBlock.useWithoutItem).
-    if crate::net::is_crafting(&block) && level.block_property(&*host, pos, "structure").map(str::to_owned).as_deref() != Some("true") {
+    // A crafting block opens its CPU's status only when formed and on a powered network
+    // (AbstractCraftingUnitBlock.use: isFormed and isActive).
+    if crate::net::is_crafting(&block) && !(formed(&*host, level, pos) && crate::net::device_state(host.dimension(), pos).1) {
         return None;
     }
     crate::cells::ids(&*host);
@@ -375,15 +429,23 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
 
 #[mod_api::sunrise_part]
 impl BlockPart for Device {
+    /// Block.use with an empty hand. Both sides answer, the client from what it reads (`predict_use`), so a use the
+    /// server takes is never predicted as the held item's; a use Java's block ignores passes (AEBaseEntityBlock's
+    /// PASS), never the template's barrel, shulker box or beacon menu.
     fn use_without_item(&self, side: HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
-        // Server-only, as before the hook fired on both sides.
-        let HostSide::Server(host) = side else { return None };
-        use_block(host, event.click)
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(predict_use(&*h, event.click)),
+        };
+        Some(use_block(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
+    /// Block.use with an item in the hand: as `use_without_item` (Java's block is asked the same with any item).
     fn use_item_on(&self, side: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
-        // Server-only, as before the hook fired on both sides.
-        let HostSide::Server(host) = side else { return None };
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(predict_use(&*h, event.click)),
+        };
         // A tunnel used with a memory card or an attunement item.
         if let Some(level) = here(&*host) {
             let pos = crate::bus::aimed_node(&*host, level, event.click).unwrap_or(event.click.pos);
@@ -394,7 +456,7 @@ impl BlockPart for Device {
                 return Some(r);
             }
         }
-        use_block(host, event.click)
+        Some(use_block(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
     /// The level emitters' and redstone tunnel outputs' redstone (all sides, as AE2's part on its own block).
@@ -1055,5 +1117,43 @@ fn screen_tooltip_lines(host: &dyn ClientHost, block: &str, data: &[i32], at: [f
     }
     if !crate::part_screens::screen_tooltip(host, block, data, at, lines) {
         crate::screens::screen_tooltip(host, block, at, lines);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_screen;
+
+    /// Every AE2 15.4 block and part whose use opens a menu (InitMenuTypes and each block's onActivated or use, each
+    /// part's onPartActivate); the controller's status goes through `tool::controller_use`.
+    const JAVA_SCREENS: [&str; 34] = [
+        "ae2:drive", "ae2:chest", "ae2:inscriber", "ae2:vibration_chamber", "ae2:condenser", "ae2:cell_workbench", "ae2:io_port",
+        "ae2:spatial_io_port", "ae2:spatial_anchor", "ae2:molecular_assembler", "ae2:pattern_provider", "ae2:interface",
+        "ae2:crafting_unit", "ae2:crafting_accelerator", "ae2:crafting_monitor", "ae2:1k_crafting_storage", "ae2:256k_crafting_storage",
+        "ae2:wireless_access_point", "ae2:quantum_link", "ae2:sky_stone_chest", "ae2:smooth_sky_stone_chest",
+        "ae2:terminal", "ae2:crafting_terminal", "ae2:pattern_encoding_terminal", "ae2:pattern_access_terminal", "ae2:import_bus",
+        "ae2:export_bus", "ae2:storage_bus", "ae2:cable_interface", "ae2:cable_pattern_provider", "ae2:level_emitter",
+        "ae2:energy_level_emitter", "ae2:formation_plane", "ae2:64k_crafting_storage",
+    ];
+
+    /// Blocks and parts whose use opens nothing in AE2 15.4 (AEBaseEntityBlock.onActivated's PASS, or a use of their
+    /// own that opens no menu).
+    const JAVA_NO_SCREEN: [&str; 30] = [
+        "ae2:energy_cell", "ae2:dense_energy_cell", "ae2:creative_energy_cell", "ae2:energy_acceptor", "ae2:cable_energy_acceptor",
+        "ae2:crystal_resonance_generator", "ae2:charger", "ae2:crank", "ae2:growth_accelerator", "ae2:quantum_ring", "ae2:spatial_pylon",
+        "ae2:light_detector", "ae2:tiny_tnt", "ae2:sky_stone_tank", "ae2:quartz_fiber", "ae2:cable_anchor", "ae2:toggle_bus",
+        "ae2:inverted_toggle_bus", "ae2:annihilation_plane", "ae2:me_p2p_tunnel", "ae2:item_p2p_tunnel", "ae2:fe_p2p_tunnel",
+        "ae2:storage_monitor", "ae2:conversion_monitor", "ae2:monitor", "ae2:semi_dark_monitor", "ae2:dark_monitor", "ae2:controller",
+        "ae2:debug_energy_gen", "ae2:debug_chunk_loader",
+    ];
+
+    #[test]
+    fn screens_match_java() {
+        for b in JAVA_SCREENS {
+            assert!(has_screen(b), "{b} opens a screen in Java");
+        }
+        for b in JAVA_NO_SCREEN {
+            assert!(!has_screen(b), "{b} opens no screen in Java");
+        }
     }
 }

@@ -935,14 +935,13 @@ pub(crate) fn update_tag(nbt: &Compound) -> Compound {
 
 /// A part or a facade used on a cable or a cell goes onto the clicked side, if that side is free. Otherwise the old
 /// way (a block of its own beside).
-pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockClick<'_>) -> Option<InteractionResult> {
-    let level = here(&*host)?;
-    let player = host.player(click.player)?;
-    let e = player.entity();
-    if e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false) {
+/// Where `place` puts a part or facade (read on either side): not sneaking, on a cable bus's clicked side that is free
+/// for it (a facade needs no facade there, a part no part). The cell as it is, the side, and a facade's block.
+fn place_target(host: &dyn Host, level: LevelRef, stack: &ItemStack, click: &BlockClick<'_>) -> Option<(Cell, usize, Option<String>)> {
+    if sneaking(host, click.player) {
         return None;
     }
-    let item = crate::cells::sid(stack).to_owned();
+    let item = crate::cells::sid(stack);
     let facade = if item == "ae2:facade" {
         let block = crate::cells::custom_data(stack).and_then(|d| str_of(d.get(&java("item"))))?;
         host.block_state_id(&block)?;
@@ -950,23 +949,40 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
     } else {
         None
     };
-    if facade.is_none() && !hostable(&item) {
+    if facade.is_none() && !hostable(item) {
         return None;
     }
     let pos = click.pos;
     let side = side_of(click.hit.face)?;
-    let id = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
+    let id = level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).unwrap_or_default();
     // A cable bus (a twin not converted yet waits for its conversion: `migrate`).
     if id != CABLE_BUS {
         return None;
     }
-    let mut c = cell(&*host, level, pos)?;
+    let c = cell(host, level, pos)?;
     // A click on a part's own face or a facade: that side is taken (a facade only needs no facade there).
     match &facade {
         Some(_) if c.facades[side].is_some() => return None,
         None if c.parts[side].is_some() => return None,
         _ => {}
     }
+    Some((c, side, facade))
+}
+
+/// The client's answer to a part or facade used on a block (`place`'s, read only): taken where the server places it,
+/// so the part's own block item is never predicted placed there.
+pub(crate) fn place_predicted(host: &dyn Host, stack: &ItemStack, click: &BlockClick<'_>) -> Option<InteractionResult> {
+    let level = here(host)?;
+    place_target(host, level, stack, click).map(|_| InteractionResult::Success)
+}
+
+pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockClick<'_>) -> Option<InteractionResult> {
+    let level = here(&*host)?;
+    let player = host.player(click.player)?;
+    let e = player.entity();
+    let (mut c, side, facade) = place_target(&*host, level, stack, click)?;
+    let item = crate::cells::sid(stack).to_owned();
+    let pos = click.pos;
     match &facade {
         Some(f) => c.facades[side] = Some(f.clone()),
         None => c.parts[side] = Some(item.clone()),
@@ -1571,6 +1587,31 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         }
     }
     Some(InteractionResult::SuccessServer)
+}
+
+/// What `use_cell` (and a tunnel's `parts::p2p_use`) answers a click, from what the client reads
+/// (`devices::predict_use`): a tunnel takes a memory card or another kind's attunement item
+/// (P2PTunnelPart.onPartActivate); a monitor on a network takes the main hand's click (AbstractMonitorPart); a part with
+/// a screen opens it unless sneaking (its onPartActivate); a cable, facade or other part lets the click through.
+pub(crate) fn predict_claims(host: &dyn Host, level: LevelRef, click: &BlockClick<'_>) -> bool {
+    let Some(node) = aimed_node(host, level, click) else { return false };
+    let (pos, side) = host_cell(node);
+    let Some(id) = cell(host, level, pos).and_then(|c| c.parts[side].clone()) else { return false };
+    let held = click.stack.filter(|s| s.count() > 0);
+    if crate::parts::is_p2p(&id) {
+        return held.is_some_and(|s| crate::parts::p2p_takes(host, s, &id));
+    }
+    if crate::monitors::is_monitor(&id) {
+        // Its look `11` is its network's channel (isActive), as the client draws it.
+        let looks = host.block_entity(level, pos).and_then(|b| b.data(host)).and_then(|n| match n.get(&java("looks")) {
+            Some(Tag::Compound(l)) => Some(l.clone()),
+            _ => None,
+        });
+        let active = looks.is_some_and(|l| crate::monitors::nbt_str(&l, &format!("l{side}")) == "11");
+        return active && click.hand == Hand::Main;
+    }
+    let screen = crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id);
+    screen && !sneaking(host, click.player)
 }
 
 /// The part a player's cable bus menu shows: its node, id and side.

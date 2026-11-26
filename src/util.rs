@@ -97,6 +97,14 @@ pub(crate) fn here(host: &dyn Host) -> Option<LevelRef> {
     host.level(host.dimension())
 }
 
+/// Whether `player` is sneaking (InteractionUtil.isInAlternateUseMode), read on either side.
+pub(crate) fn sneaking(host: &dyn Host, player: u128) -> bool {
+    host.player(player).is_some_and(|p| {
+        let e = p.entity();
+        e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
+    })
+}
+
 /// `block`'s state with `props` set and the rest at their defaults (`Block.defaultBlockState().setValue(..)`), for a
 /// draw; None when the block lacks one of them.
 pub(crate) fn state_of(host: &dyn Host, block: BlockKey, props: &[(&str, &str)]) -> Option<BlockState> {
