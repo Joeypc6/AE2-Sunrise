@@ -68,6 +68,8 @@ pub(crate) struct Client {
     online: bool,
     search: String,
     search_focus: bool,
+    /// Text for JEI's search box, set at the next client tick (`panel_search`).
+    external_out: Option<String>,
     /// SortOrder (name, amount, mod), ViewItems (all, stored, craftable), TypeFilter (all, items, fluids), SortDir,
     /// TerminalStyle (small, medium, tall, full).
     sort: u8,
@@ -274,8 +276,9 @@ pub(crate) fn state_button(d: &mut dyn DrawContext, o: [f32; 2], at: [f32; 2], i
 /// JEI's search text as of the last client tick; None without JEI.
 static EXTERNAL: Mutex<Option<String>> = Mutex::new(None);
 
-/// JEI's search text changed hands (each client tick): with "Use JEI" an open terminal filters by it, its own box
-/// showing the same words (AE2's `useExternalSearch`).
+/// JEI's search text changed hands (each client tick), as MEStorageScreen.updateSearch reads it: with "Use JEI" an
+/// open terminal filters by it (`useExternalSearch`); with "Sync with JEI search" a terminal whose box is not focused
+/// takes what was typed into JEI's (`ItemListMod.hasSearchFocus`: JEI's text changed).
 pub(crate) fn external_search(text: String) {
     let mut last = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_deref() == Some(text.as_str()) {
@@ -283,15 +286,37 @@ pub(crate) fn external_search(text: String) {
     }
     *last = Some(text.clone());
     drop(last);
-    if crate::config::config().settings[crate::config::S_EXTERNAL_SEARCH] {
+    let s = crate::config::config().settings;
+    let (use_external, sync) = (s[crate::config::S_EXTERNAL_SEARCH], s[crate::config::S_SYNC_EXTERNAL]);
+    if use_external || sync {
         with_client(|c| {
-            if c.search != text {
+            if (use_external || !c.search_focus) && c.search != text {
                 c.search = text;
                 c.scroll = 0;
                 c.tag_hits.clear();
             }
         });
     }
+}
+
+/// What the terminal writes into JEI's search box (each client tick, JEI installed): "Clear JEI search on open"'s
+/// empty text (`ItemListMod.setSearchText("")`), and with "Sync with JEI search" the terminal's own text while its box
+/// has the focus (`ItemListMod.setSearchText(searchField.getValue())`).
+pub(crate) fn external_out(host: &mut dyn ClientHost) {
+    let s = crate::config::config().settings;
+    let sync = !s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_SYNC_EXTERNAL];
+    let open = terminal_open();
+    let out = with_client(|c| {
+        c.external_out.take().or_else(|| (open && sync && c.search_focus).then(|| c.search.clone()))
+    });
+    let Some(text) = out else { return };
+    let mut last = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(text.as_str()) {
+        return;
+    }
+    *last = Some(text.clone());
+    drop(last);
+    host.panel_search("jei", &text);
 }
 
 /// The side panels drawn this frame, and those of the frame before: what `screen_exclusion_areas` reports, so a
@@ -1124,8 +1149,12 @@ pub(crate) fn from_server(host: &dyn ClientHost, channel: &str, data: &[u8]) {
                 if !s[crate::config::S_REMEMBER_SEARCH] {
                     c.search.clear();
                 }
-                // MEStorageScreen.init: with "Sync with JEI search" (or JEI's search in use) the box takes JEI's text.
-                if s[crate::config::S_EXTERNAL_SEARCH] || s[crate::config::S_SYNC_EXTERNAL] {
+                // MEStorageScreen.init: "Clear JEI search on open" empties JEI's box (and so the filter) when JEI's
+                // search is in use; otherwise with JEI's search in use the terminal filters by JEI's text.
+                if s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_CLEAR_EXTERNAL] {
+                    c.search.clear();
+                    c.external_out = Some(String::new());
+                } else if s[crate::config::S_EXTERNAL_SEARCH] {
                     if let Some(text) = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                         c.search = text;
                     }

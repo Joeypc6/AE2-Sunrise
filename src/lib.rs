@@ -692,9 +692,10 @@ impl Hooks for Mod {
         ct_transfer::client_tick(host);
         priority::client_tick(host);
         handtools::client_tick(host);
-        // JEI's search text, for the terminal's "Use JEI" and "Sync with JEI search" settings.
+        // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
             screens::external_search(jei::api::search_text());
+            screens::external_out(host);
         });
     }
 
