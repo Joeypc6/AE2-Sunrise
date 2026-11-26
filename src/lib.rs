@@ -1009,10 +1009,13 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// An energy cell drops with its charge (EnergyCellBlockEntity's DISMANTLE_ITEM settings).
+    /// An energy cell drops with its charge (EnergyCellBlockEntity's DISMANTLE_ITEM settings), an annihilation plane
+    /// with its enchantments.
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         if let Some(block) = level.state_block(event.state) {
-            handtools::block_drops(event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z], block, &mut event.drops);
+            let (dim, pos) = (event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
+            handtools::block_drops(dim, pos, block, &mut event.drops);
+            planes::block_drops(dim, pos, block, event.block_entity_data, &mut event.drops);
         }
         Flow::Continue
     }

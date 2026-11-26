@@ -525,6 +525,9 @@ fn dismantle(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, block: &str, 
         }
     }
     let Some(mut item) = new_stack(&*host, block, 1) else { return };
+    if block == "ae2:annihilation_plane" {
+        crate::planes::keep_components(&mut item, &nbt);
+    }
     let slots = crate::Mod::container_of(block).map_or(0, |c| c.slots);
     let items: Vec<Option<ItemStack>> = (0..slots).map(|i| be.item_slot(&*host, i as u32).ok().flatten()).collect();
     let cards = card_slots(block).map_or(0..0, |(from, n)| from..from + n);

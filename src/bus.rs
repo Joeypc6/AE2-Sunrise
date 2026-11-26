@@ -927,6 +927,14 @@ fn facade_item(host: &dyn Host, block: &str) -> Option<ItemStack> {
 /// What a part leaves: itself and what its slots hold (its cards, view cells, stored items).
 fn part_drops(host: &dyn Host, level: LevelRef, pos: Pos, side: usize, id: &str) -> Vec<ItemStack> {
     let mut out: Vec<ItemStack> = crate::cells::new_stack(host, id, 1).into_iter().collect();
+    // IPart.addPartDrop's exportSettings(DISMANTLE_ITEM): an annihilation plane keeps its enchantments.
+    if id == "ae2:annihilation_plane"
+        && let Some(item) = out.first_mut()
+        && let Some(Tag::Compound(p)) = host.block_entity(level, pos).and_then(|b| b.data(host)).and_then(|n| n.get(&java(&part_key(side))).cloned())
+        && let Some(Tag::Compound(own)) = p.get(&java("nbt"))
+    {
+        crate::planes::keep_components(item, own);
+    }
     if let Some(be) = host.block_entity(level, pos) {
         out.extend((0..SLOTS).filter_map(|i| be.item_slot(host, (side * SLOTS + i) as u32).ok().flatten()));
     }

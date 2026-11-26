@@ -39,6 +39,60 @@ pub(crate) fn components_of(host: &dyn Host, stack: &ItemStack) -> Option<Compou
     }
 }
 
+/// AnnihilationPlanePart.exportSettings(DISMANTLE_ITEM) with AEBasePart's: a plane's item, dismantled or broken,
+/// keeps the enchantments it was placed with (EnchantmentUtil.setEnchantments) and its custom name (CustomNameUtil),
+/// from `nbt`, its block entity's or its hosted part's.
+pub(crate) fn keep_components(stack: &mut ItemStack, nbt: &Compound) {
+    let Some(Tag::Compound(c)) = nbt.get(&java(ENCH)) else { return };
+    let mut patch = Compound::new();
+    for k in ["minecraft:enchantments", "minecraft:custom_name"] {
+        if let Some(v) = c.get(&java(k)) {
+            patch.insert(java(k), v.clone());
+        }
+    }
+    if !patch.is_empty() {
+        let _ = stack.set_components(patch);
+    }
+}
+
+/// The block form's item components by level and position, for its drops (the drops hook is told no block entity
+/// data while the entity is still in place): noted at each tick.
+static PLACED_WITH: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(&'static str, Pos), Compound>>> = std::sync::LazyLock::new(Default::default);
+
+fn note_placed_with(dim: &'static str, pos: Pos, nbt: &Compound) {
+    let mut m = PLACED_WITH.lock().unwrap_or_else(|e| e.into_inner());
+    match nbt.get(&java(ENCH)) {
+        Some(Tag::Compound(_)) => {
+            let mut only = Compound::new();
+            only.insert(java(ENCH), nbt.get(&java(ENCH)).cloned().unwrap_or(Tag::Compound(Compound::new())));
+            m.insert((dim, pos), only);
+        }
+        _ => {
+            m.remove(&(dim, pos));
+        }
+    }
+}
+
+/// A broken annihilation plane block (by a player, a blast, anything): its item with its enchantments and name.
+pub(crate) fn block_drops(dim: &'static str, pos: Pos, block: &str, data: Option<&Compound>, drops: &mut PreparedBlockDrops<'_>) {
+    if block != "ae2:annihilation_plane" {
+        return;
+    }
+    let taken = PLACED_WITH.lock().unwrap_or_else(|e| e.into_inner()).remove(&(dim, pos));
+    let Some(nbt) = data.cloned().or(taken) else { return };
+    for i in 0..drops.len() {
+        let Some(mut d) = drops.get_mut(i) else { continue };
+        if !d.stack().is_some_and(|s| crate::cells::key_id(s.item()) == block && s.count() == 1) {
+            continue;
+        }
+        if let Some(mut stack) = d.stack().and_then(|s| s.project()) {
+            keep_components(&mut stack, &nbt);
+            let _ = d.set_stack(stack);
+        }
+        break;
+    }
+}
+
 /// The diamond pickaxe a plane breaks with, enchanted as the plane.
 fn breaking_tool(host: &dyn Host, fields: &Fields) -> Option<ItemStack> {
     let mut nbt = Compound::new();
@@ -100,6 +154,9 @@ fn unbreakable(host: &dyn Host, block: &str) -> bool {
 /// AnnihilationPlanePart's tick: TickRates.AnnihilationPlane (2 to 120 ticks: back to 2 after work, slower without).
 pub(crate) fn annihilation_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     let dim = host.dimension();
+    if !is_hosted(pos) {
+        note_placed_with(dim, pos, &fields.nbt);
+    }
     if !crate::net::device_state(dim, pos).2 {
         return;
     }
