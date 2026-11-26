@@ -24,6 +24,7 @@
 
 use crate::cells::*;
 use crate::core::{AeKey, KeyType};
+use crate::crafting::CalculationStrategy;
 use crate::craft_screens::{STEPS, button, draw_key, inside};
 use crate::screens::{spr, tr};
 use crate::util::*;
@@ -49,7 +50,8 @@ const STOCK_SIZE: [f32; 2] = [176.0, 107.0];
 const STOCK_FIELD: [f32; 4] = [48.0, 55.0, 66.0, 12.0];
 const SAVE_BUTTON: [f32; 4] = [120.0, 51.0, 38.0, 20.0];
 const FIELD_CHARS: usize = 32;
-/// CraftConfirmMenu.openWithCraftingList: the most ingredients one Ctrl + "+" asks for (the port's, as before).
+/// CraftConfirmMenu.openWithCraftingList: a bound on the ingredients one Ctrl + "+" asks for. Java has none, but its
+/// list is FillCraftingGridFromRecipePacket's keys of a 3x3 grid's empty cells, so never more than nine; this never cuts.
 const LIST_MOST: usize = 9;
 /// Ticks a sub-menu may take to install, and a return to reopen the host, before the record is let go.
 const SWITCH_TICKS: u32 = 40;
@@ -198,6 +200,70 @@ fn stock_max(host: &dyn Host, key: &AeKey) -> i64 {
     }
 }
 
+/// CraftingCPUCycler (with allowNoSelection, as CraftConfirmMenu sets it): the CPUs the menu may pick, sorted as
+/// CraftingCPURecord sorts them (most co-processors, then most storage), each without a name called "#n" by its place,
+/// and the one selected (-1: automatic). It lives with the menu on the server, as Java's does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CpuCycler {
+    cpus: Vec<(crate::autocraft::CpuRow, String)>,
+    selected: i32,
+    sent: bool,
+}
+
+impl CpuCycler {
+    pub(crate) fn new() -> CpuCycler {
+        CpuCycler { cpus: Vec::new(), selected: -1, sent: false }
+    }
+
+    /// detectAndSendChanges: whether the matching CPUs differ from the list (or nothing was sent yet), so it has to be
+    /// built again.
+    pub(crate) fn differs(&self, now: &[crate::autocraft::CpuRow]) -> bool {
+        !self.sent || now.len() != self.cpus.len() || now.iter().any(|r| !self.cpus.iter().any(|(c, _)| c.loc == r.loc))
+    }
+
+    /// The list built again from the matching CPUs and their own names (the selection keeps its place, as Java's
+    /// index does, and falls back to automatic past the end).
+    pub(crate) fn rebuild(&mut self, now: Vec<(crate::autocraft::CpuRow, Option<String>)>) {
+        self.sent = true;
+        let mut cpus = now;
+        // Collections.sort with CraftingCPURecord.compareTo (a stable sort).
+        cpus.sort_by(|a, b| b.0.co.cmp(&a.0.co).then(b.0.bytes.cmp(&a.0.bytes)));
+        self.cpus = cpus.into_iter().enumerate().map(|(i, (row, name))| (row, name.unwrap_or_else(|| format!("#{}", i + 1)))).collect();
+        self.settle();
+    }
+
+    /// cycleCpu: the next (or previous) CPU, automatic before the first and after the last.
+    pub(crate) fn cycle(&mut self, next: bool) {
+        self.selected += if next { 1 } else { -1 };
+        if self.selected < -1 {
+            self.selected = self.cpus.len() as i32 - 1;
+        } else if self.selected >= self.cpus.len() as i32 {
+            self.selected = -1;
+        }
+        self.settle();
+    }
+
+    /// notifyListener's bound: a selection past the end is automatic.
+    fn settle(&mut self) {
+        if self.selected >= self.cpus.len() as i32 {
+            self.selected = -1;
+        }
+    }
+
+    /// The selected CPU and its name; None for automatic.
+    pub(crate) fn selected(&self) -> Option<&(crate::autocraft::CpuRow, String)> {
+        usize::try_from(self.selected).ok().and_then(|i| self.cpus.get(i))
+    }
+
+    /// The listener's fields for the screen (`#cpusel`): noCPU, cpuBytesAvail, cpuCoProcessors, cpuName.
+    pub(crate) fn sync_line(&self) -> String {
+        match self.selected() {
+            Some((row, name)) => format!("#cpusel 0 {} {} {name}", row.bytes, row.co),
+            None => format!("#cpusel {} 0 0 ", u8::from(self.cpus.is_empty())),
+        }
+    }
+}
+
 // ---- Server
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,11 +294,33 @@ struct Sub {
     plan_due: bool,
     /// SetStockAmountMenu's config slot.
     slot: usize,
+    /// CraftConfirmMenu.autoStart (Shift on CraftAmountScreen's Next): start the plan once it is made, if it can run.
+    auto_start: bool,
+    /// The plan's CalculationStrategy: REPORT_MISSING_ITEMS from CraftAmountMenu, CRAFT_LESS for a Ctrl list and Replan.
+    strategy: CalculationStrategy,
+    /// CraftConfirmMenu's cpuCycler, and the CPU fields last sent to its screen.
+    cpus: CpuCycler,
+    cpu_sent: String,
 }
 
 impl Sub {
     fn new(menu: &'static str, host: MenuHost) -> Sub {
-        Sub { menu, host, state: State::Opening, window: None, ticks: 0, key: None, amount: 0, queue: Vec::new(), plan_due: false, slot: 0 }
+        Sub {
+            menu,
+            host,
+            state: State::Opening,
+            window: None,
+            ticks: 0,
+            key: None,
+            amount: 0,
+            queue: Vec::new(),
+            plan_due: false,
+            slot: 0,
+            auto_start: false,
+            strategy: CalculationStrategy::ReportMissingItems,
+            cpus: CpuCycler::new(),
+            cpu_sent: String::new(),
+        }
     }
 }
 
@@ -453,24 +541,95 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
         close(host, player);
         return;
     }
-    if s.menu == CRAFT_CONFIRM
-        && s.plan_due
-        && let Some(key) = s.key.clone()
-    {
-        update(player, |x| x.plan_due = false);
-        let reply = crate::autocraft::plan_for(host, player, &key, s.amount).unwrap_or_else(|e| format!("#error {e}"));
-        debug(&format!("submenu: plan x{}: {}", s.amount, reply.lines().next().unwrap_or("")));
-        let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, reply.as_bytes());
+    if s.menu == CRAFT_CONFIRM {
+        confirm_tick(host, player, &s);
     }
 }
 
-/// CraftConfirmMenu for `key` x `amount` (planned once it is open), the rest of a list after it.
-fn open_confirm(host: &mut dyn ServerHost, player: u128, menu_host: MenuHost, key: AeKey, amount: i64, queue: Vec<(AeKey, i64)>) -> bool {
+/// CraftConfirmMenu.broadcastChanges: the plan made once the menu is open (planJob; started at once with autoStart
+/// when it can run), and the CPU list kept up to date with the selection's fields sent as they change (the cycler's
+/// detectAndSendChanges, @GuiSync).
+fn confirm_tick(host: &mut dyn ServerHost, player: u128, s: &Sub) {
+    if s.plan_due
+        && let Some(key) = s.key.clone()
+    {
+        update(player, |x| x.plan_due = false);
+        // planJob: the result before it is gone (a failed plan leaves none to start).
+        crate::autocraft::drop_plan(player);
+        let reply = crate::autocraft::plan_for(host, player, &key, s.amount, s.strategy).unwrap_or_else(|e| format!("#error other {e}"));
+        debug(&format!("submenu: plan x{}: {}", s.amount, reply.lines().next().unwrap_or("")));
+        let refused = if s.auto_start && crate::autocraft::plan_state(player).is_some_and(|(simulation, _)| !simulation) {
+            update(player, |x| x.auto_start = false);
+            match start_job(host, player, s) {
+                Ok(()) => return,
+                Err(e) => e,
+            }
+        } else {
+            None
+        };
+        let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, reply.as_bytes());
+        // An autoStart refused: its error over the plan (Java shows the error alone, the plan never sent).
+        if let Some(e) = refused {
+            send_error(host, player, &e);
+        }
+    }
+    let bytes = crate::autocraft::plan_state(player).map(|(_, b)| b);
+    let rows = crate::autocraft::confirm_cpus(&*host, player, bytes);
+    if s.cpus.differs(&rows) {
+        let named: Vec<_> = rows.into_iter().map(|r| {
+            let name = crate::autocraft::cpu_name(&*host, r.loc).map(|n| n.chars().map(|c| if c.is_control() { ' ' } else { c }).take(64).collect());
+            (r, name)
+        }).collect();
+        update(player, |x| x.cpus.rebuild(named));
+    }
+    send_cpu(host, player);
+}
+
+/// The selected CPU's fields to the screen, when they changed since last sent.
+fn send_cpu(host: &mut dyn ServerHost, player: u128) {
+    let Some(s) = session(player) else { return };
+    let line = s.cpus.sync_line();
+    if line != s.cpu_sent {
+        let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, line.as_bytes());
+        update(player, |x| x.cpu_sent = line);
+    }
+}
+
+/// CraftConfirmMenu.startJob: only with a plan that can run (else nothing: Err(None)); on the selected CPU (automatic:
+/// none picked). Started, it goes on to the next of a list or back to the host; refused, the submit error for the
+/// screen (submitError: CraftErrorScreen).
+fn start_job(host: &mut dyn ServerHost, player: u128, s: &Sub) -> Result<(), Option<crate::autocraft::StartError>> {
+    if !crate::autocraft::plan_state(player).is_some_and(|(simulation, _)| !simulation) {
+        return Err(None);
+    }
+    let chosen = s.cpus.selected().map_or(0, |(row, _)| row.number);
+    match crate::autocraft::start(host, player, chosen) {
+        Ok(n) => {
+            let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, format!("#started {n}").as_bytes());
+            next_or_main(host, player, s);
+            Ok(())
+        }
+        Err(e) => {
+            debug(&format!("submenu: start refused: {e:?}"));
+            Err(Some(e))
+        }
+    }
+}
+
+fn send_error(host: &mut dyn ServerHost, player: u128, e: &crate::autocraft::StartError) {
+    let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, format!("#error {}", e.encode()).as_bytes());
+}
+
+/// CraftConfirmMenu for `key` x `amount` (planned with `strategy` once it is open, started then with `auto_start`),
+/// the rest of a list after it.
+fn open_confirm(host: &mut dyn ServerHost, player: u128, menu_host: MenuHost, (key, amount): (AeKey, i64), queue: Vec<(AeKey, i64)>, strategy: CalculationStrategy, auto_start: bool) -> bool {
     let mut sub = Sub::new(CRAFT_CONFIRM, menu_host);
     sub.key = Some(key);
     sub.amount = amount.clamp(1, i64::from(i32::MAX));
     sub.queue = queue;
     sub.plan_due = true;
+    sub.strategy = strategy;
+    sub.auto_start = auto_start;
     open(host, player, sub, Body::Confirm)
 }
 
@@ -491,7 +650,8 @@ pub(crate) fn open_confirm_list(host: &mut dyn ServerHost, player: u128, mut lis
     let Some(h) = current_host(&*host, player).filter(|h| h.takes(CRAFT_CONFIRM)) else { return };
     list.truncate(LIST_MOST);
     let (key, amount) = list.remove(0);
-    open_confirm(host, player, h, key, amount, list);
+    // "Use CRAFT_LESS to still try to partially craft the ingredients."
+    open_confirm(host, player, h, (key, amount), list, CalculationStrategy::CraftLess, false);
 }
 
 /// `subopen <what> ...` from a host's screen: `amount <entry>` (MEStorageMenu's AUTO_CRAFT on a terminal entry:
@@ -504,8 +664,8 @@ pub(crate) fn open_message<'a>(host: &mut dyn ServerHost, player: u128, words: &
     match words.next() {
         Some("amount") if h.takes(CRAFT_AMOUNT) => {
             let Some(key) = words.next().and_then(|w| w.parse().ok()).and_then(|i| crate::storage::viewer_key(player, i)) else { return };
-            // The port's field starts at one (Java: the key's amount per unit).
-            open_amount(host, player, h, key, 1);
+            let amount = initial_amount(&key);
+            open_amount(host, player, h, key, amount);
         }
         Some("priority") if h.takes(PRIORITY) => {
             let MenuHost::Block { pos, .. } = &h else { return };
@@ -537,32 +697,47 @@ pub(crate) fn message<'a>(host: &mut dyn ServerHost, player: u128, words: &mut i
         return;
     }
     let action = words.next();
-    let number = words.next().and_then(|w| w.parse::<i64>().ok());
+    let arg = words.next();
+    let number = arg.and_then(|w| w.parse::<i64>().ok());
     match (s.menu, action) {
         // AESubScreen.goBack: SwitchGuisPacket.returnToParentMenu.
         (CRAFT_AMOUNT | PRIORITY | SET_STOCK, Some("back")) => return_to_main(host, player),
-        // CraftAmountMenu.confirm: CraftConfirmMenu with the amount, or back to the host for none.
+        // CraftAmountMenu.confirm(amount, craftMissingAmount, autoStart): with "=", only what the network lacks of the
+        // amount; CraftConfirmMenu with it, or back to the host for none.
         (CRAFT_AMOUNT, Some("next")) => {
             let Some(key) = s.key.clone() else { return };
-            match number {
-                Some(n) if n > 0 => {
-                    open_confirm(host, player, s.host.clone(), key, n, Vec::new());
-                }
-                _ => return_to_main(host, player),
+            let missing = words.next() == Some("1");
+            let auto_start = words.next() == Some("1");
+            let mut amount = number.unwrap_or(0).min(i64::from(i32::MAX));
+            if missing && let Some(stored) = crate::autocraft::stored_amount(host, player, &key) {
+                amount = craft_missing(amount, stored);
+            }
+            if amount > 0 {
+                open_confirm(host, player, s.host.clone(), (key, amount), Vec::new(), CalculationStrategy::ReportMissingItems, auto_start);
+            } else {
+                return_to_main(host, player);
             }
         }
-        // CraftConfirmMenu.startJob: the next of a list, else back to the host; a refusal shows on its screen.
+        // CraftConfirmMenu.startJob (Start, Enter, CraftErrorScreen's Retry).
         (CRAFT_CONFIRM, Some("start")) => {
-            let chosen = number.and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-            match crate::autocraft::start(host, player, chosen) {
-                Ok(n) => {
-                    let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, format!("#started {n}").as_bytes());
-                    next_or_main(host, player, &s);
-                }
-                Err(e) => {
-                    debug(&format!("submenu: start refused: {e}"));
-                    let _ = send_to_player(host, player, crate::autocraft::NET_PLAN, format!("#error {e}").as_bytes());
-                }
+            if let Err(Some(e)) = start_job(host, player, &s) {
+                send_error(host, player, &e);
+            }
+        }
+        // CraftConfirmMenu.cycleSelectedCPU (the CPU button; right click: back).
+        (CRAFT_CONFIRM, Some("cpu")) => {
+            update(player, |x| x.cpus.cycle(arg != Some("prev")));
+            send_cpu(host, player);
+        }
+        // CraftConfirmMenu.replan (CraftErrorScreen's Replan): the same request with CRAFT_LESS, its plan sent anew.
+        (CRAFT_CONFIRM, Some("replan")) => {
+            if s.key.is_some() {
+                update(player, |x| {
+                    x.plan_due = true;
+                    x.strategy = CalculationStrategy::CraftLess;
+                });
+            } else {
+                return_to_main(host, player);
             }
         }
         // CraftConfirmMenu.goBack: the next of a list, else CraftAmountMenu with this request, else the host.
@@ -592,6 +767,19 @@ pub(crate) fn message<'a>(host: &mut dyn ServerHost, player: u128, words: &mut i
     }
 }
 
+/// CraftAmountMenu's amount when a terminal opens it (MEStorageMenu: `CraftAmountMenu.open(player, locator,
+/// clickedKey, clickedKey.getAmountPerUnit())`): one item, one bucket (1000 mB) of a fluid.
+pub(crate) fn initial_amount(key: &AeKey) -> i64 {
+    key.key_type().amount_per_unit()
+}
+
+/// CraftAmountMenu.confirm's craftMissingAmount: what is stored (at most Integer.MAX_VALUE) counts against the amount;
+/// none is left to craft when it already covers it.
+pub(crate) fn craft_missing(amount: i64, stored: i64) -> i64 {
+    let existing = stored.min(i64::from(i32::MAX));
+    if existing > amount { 0 } else { amount - existing }
+}
+
 /// After a started job: CraftConfirmMenu for the next ingredient of a list, else back to the host.
 fn next_or_main(host: &mut dyn ServerHost, player: u128, s: &Sub) {
     let mut queue = s.queue.clone();
@@ -600,7 +788,7 @@ fn next_or_main(host: &mut dyn ServerHost, player: u128, s: &Sub) {
         return;
     }
     let (key, amount) = queue.remove(0);
-    if !open_confirm(host, player, s.host.clone(), key, amount, queue) {
+    if !open_confirm(host, player, s.host.clone(), (key, amount), queue, CalculationStrategy::CraftLess, false) {
         return_to_main(host, player);
     }
 }
@@ -730,7 +918,7 @@ fn menu_screen(_host: &dyn ClientHost, open: MenuScreenOpen<'_>) -> Option<MenuS
     Some(
         MenuScreen::new(layout)
             .with_draw(move |host, frame, d| draw(host, menu, &icon, d, frame.origin))
-            .with_click(move |_host, frame, right| click(menu, frame.at, right).then_some(crate::screens::CLIENT_ONLY))
+            .with_click(move |host, frame, right| click(host, menu, frame.at, right).then_some(crate::screens::CLIENT_ONLY))
             .with_tooltip(move |host, frame, _slot, lines| {
                 if !lines.is_empty() {
                     return;
@@ -769,13 +957,13 @@ fn draw(host: &dyn ClientHost, menu: &str, icon: &str, d: &mut dyn DrawContext, 
 }
 
 /// A press off the slots: the back tab, else the screen's own widgets. True when taken.
-fn click(menu: &str, at: [f32; 2], right: bool) -> bool {
+fn click(host: &dyn ClientHost, menu: &str, at: [f32; 2], right: bool) -> bool {
     if menu != CRAFT_CONFIRM && inside(at, BACK_TAB) {
         send("back");
         return true;
     }
     match menu {
-        CRAFT_AMOUNT => crate::craft_screens::amount_click(at),
+        CRAFT_AMOUNT => crate::craft_screens::amount_click(host, at),
         CRAFT_CONFIRM => crate::craft_screens::confirm_click(at, right),
         PRIORITY => crate::priority::sub_click(at),
         _ => stock_click(at),
@@ -783,9 +971,9 @@ fn click(menu: &str, at: [f32; 2], right: bool) -> bool {
 }
 
 /// Keys on a sub-menu's screen (its field has them; Escape closes the menu, as vanilla's container screens do).
-pub(crate) fn key(_host: &dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
+pub(crate) fn key(host: &dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
     match screen.menu {
-        Some(CRAFT_AMOUNT) => crate::craft_screens::amount_key(key),
+        Some(CRAFT_AMOUNT) => crate::craft_screens::amount_key(host, key),
         Some(CRAFT_CONFIRM) => crate::craft_screens::confirm_key(key),
         Some(PRIORITY) => crate::priority::sub_key(key),
         Some(SET_STOCK) => stock_key(key),
@@ -805,6 +993,7 @@ pub(crate) fn typed(screen: &ScreenView<'_>, ch: char) -> bool {
 pub(crate) fn scrolled(screen: &ScreenView<'_>, dy: f64) -> bool {
     match screen.menu {
         Some(CRAFT_CONFIRM) => crate::craft_screens::confirm_scrolled(dy),
+        Some(CRAFT_AMOUNT) => crate::craft_screens::amount_scrolled([screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]], dy),
         Some(m) => is_sub_menu(m),
         None => false,
     }
@@ -897,6 +1086,59 @@ mod tests {
 
     fn item(id: &str) -> AeKey {
         AeKey::item(id, "", 0, 0)
+    }
+
+    fn row(n: usize, bytes: i64, co: i64) -> crate::autocraft::CpuRow {
+        crate::autocraft::CpuRow { loc: ("minecraft:overworld", [n as i32, 0, 0]), number: n, bytes, co }
+    }
+
+    #[test]
+    fn initial_amounts() {
+        // An item starts at 1, a fluid at a bucket, shown as "1" (buckets) in the field.
+        let water = AeKey::fluid("minecraft:water", "");
+        assert_eq!(initial_amount(&item("minecraft:stick")), 1);
+        assert_eq!(initial_amount(&water), 1000);
+        assert_eq!(crate::craft_screens::entry_text(water.key_type().amount_per_unit(), initial_amount(&water)), "1");
+    }
+
+    #[test]
+    fn craft_missing_amounts() {
+        assert_eq!(craft_missing(64, 10), 54);
+        assert_eq!(craft_missing(64, 64), 0, "covered: back to the host");
+        assert_eq!(craft_missing(64, 100), 0);
+        assert_eq!(craft_missing(64, 0), 64);
+        assert_eq!(craft_missing(i64::from(i32::MAX), i64::MAX), 0, "stored is capped at Integer.MAX_VALUE");
+    }
+
+    #[test]
+    fn cpu_cycle_order() {
+        let mut c = CpuCycler::new();
+        assert!(c.differs(&[]), "nothing sent yet");
+        c.rebuild(Vec::new());
+        assert_eq!(c.sync_line(), "#cpusel 1 0 0 ", "no CPU");
+        // Sorted by co-processors, then storage, most first; unnamed ones are "#n" by their place.
+        let rows = vec![(row(1, 1024, 0), None), (row(2, 4096, 2), Some("Big".to_owned())), (row(3, 65536, 0), None)];
+        assert!(c.differs(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>()));
+        c.rebuild(rows.clone());
+        assert!(!c.differs(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>()));
+        assert_eq!(c.selected(), None, "automatic first");
+        assert_eq!(c.sync_line(), "#cpusel 0 0 0 ");
+        let names = |c: &mut CpuCycler, next: bool| {
+            c.cycle(next);
+            c.selected().map(|(r, n)| (r.number, n.clone()))
+        };
+        assert_eq!(names(&mut c, true), Some((2, "Big".to_owned())));
+        assert_eq!(c.sync_line(), "#cpusel 0 4096 2 Big");
+        assert_eq!(names(&mut c, true), Some((3, "#2".to_owned())));
+        assert_eq!(names(&mut c, true), Some((1, "#3".to_owned())));
+        assert_eq!(names(&mut c, true), None, "past the last: automatic");
+        assert_eq!(names(&mut c, false), Some((1, "#3".to_owned())), "back from automatic: the last");
+        // The list shrinks under the selection: its index stays, past the end it is automatic.
+        let fewer = vec![(row(2, 4096, 2), Some("Big".to_owned()))];
+        assert!(c.differs(&[row(2, 4096, 2)]));
+        c.rebuild(fewer);
+        assert_eq!(c.selected(), None);
+        assert_eq!(c.sync_line(), "#cpusel 0 0 0 ");
     }
 
     #[test]

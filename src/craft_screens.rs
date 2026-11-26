@@ -1,8 +1,8 @@
 //! Stage 5's client screens: the pattern provider (pattern_provider.json), a crafting CPU's status (CraftingCPUScreen,
 //! craftingcpu.png), the pattern encoding terminal's encoding panel (pattern_modes.png), and the crafting request
 //! screens: the amount (CraftAmountScreen, craft_amt.png) and the plan (CraftConfirmScreen, craftingreport.png), the
-//! screens of the server's CraftAmountMenu and CraftConfirmMenu (`submenu`). CraftErrorScreen (a client screen over the
-//! plan's in Java) is drawn in the plan's place.
+//! screens of the server's CraftAmountMenu and CraftConfirmMenu (`submenu`). CraftErrorScreen (in Java an AESubScreen
+//! of the plan's, client side) is drawn in the plan's place, on craft_error.png, with Replan, Retry and Cancel.
 
 use crate::autocraft::*;
 use crate::cells::*;
@@ -21,6 +21,8 @@ const CONFIRM_CANCEL: [f32; 4] = [6.0, 181.0, 50.0, 20.0];
 const CONFIRM_START: [f32; 4] = [162.0, 181.0, 50.0, 20.0];
 const STATUS_CANCEL: [f32; 4] = [163.0, 159.0, 50.0, 20.0];
 const CONFIRM_CPU: [f32; 4] = [19.0, 138.0, 180.0, 20.0];
+/// craft_confirm.json's cpu_status text (centred).
+const CPU_STATUS: [f32; 2] = [109.0, 165.0];
 /// Blocking mode, lock crafting, and (enc) show in pattern access terminals.
 const PP_TOOLBAR: [[f32; 2]; 3] = [[-18.0, 8.0], [-18.0, 28.0], [-18.0, 48.0]];
 const PP_PRIORITY_TAB: [f32; 4] = [154.0, 0.0, 22.0, 22.0];
@@ -40,32 +42,47 @@ const CPU_ROWS: usize = 6;
 /// palette.json's SELECTION_COLOR.
 const SELECTION: u32 = 0xFF00_D5FF;
 const WARNING: u32 = 0xFFFF_5555;
-/// The amount dialog's longest expression.
-const AMOUNT_CHARS: usize = 32;
+/// NumberEntryWidget's text field: its length (setMaxLength(16)), where it is (amountToCraftInput), and the palette's
+/// TEXTFIELD_TEXT, TEXTFIELD_ERROR and TEXTFIELD_SELECTION.
+const AMOUNT_CHARS: usize = 16;
+const AMOUNT_FIELD: [f32; 4] = [48.0, 55.0, 66.0, 12.0];
+const FIELD_TEXT: u32 = 0xFFFF_FFFF;
+const FIELD_ERROR: u32 = 0xFFFF_1900;
+const FIELD_SELECTION: u32 = 0xFF00_00FF;
 
 #[derive(Clone)]
 pub(crate) enum Overlay {
-    Amount { key: AeKey, text: String },
+    /// The key, the field, and whether all of the field is selected (as it opens).
+    Amount { key: AeKey, text: String, selected: bool },
     Waiting,
     Plan(PlanView),
-    Error(String),
+    /// CraftErrorScreen (CraftConfirmMenu.submitError).
+    Error(StartError),
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct PlanView {
     bytes: i64,
     simulation: bool,
-    amount: i64,
-    key: Option<AeKey>,
-    cpus: usize,
-    /// The free CPUs' numbers, and the one picked (None: automatic).
-    cpu_list: Vec<usize>,
-    picked: Option<usize>,
-    /// The named CPUs among them, by number.
-    names: std::collections::HashMap<usize, String>,
     /// Key, from storage, to craft, missing.
     rows: Vec<(AeKey, i64, i64, i64)>,
     scroll: usize,
+}
+
+/// CraftConfirmMenu's synced CPU fields (`#cpusel`): noCPU, cpuBytesAvail, cpuCoProcessors, cpuName (None:
+/// automatic).
+#[derive(Clone)]
+pub(crate) struct ConfirmCpu {
+    no_cpu: bool,
+    bytes: i64,
+    co: i64,
+    name: Option<String>,
+}
+
+impl Default for ConfirmCpu {
+    fn default() -> Self {
+        ConfirmCpu { no_cpu: true, bytes: 0, co: 0, name: None }
+    }
 }
 
 #[derive(Default)]
@@ -122,6 +139,7 @@ pub(crate) struct CraftClient {
     overlay: Option<Overlay>,
     /// The plan under CraftErrorScreen, shown again as it goes back.
     plan_kept: Option<PlanView>,
+    confirm_cpu: ConfirmCpu,
     cpu: CpuView,
     outgoing: Vec<String>,
 }
@@ -625,25 +643,35 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
     }
 }
 
-/// CraftAmountScreen opened (CraftAmountMenu's initial data): the key and the amount field.
+/// CraftAmountScreen opened (CraftAmountMenu's initial data): NumberEntryWidget.setType(NumberEntryType.of(key)) and
+/// setLongValue(amount), so the field shows the amount in the key's unit (buckets of a fluid, to the mB), all of it
+/// selected (EditBox.setHighlightPos(0)): the first key typed replaces it.
 pub(crate) fn open_amount(key: AeKey, amount: i64) {
+    let unit = key.key_type().amount_per_unit();
     with(|c| {
-        c.overlay = Some(Overlay::Amount { key, text: amount.clamp(1, i64::from(i32::MAX)).to_string() });
+        c.overlay = Some(Overlay::Amount { text: entry_text(unit, amount.clamp(1, i64::from(i32::MAX))), key, selected: true });
         c.plan_kept = None;
     });
 }
 
-/// CraftConfirmScreen opened: "Calculating" until the plan comes (CraftConfirmMenu.planJob).
+/// CraftConfirmScreen opened: "Calculating" until the plan comes (CraftConfirmMenu.planJob), no CPU known yet.
 pub(crate) fn open_confirm() {
     with(|c| {
         c.overlay = Some(Overlay::Waiting);
         c.plan_kept = None;
+        c.confirm_cpu = ConfirmCpu::default();
     });
 }
 
-/// CraftAmountScreen (craft_amount.json): the title, the NumberEntryWidget's steps and field, the key, Next.
+fn shift_down(host: &dyn ClientHost) -> bool {
+    host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift")
+}
+
+/// CraftAmountScreen (craft_amount.json): the title, the NumberEntryWidget's steps, field and unit, the key, Next
+/// ("Start" while Shift is held: the plan starts as soon as it is made).
 pub(crate) fn draw_amount(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
-    let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) else { return };
+    let Some(Overlay::Amount { key, text, selected }) = with(|c| c.overlay.clone()) else { return };
+    let unit = key.key_type().amount_per_unit();
     spr(d, "ae2:gui/craft_amt", o, [0.0, 0.0], [0.0, 0.0, 176.0, 107.0]);
     d.text(&tr(host, "gui.ae2.SelectAmount", "Select Amount"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
     for (x, w, n) in STEPS {
@@ -652,53 +680,85 @@ pub(crate) fn draw_amount(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f3
     }
     d.fill([o[0] + 47.0, o[1] + 54.0, 68.0, 14.0], 0xFFFF_FFFF);
     d.fill([o[0] + 48.0, o[1] + 55.0, 66.0, 12.0], 0xFF00_0000);
-    // An expression the field can't read yet in red (NumberEntryWidget's validation).
-    let valid = amount_of(&text).is_some();
-    d.text(&format!("{text}_"), [o[0] + 50.0, o[1] + 57.0], if valid { 0xFFFF_FFFF } else { 0xFFFF_6060 }, false);
+    // NumberEntryWidget.validate: an amount it can't take in TEXTFIELD_ERROR.
+    let valid = craft_amount(unit, &text).is_some();
+    let at = [o[0] + 50.0, o[1] + 57.0];
+    if selected && !text.is_empty() {
+        // AETextField.renderHighlight: TEXTFIELD_SELECTION drawn with OR_REVERSE (white under blue text here).
+        d.fill([at[0] - 1.0, at[1] - 1.0, d.text_width(&text) + 2.0, 10.0], 0xFFFF_FFFF);
+        d.text(&text, at, FIELD_SELECTION, false);
+        d.text("_", [at[0] + d.text_width(&text), at[1]], FIELD_TEXT, false);
+    } else {
+        d.text(&format!("{text}_"), at, if valid { FIELD_TEXT } else { FIELD_ERROR }, false);
+    }
+    // NumberEntryWidget.drawBackgroundLayer: the unit at the field's right end, in dark grey.
+    if let Some(symbol) = key.key_type().unit_symbol() {
+        d.text(symbol, [o[0] + AMOUNT_FIELD[0] + AMOUNT_FIELD[2] - d.text_width(symbol), o[1] + 57.0], 0xFF55_5555, false);
+    }
     draw_key(host, d, &key, [o[0] + 23.0, o[1] + 53.0], None);
-    // CraftAmountScreen: Next is active while the field holds an amount above zero.
-    button(d, [o[0] + NEXT_BUTTON[0], o[1] + NEXT_BUTTON[1], NEXT_BUTTON[2], NEXT_BUTTON[3]], &tr(host, "gui.ae2.Next", "Next"), valid);
+    // CraftAmountScreen.updateBeforeRender: Start while Shift is down, else Next; active for an amount above zero.
+    let label = if shift_down(host) { tr(host, "gui.ae2.Start", "Start") } else { tr(host, "gui.ae2.Next", "Next") };
+    button(d, [o[0] + NEXT_BUTTON[0], o[1] + NEXT_BUTTON[1], NEXT_BUTTON[2], NEXT_BUTTON[3]], &label, valid);
 }
 
-/// A press on CraftAmountScreen (`at` from its corner): the steps change the field (from its value), Next asks for
-/// the plan. True when it was the screen's.
-pub(crate) fn amount_click(at: [f32; 2]) -> bool {
-    let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) else { return false };
-    // The field holds an expression (MathExpressionParser): the steps go from its value.
-    let mut n: i64 = crate::mathexpr::whole(&text, 0, i64::from(i32::MAX)).unwrap_or(0);
-    let mut stepped = false;
-    for (x, w, step) in STEPS {
-        if inside(at, [x, 30.0, w, 20.0]) {
-            n = if n <= 1 && step > 1 { step } else { n + step };
-            stepped = true;
-        } else if inside(at, [x, 72.0, w, 20.0]) {
-            n = (n - step).max(1);
-            stepped = true;
+fn set_amount_text(text: String) {
+    with(|c| {
+        if let Some(Overlay::Amount { text: t, selected, .. }) = c.overlay.as_mut() {
+            *t = text;
+            *selected = false;
         }
-    }
+    });
+}
+
+/// A press on CraftAmountScreen (`at` from its corner): the steps (NumberEntryWidget.addQty, in the key's unit), Next
+/// (CraftAmountScreen.confirm). True when it was the screen's.
+pub(crate) fn amount_click(host: &dyn ClientHost, at: [f32; 2]) -> bool {
+    let Some(Overlay::Amount { key, text, .. }) = with(|c| c.overlay.clone()) else { return false };
     if inside(at, NEXT_BUTTON) {
-        request_plan(&key, &text);
+        confirm_amount(host, &key, &text);
         return true;
     }
-    if stepped {
-        with(|c| c.overlay = Some(Overlay::Amount { key, text: n.clamp(1, i64::from(i32::MAX)).to_string() }));
+    let unit = key.key_type().amount_per_unit();
+    for (x, w, step) in STEPS {
+        for (row, delta) in [(30.0, step), (72.0, -step)] {
+            if inside(at, [x, row, w, 20.0]) {
+                set_amount_text(entry_step(unit, &text, delta, 1, i64::from(i32::MAX)));
+                return true;
+            }
+        }
     }
     inside(at, [0.0, 0.0, AMOUNT_SIZE[0], AMOUNT_SIZE[1]])
 }
 
-/// Keys on CraftAmountScreen (its field has the focus): backspace, Enter is Next. Escape closes the menu as any
-/// container screen's does; every other key stays with the field.
-pub(crate) fn amount_key(key: &str) -> bool {
+/// The wheel over the field (NumberEntryWidget.onMouseWheel): one unit up or down while it holds a number.
+pub(crate) fn amount_scrolled(at: [f32; 2], dy: f64) -> bool {
+    let Some(Overlay::Amount { key, text, .. }) = with(|c| c.overlay.clone()) else { return false };
+    if dy == 0.0 || !inside(at, AMOUNT_FIELD) || entry_value(&text).is_none() {
+        return true;
+    }
+    let unit = key.key_type().amount_per_unit();
+    set_amount_text(entry_step(unit, &text, if dy > 0.0 { 1 } else { -1 }, 1, i64::from(i32::MAX)));
+    true
+}
+
+/// Keys on CraftAmountScreen (its field has the focus): Backspace (the selection, else the last character), Enter is
+/// Next (ConfirmableTextField's onConfirm, only for a valid amount). Escape closes the menu as any container screen's
+/// does; every other key stays with the field.
+pub(crate) fn amount_key(host: &dyn ClientHost, key: &str) -> bool {
     match key {
         "key.keyboard.escape" => return false,
         "key.keyboard.backspace" => with(|c| {
-            if let Some(Overlay::Amount { text, .. }) = c.overlay.as_mut() {
-                text.pop();
+            if let Some(Overlay::Amount { text, selected, .. }) = c.overlay.as_mut() {
+                if std::mem::take(selected) {
+                    text.clear();
+                } else {
+                    text.pop();
+                }
             }
         }),
         "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
-            if let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) {
-                request_plan(&key, &text);
+            if let Some(Overlay::Amount { key, text, .. }) = with(|c| c.overlay.clone()) {
+                confirm_amount(host, &key, &text);
             }
         }
         _ => {}
@@ -706,85 +766,154 @@ pub(crate) fn amount_key(key: &str) -> bool {
     true
 }
 
+/// A character for the field (its EditBox, 16 long): the selection is replaced. Digits, the expression's signs, and
+/// "=" (NumberEntryWidget.startsWithEquals: craft only what is missing).
 pub(crate) fn amount_typed(ch: char) -> bool {
     with(|c| {
-        if let Some(Overlay::Amount { text, .. }) = c.overlay.as_mut()
-            && crate::mathexpr::allowed(ch)
-            && text.len() < AMOUNT_CHARS
+        if let Some(Overlay::Amount { text, selected, .. }) = c.overlay.as_mut()
+            && (crate::mathexpr::allowed(ch) || ch == '=')
         {
-            if text == "0" {
+            if std::mem::take(selected) {
                 text.clear();
             }
-            text.push(ch);
+            if text.chars().count() < AMOUNT_CHARS {
+                text.push(ch);
+            }
         }
     });
     true
 }
 
-/// The amount field as a request: a whole number of at least one (an expression's value), at most what a plan is made
-/// for (CraftAmountScreen: min 1, max Integer.MAX_VALUE). None while it isn't one.
-pub(crate) fn amount_of(text: &str) -> Option<i64> {
-    let n = crate::mathexpr::whole(text, i64::MIN, i64::MAX)?;
-    (n >= 1).then(|| n.min(i64::from(i32::MAX)))
+/// NumberEntryWidget's text for an amount (setLongValue): `amount / amountPerUnit` in DecimalFormat("#.######").
+pub(crate) fn entry_text(unit: i64, amount: i64) -> String {
+    let unit = unit.max(1);
+    if unit == 1 {
+        return amount.to_string();
+    }
+    decimal_text(amount as f64 / unit as f64)
 }
 
-/// Next (or Enter): CraftAmountMenu.confirm on the server (it opens CraftConfirmMenu); with "Pin auto-crafted items",
-/// the key pinned to the grid's first row (PinnedKeys).
-fn request_plan(key: &AeKey, text: &str) {
-    let Some(n) = amount_of(text) else { return };
-    crate::submenu::send(&format!("next {n}"));
+/// DecimalFormat("#.######"): at most six decimals, no trailing zeros.
+fn decimal_text(v: f64) -> String {
+    let t = format!("{v:.6}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    if t == "-0" { "0".to_owned() } else { t.to_owned() }
+}
+
+/// NumberEntryWidget.getValueInternal: the field's value in its unit, a leading "=" left out (MathExpressionParser).
+pub(crate) fn entry_value(text: &str) -> Option<f64> {
+    crate::mathexpr::value(text.strip_prefix('=').unwrap_or(text))
+}
+
+/// NumberEntryWidget.getLongValue: the field as an amount in the key's base unit (mB for a fluid: the unit's value
+/// times amountPerUnit, rounded up), None for an expression it can't read, a fraction of a whole unit (an item), or
+/// outside `min..=max`.
+pub(crate) fn entry_amount(unit: i64, text: &str, min: i64, max: i64) -> Option<i64> {
+    let unit = unit.max(1);
+    let v = entry_value(text)?;
+    // "Reject decimal values if the unit is integral" (BigDecimal.scale() > 0).
+    if unit == 1 && (v.fract() != 0.0 || text.contains('.')) {
+        return None;
+    }
+    let x = v * unit as f64;
+    // RoundingMode.UP, past the float's own error (1.1 * 1000 is 1100, not 1101).
+    let n = if (x - x.round()).abs() < 1e-6 {
+        x.round()
+    } else if x > 0.0 {
+        x.ceil()
+    } else {
+        x.floor()
+    };
+    if !n.is_finite() || n < min as f64 || n > max as f64 {
+        return None;
+    }
+    Some(n as i64)
+}
+
+/// CraftAmountScreen's amount: getIntValue with min 1 and max Integer.MAX_VALUE.
+pub(crate) fn craft_amount(unit: i64, text: &str) -> Option<i64> {
+    entry_amount(unit, text, 1, i64::from(i32::MAX))
+}
+
+/// NumberEntryWidget.addQty: the field's value (0 when it holds none) plus `delta` units, kept within the bounds (in
+/// whole units), and +10/+100/+1000 from 1 land on 10/100/1000.
+pub(crate) fn entry_step(unit: i64, text: &str, delta: i64, min: i64, max: i64) -> String {
+    let unit = unit.max(1) as f64;
+    let current = entry_value(text).unwrap_or(0.0);
+    let minimum = (min as f64 / unit).ceil();
+    let maximum = (max as f64 / unit).floor();
+    let mut v = current + delta as f64;
+    if v < minimum {
+        v = minimum;
+    } else if v > maximum {
+        v = maximum;
+    } else if current == 1.0 && delta > 0 && delta % 10 == 0 {
+        v -= 1.0;
+    }
+    decimal_text(v)
+}
+
+/// CraftAmountScreen.confirm: CraftAmountMenu.confirm on the server with the amount, whether the field starts with "="
+/// (craftMissingAmount) and whether Shift is down (autoStart); with "Pin auto-crafted items", the key pinned to the
+/// grid's first row (PinnedKeys).
+fn confirm_amount(host: &dyn ClientHost, key: &AeKey, text: &str) {
+    let Some(n) = craft_amount(key.key_type().amount_per_unit(), text) else { return };
+    let missing = text.starts_with('=');
+    crate::submenu::send(&format!("next {n} {} {}", u8::from(missing), u8::from(shift_down(host))));
     if crate::config::config().settings[crate::config::S_PIN] {
         crate::screens::pin(key);
     }
 }
 
-/// CraftConfirmScreen (craft_confirm.json): the plan's title, its table and scroll bar, the CPU button, the request,
-/// Start and Cancel; CraftErrorScreen in its place after a failed start (a client screen over it, kept as before).
+/// CraftConfirmScreen (craft_confirm.json): the plan's title, its table and scroll bar, the CPU button, the CPU status,
+/// Start and Cancel; CraftErrorScreen in its place after a failed start.
 pub(crate) fn draw_confirm(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
     let Some(overlay) = with(|c| c.overlay.clone()) else { return };
+    let cpu = with(|c| c.confirm_cpu.clone());
+    let plan = match overlay {
+        Overlay::Error(e) => return draw_error(host, d, o, &e),
+        Overlay::Plan(p) => Some(p),
+        Overlay::Waiting => None,
+        Overlay::Amount { .. } => return,
+    };
     spr(d, "ae2:gui/craftingreport", o, [0.0, 0.0], [0.0, 0.0, 238.0, 206.0]);
-    match overlay {
-        // polish: in the game's language (GuiText.CraftingPlan, CalculatingWait, BytesUsed).
-        Overlay::Waiting => {
-            let wait = tr(host, "gui.ae2.CalculatingWait", "Calculating Please Wait...");
-            d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &wait), [o[0] + 8.0, o[1] + 7.0], TEXT, false)
-        }
-        Overlay::Error(e) => {
-            let title = tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace(" - %s", "").replace("%s", "");
-            d.text(&title, [o[0] + 8.0, o[1] + 7.0], TEXT, false);
-            d.text(&e, [o[0] + 8.0, o[1] + 30.0], 0xFFFF_5555, false);
-        }
-        Overlay::Plan(p) => {
-            let used = tr(host, "gui.ae2.BytesUsed", "%s Bytes Used").replace("%s", &p.bytes.to_string());
-            d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &used), [o[0] + 8.0, o[1] + 7.0], TEXT, false);
-            let cells = plan_cells(host, &p);
-            draw_table(host, d, o, 5, &cells, p.scroll);
-            // CraftConfirmScreen.getNextCpuButtonLabel: no CPU, else the picked CPU's name or Automatic.
-            let cpu = if p.cpus == 0 {
-                tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
-            } else {
-                // CraftingCPURecord.getName: the CPU's custom name, null (so Automatic) when it has none.
-                let name = match p.picked.and_then(|i| p.cpu_list.get(i)).and_then(|n| p.names.get(n)) {
-                    Some(n) => n.clone(),
-                    None => tr(host, "gui.ae2.Automatic", "Automatic"),
-                };
-                tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
-            };
-            let usable = !p.simulation && p.cpus > 0;
-            button(d, [o[0] + CONFIRM_CPU[0], o[1] + CONFIRM_CPU[1], CONFIRM_CPU[2], CONFIRM_CPU[3]], &cpu, usable);
-            // The scroll bar beside the table.
-            let most = cells.len().div_ceil(3).saturating_sub(5);
-            let track = 5.0 * 23.0 - 15.0;
-            let dy = if most == 0 { 0.0 } else { (track * p.scroll as f32 / most as f32).floor() };
-            let sprite = if most == 0 { "container/creative_inventory/scroller_disabled" } else { "container/creative_inventory/scroller" };
-            d.sprite(sprite, [0.0, 0.0, 12.0, 15.0], [o[0] + 218.0, o[1] + 19.0 + dy, 12.0, 15.0], None);
-            if let Some(k) = &p.key {
-                d.text(&format!("{} x {}", key_name(host, k), p.amount), [o[0] + 19.0, o[1] + 162.0], TEXT, false);
-            }
-            button(d, [o[0] + CONFIRM_START[0], o[1] + CONFIRM_START[1], 50.0, 20.0], &tr(host, "gui.ae2.Start", "Start"), usable);
-        }
-        Overlay::Amount { .. } => {}
+    // CraftConfirmScreen.updateBeforeRender (GuiText.CraftingPlan with CalculatingWait, or BytesUsed).
+    let details = match &plan {
+        None => tr(host, "gui.ae2.CalculatingWait", "Calculating Please Wait..."),
+        Some(p) => tr(host, "gui.ae2.BytesUsed", "%s Bytes Used").replace("%s", &crate::core::group_long(p.bytes)),
+    };
+    d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &details), [o[0] + 8.0, o[1] + 7.0], TEXT, false);
+    let cells = plan.as_ref().map(|p| plan_cells(host, p)).unwrap_or_default();
+    let scroll = plan.as_ref().map_or(0, |p| p.scroll);
+    draw_table(host, d, o, 5, &cells, scroll);
+    // The scroll bar beside the table.
+    let most = cells.len().div_ceil(3).saturating_sub(5);
+    let track = 5.0 * 23.0 - 15.0;
+    let dy = if most == 0 { 0.0 } else { (track * scroll as f32 / most as f32).floor() };
+    let sprite = if most == 0 { "container/creative_inventory/scroller_disabled" } else { "container/creative_inventory/scroller" };
+    d.sprite(sprite, [0.0, 0.0, 12.0, 15.0], [o[0] + 218.0, o[1] + 19.0 + dy, 12.0, 15.0], None);
+    // getNextCpuButtonLabel: no CPU, else the selected CPU's name (CraftingCPURecord: its own, or "#n") or Automatic.
+    let label = if cpu.no_cpu {
+        tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
+    } else {
+        let name = cpu.name.clone().unwrap_or_else(|| tr(host, "gui.ae2.Automatic", "Automatic"));
+        tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
+    };
+    let startable = plan.as_ref().is_some_and(|p| !p.simulation);
+    button(d, [o[0] + CONFIRM_CPU[0], o[1] + CONFIRM_CPU[1], CONFIRM_CPU[2], CONFIRM_CPU[3]], &label, startable);
+    // cpu_status (centred at 109, 165): the partial plan's note, the selected CPU's storage and co-processors, or N/A.
+    if let Some(p) = &plan {
+        let status = if p.simulation {
+            tr(host, "gui.ae2.PartialPlan", "Partial Plan (Missing Ingredients)")
+        } else if cpu.bytes > 0 {
+            tr(host, "gui.ae2.ConfirmCraftCpuStatus", "Storage: %s : Co Processors: %s").replacen("%s", &cpu.bytes.to_string(), 1).replacen("%s", &cpu.co.to_string(), 1)
+        } else {
+            tr(host, "gui.ae2.ConfirmCraftNoCpu", "Storage: N/A : Co Processors: N/A")
+        };
+        let w = d.text_width(&status);
+        d.text(&status, [o[0] + CPU_STATUS[0] - (w / 2.0).floor(), o[1] + CPU_STATUS[1]], TEXT, false);
     }
+    button(d, [o[0] + CONFIRM_START[0], o[1] + CONFIRM_START[1], 50.0, 20.0], &tr(host, "gui.ae2.Start", "Start"), startable && !cpu.no_cpu);
     button(d, [o[0] + CONFIRM_CANCEL[0], o[1] + CONFIRM_CANCEL[1], 50.0, 20.0], &tr(host, "gui.ae2.Cancel", "Cancel"), true);
 }
 
@@ -807,66 +936,149 @@ fn plan_cells(host: &dyn ClientHost, p: &PlanView) -> TableCells {
         .collect()
 }
 
-/// The hovered plan cell's full amounts (CraftConfirmTableRenderer's tooltip), `at` from the screen's corner.
+/// The hovered plan cell's full amounts (CraftConfirmTableRenderer's tooltip), `at` from the screen's corner; over
+/// CraftErrorScreen, its missing ingredient's name.
 pub(crate) fn confirm_tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec<String>) {
-    let Some(Overlay::Plan(p)) = with(|c| c.overlay.clone()) else { return };
-    if let Some(i) = table_cell(at, 5, p.scroll)
-        && let Some((k, used, craft, missing)) = p.rows.get(i)
-    {
-        lines.extend(full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]));
+    match with(|c| c.overlay.clone()) {
+        Some(Overlay::Plan(p)) => {
+            if let Some(i) = table_cell(at, 5, p.scroll)
+                && let Some((k, used, craft, missing)) = p.rows.get(i)
+            {
+                lines.extend(full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]));
+            }
+        }
+        Some(Overlay::Error(StartError::MissingIngredient(Some((k, n))))) => {
+            let e = error_origin();
+            if inside(at, [e[0] + ERROR_SLOT[0], e[1] + ERROR_SLOT[1], 16.0, 16.0]) {
+                lines.push(key_name(host, &k));
+                lines.push(format!("§7{}", k.format_amount(n, AmountFormat::Full)));
+            }
+        }
+        _ => {}
     }
 }
 
 /// A press on CraftConfirmScreen: Cancel (CraftConfirmMenu.goBack), Start (startJob) and the CPU button
-/// (cycleSelectedCPU, right: back); over CraftErrorScreen any press goes back to the plan. True when it was the
-/// screen's.
+/// (cycleSelectedCPU on the server, right: back), each while active; over CraftErrorScreen its own buttons. True when
+/// it was the screen's.
 pub(crate) fn confirm_click(at: [f32; 2], right: bool) -> bool {
     let overlay = with(|c| c.overlay.clone());
     if let Some(Overlay::Error(_)) = overlay {
-        with(|c| c.overlay = Some(c.plan_kept.take().map_or(Overlay::Waiting, Overlay::Plan)));
-        return true;
+        return error_click(at);
     }
     if inside(at, CONFIRM_CANCEL) {
         crate::submenu::send("cancel");
         return true;
     }
-    let Some(Overlay::Plan(p)) = overlay else { return inside(at, [0.0, 0.0, CONFIRM_SIZE[0], CONFIRM_SIZE[1]]) };
-    if inside(at, CONFIRM_START) {
-        start_plan(&p);
-    } else if inside(at, CONFIRM_CPU) && !p.cpu_list.is_empty() && !p.simulation {
-        // CraftConfirmScreen's CPU button: automatic, then each free CPU in turn (right: back).
-        let n = p.cpu_list.len();
-        let next = match (p.picked, right) {
-            (None, false) => Some(0),
-            (None, true) => Some(n - 1),
-            (Some(i), false) => (i + 1 < n).then_some(i + 1),
-            (Some(i), true) => i.checked_sub(1),
-        };
-        with(|c| {
-            if let Some(Overlay::Plan(v)) = c.overlay.as_mut() {
-                v.picked = next;
-            }
-        });
+    let startable = matches!(&overlay, Some(Overlay::Plan(p)) if !p.simulation);
+    if startable && inside(at, CONFIRM_START) && !with(|c| c.confirm_cpu.no_cpu) {
+        crate::submenu::send("start");
+    } else if startable && inside(at, CONFIRM_CPU) {
+        crate::submenu::send(if right { "cpu prev" } else { "cpu next" });
     }
     inside(at, [0.0, 0.0, CONFIRM_SIZE[0], CONFIRM_SIZE[1]])
 }
 
-/// Start, when the plan can run: the picked CPU's number (0: automatic).
-fn start_plan(p: &PlanView) {
-    if p.simulation || p.cpus == 0 {
-        return;
-    }
-    let n = p.picked.and_then(|i| p.cpu_list.get(i)).copied().unwrap_or(0);
-    crate::submenu::send(&format!("start {n}"));
-}
-
-/// Keys on CraftConfirmScreen: Enter is Start (CraftConfirmScreen.keyPressed); the rest as any container screen's.
+/// Keys on CraftConfirmScreen: Enter is Start whatever the button shows (CraftConfirmScreen.keyPressed calls start();
+/// the server ignores it without a plan it can run); the rest as any container screen's.
 pub(crate) fn confirm_key(key: &str) -> bool {
     if !matches!(key, "key.keyboard.enter" | "key.keyboard.keypad.enter") {
         return false;
     }
-    if let Some(Overlay::Plan(p)) = with(|c| c.overlay.clone()) {
-        start_plan(&p);
+    if !matches!(with(|c| c.overlay.clone()), Some(Overlay::Error(_))) {
+        crate::submenu::send("start");
+    }
+    true
+}
+
+// ---- CraftErrorScreen (craft_error.json, craft_error.png): an AESubScreen of CraftConfirmScreen
+
+/// Its window, centred where the plan's was.
+const ERROR_SIZE: [f32; 2] = [219.0, 87.0];
+const ERROR_REPLAN: [f32; 4] = [5.0, 62.0, 50.0, 20.0];
+const ERROR_RETRY: [f32; 4] = [84.0, 62.0, 50.0, 20.0];
+const ERROR_CANCEL: [f32; 4] = [164.0, 62.0, 50.0, 20.0];
+/// errorText: centred at 110, 10, 200 wide; the MISSING_INGREDIENT slot.
+const ERROR_TEXT: [f32; 3] = [110.0, 10.0, 200.0];
+const ERROR_SLOT: [f32; 2] = [101.0, 35.0];
+/// The palette's ERROR.
+const ERROR_COLOR: u32 = 0xFFCE_2401;
+
+fn error_origin() -> [f32; 2] {
+    [((CONFIRM_SIZE[0] - ERROR_SIZE[0]) / 2.0).floor(), ((CONFIRM_SIZE[1] - ERROR_SIZE[1]) / 2.0).floor()]
+}
+
+/// CraftErrorScreen's text for the error (GuiText.CraftError*; NO_SUITABLE_CPU with its counts in brackets).
+fn error_line(host: &dyn ClientHost, e: &StartError) -> String {
+    match e {
+        StartError::IncompletePlan => tr(host, "gui.ae2.CraftErrorIncompletePlan", "An incomplete plan cannot be submitted."),
+        StartError::NoCpuFound => tr(host, "gui.ae2.CraftErrorNoCpuFound", "There are no crafting CPUs on the network."),
+        StartError::NoSuitableCpu { offline, busy, too_small, excluded } => {
+            let mut text = tr(host, "gui.ae2.CraftErrorNoSuitableCpu", "None of the crafting CPUs are suitable for this job.");
+            let stats: Vec<String> = [
+                (*offline, "gui.ae2.CraftErrorNoSuitableCpuOffline", "%d offline"),
+                (*busy, "gui.ae2.CraftErrorNoSuitableCpuBusy", "%d busy"),
+                (*too_small, "gui.ae2.CraftErrorNoSuitableCpuTooSmall", "%d too small"),
+                (*excluded, "gui.ae2.CraftErrorNoSuitableCpuExcluded", "%d excluded"),
+            ]
+            .into_iter()
+            .filter(|(n, _, _)| *n > 0)
+            .map(|(n, k, w)| tr(host, k, w).replace("%d", &n.to_string()))
+            .collect();
+            if !stats.is_empty() {
+                text.push_str(&format!(" ({})", stats.join(", ")));
+            }
+            text
+        }
+        StartError::CpuBusy => tr(host, "gui.ae2.CraftErrorCpuBusy", "The selected CPU is already working on another job."),
+        StartError::CpuOffline => tr(host, "gui.ae2.CraftErrorCpuOffline", "The selected CPU is offline."),
+        StartError::CpuTooSmall => tr(host, "gui.ae2.CraftErrorCpuTooSmall", "The selected CPU does not have enough storage."),
+        StartError::MissingIngredient(_) => tr(host, "gui.ae2.CraftErrorMissingIngredient", "Some ingredients could not be extracted from the network."),
+        StartError::Other(why) => why.clone(),
+    }
+}
+
+/// Words of `text` in lines at most `width` wide (the text's maxWidth).
+fn wrap(d: &dyn DrawContext, text: &str, width: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if d.text_width(&format!("{line} {word}")) <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+fn draw_error(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], e: &StartError) {
+    let o = [o[0] + error_origin()[0], o[1] + error_origin()[1]];
+    spr(d, "ae2:gui/craft_error", o, [0.0, 0.0], [0.0, 0.0, ERROR_SIZE[0], ERROR_SIZE[1]]);
+    let mut y = o[1] + ERROR_TEXT[1];
+    for line in wrap(d, &error_line(host, e), ERROR_TEXT[2]) {
+        let w = d.text_width(&line);
+        d.text(&line, [o[0] + ERROR_TEXT[0] - (w / 2.0).floor(), y], ERROR_COLOR, false);
+        y += 9.0;
+    }
+    if let StartError::MissingIngredient(Some((k, _))) = e {
+        draw_key(host, d, k, [o[0] + ERROR_SLOT[0], o[1] + ERROR_SLOT[1]], None);
+    }
+    for (r, key, word) in [(ERROR_REPLAN, "gui.ae2.CraftErrorReplan", "Replan"), (ERROR_RETRY, "gui.ae2.CraftErrorRetry", "Retry"), (ERROR_CANCEL, "gui.ae2.Cancel", "Cancel")] {
+        button(d, [o[0] + r[0], o[1] + r[1], r[2], r[3]], &tr(host, key, word), true);
+    }
+}
+
+/// CraftErrorScreen's buttons: each returns to the plan (onReturnToParent: clearError), then Replan
+/// (CraftConfirmMenu.replan, CRAFT_LESS), Retry (startJob) or Cancel (goBack).
+fn error_click(at: [f32; 2]) -> bool {
+    let e = error_origin();
+    let at = [at[0] - e[0], at[1] - e[1]];
+    let action = [(ERROR_REPLAN, "replan"), (ERROR_RETRY, "start"), (ERROR_CANCEL, "cancel")].into_iter().find(|(r, _)| inside(at, *r)).map(|(_, a)| a);
+    if let Some(action) = action {
+        with(|c| c.overlay = Some(c.plan_kept.take().map_or(Overlay::Waiting, Overlay::Plan)));
+        crate::submenu::send(action);
     }
     true
 }
@@ -1155,36 +1367,29 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
             }
             // A start refused: CraftErrorScreen over the plan, which it goes back to.
             if let Some(why) = head.strip_prefix("#error ") {
+                let e = StartError::decode(why);
                 with(|c| {
                     if let Some(Overlay::Plan(p)) = c.overlay.take() {
                         c.plan_kept = Some(p);
                     }
-                    c.overlay = Some(Overlay::Error(why.to_owned()));
+                    c.overlay = Some(Overlay::Error(e));
                 });
+                return true;
+            }
+            // CraftConfirmMenu's CPU fields (CraftingCPUCycler's listener), sent as they change.
+            if let Some(rest) = head.strip_prefix("#cpusel ") {
+                let mut w = rest.splitn(4, ' ');
+                let no_cpu = w.next() != Some("0");
+                let bytes = w.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let co = w.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let name = w.next().filter(|n| !n.is_empty()).map(str::to_owned);
+                with(|c| c.confirm_cpu = ConfirmCpu { no_cpu, bytes, co, name });
                 return true;
             }
             let overlay = if let Some(rest) = head.strip_prefix("#plan ") {
                 let mut w = rest.splitn(4, ' ');
-                let mut p = PlanView {
-                    bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0),
-                    simulation: w.next() == Some("1"),
-                    amount: w.next().and_then(|x| x.parse().ok()).unwrap_or(0),
-                    key: w.next().and_then(key_from_string),
-                    ..PlanView::default()
-                };
-                for l in lines {
-                    if let Some(n) = l.strip_prefix("#cpus ") {
-                        let mut w = n.split_whitespace();
-                        p.cpus = w.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                        p.cpu_list = w.filter_map(|x| x.parse().ok()).collect();
-                    } else if let Some((n, name)) = l.strip_prefix("#name ").and_then(|r| r.split_once(' ')) {
-                        if let Ok(n) = n.parse() {
-                            p.names.insert(n, name.to_owned());
-                        }
-                    } else if let Some(r) = parse_row(l) {
-                        p.rows.push(r);
-                    }
-                }
+                let mut p = PlanView { bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0), simulation: w.next() == Some("1"), ..PlanView::default() };
+                p.rows.extend(lines.filter_map(parse_row));
                 Some(Overlay::Plan(p))
             } else {
                 return true;
@@ -1285,5 +1490,60 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_texts() {
+        assert_eq!(entry_text(1, 1), "1");
+        assert_eq!(entry_text(1, 2_147_483_647), "2147483647");
+        assert_eq!(entry_text(1000, 1000), "1");
+        assert_eq!(entry_text(1000, 1500), "1.5");
+        assert_eq!(entry_text(1000, 1), "0.001");
+        assert_eq!(entry_text(1000, 2_147_483_647), "2147483.647");
+    }
+
+    #[test]
+    fn amounts_with_equals() {
+        // Items: whole numbers 1..=Integer.MAX_VALUE, expressions, and a leading "=" (craft what is missing).
+        assert_eq!(craft_amount(1, "64"), Some(64));
+        assert_eq!(craft_amount(1, "=64"), Some(64));
+        assert_eq!(craft_amount(1, "=2*32"), Some(64));
+        assert_eq!(craft_amount(1, "2*32"), Some(64));
+        assert_eq!(craft_amount(1, "0"), None);
+        assert_eq!(craft_amount(1, "="), None);
+        assert_eq!(craft_amount(1, "=="), None);
+        assert_eq!(craft_amount(1, "6=4"), None);
+        assert_eq!(craft_amount(1, "4.5"), None, "no fraction of an item");
+        assert_eq!(craft_amount(1, "4.0"), None, "BigDecimal's scale");
+        assert_eq!(craft_amount(1, "9/2"), None);
+        assert_eq!(craft_amount(1, "2147483647"), Some(2_147_483_647));
+        assert_eq!(craft_amount(1, "2147483648"), None, "past the maximum: invalid, not clamped");
+        // Fluids: buckets to the mB, rounded up.
+        assert_eq!(craft_amount(1000, "1"), Some(1000));
+        assert_eq!(craft_amount(1000, "=1.5"), Some(1500));
+        assert_eq!(craft_amount(1000, "1.1"), Some(1100));
+        assert_eq!(craft_amount(1000, "0.0001"), Some(1));
+        assert_eq!(craft_amount(1000, "0"), None);
+        assert_eq!(craft_amount(1000, "2147484"), None);
+    }
+
+    #[test]
+    fn steps() {
+        assert_eq!(entry_step(1, "1", 10, 1, i64::from(i32::MAX)), "10", "+10 from 1 lands on 10");
+        assert_eq!(entry_step(1, "1", 1, 1, i64::from(i32::MAX)), "2");
+        assert_eq!(entry_step(1, "10", 10, 1, i64::from(i32::MAX)), "20");
+        assert_eq!(entry_step(1, "5", -100, 1, i64::from(i32::MAX)), "1", "the minimum");
+        assert_eq!(entry_step(1, "", 100, 1, i64::from(i32::MAX)), "100", "from nothing");
+        assert_eq!(entry_step(1, "=5", 1, 1, i64::from(i32::MAX)), "6", "the step drops the '='");
+        assert_eq!(entry_step(1, "2147483000", 1000, 1, i64::from(i32::MAX)), "2147483647");
+        // Fluids step in buckets.
+        assert_eq!(entry_step(1000, "1.5", 1, 1, i64::from(i32::MAX)), "2.5");
+        assert_eq!(entry_step(1000, "1", -1, 1, i64::from(i32::MAX)), "1", "at least a bucket (the minimum rounded up)");
+        assert_eq!(entry_step(1000, "2147483", 1000, 1, i64::from(i32::MAX)), "2147483");
     }
 }
