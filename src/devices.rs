@@ -583,9 +583,8 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
         if block == "ae2:annihilation_plane" {
             crate::planes::annihilation_tick(host, pos, fields);
         }
-        if block == "ae2:formation_plane" {
-            crate::planes::formation_tick(host, pos);
-        }
+        // What the give-back queue holds for it: a formation plane's refunds, what a device `hold`s.
+        crate::planes::give_back_tick(host, pos);
         if block == "ae2:growth_accelerator" {
             crate::world::accelerator_tick(host, pos, fields);
         }
@@ -886,10 +885,16 @@ impl BlockEntityPart for Device {
 
     fn menu_quick_move(&self, event: &mut MenuQuickMoveEvent<'_>) -> Flow {
         // The entity's fields as they are, worked on as before and written back where they changed.
-        let Some((pos, before)) = event.subject.with_view(|v| (v.position(), tick_fields(&v))) else { return Flow::Continue };
-        let mut fields = before.clone();
         let (container_slots, slot) = (event.container_slots, event.slot);
+        let held = event.stack.as_ref().map(|s| (crate::cells::sid(s).to_owned(), s.count()));
+        let Some((pos, before)) = event.subject.with_view(|v| (v.position(), tick_fields(&v))) else {
+            crate::util::debug(&format!("menu_quick_move: slot {slot} of {container_slots} ({held:?}): block entity gone, the game routes it"));
+            return Flow::Continue;
+        };
+        crate::util::debug(&format!("menu_quick_move at {pos:?}: slot {slot} of {container_slots} ({held:?})"));
+        let mut fields = before.clone();
         let flow = block_quick_move(event.subject.host(), pos, container_slots, slot, &mut fields, &mut *event.stack);
+        crate::util::debug(&format!("menu_quick_move at {pos:?}: {}, the slot keeps {:?}", if matches!(flow, Flow::Cancel) { "taken" } else { "the game routes it" }, event.stack.as_ref().map(ItemStack::count)));
         if fields != before {
             event.subject.with_view(|mut v| write_tick_fields(&mut v, &before, fields));
         }
@@ -947,11 +952,13 @@ fn block_quick_move(host: &mut dyn ServerHost, pos: Pos, container_slots: usize,
             return Flow::Cancel;
         };
         if slot < container_slots {
+            crate::util::debug(&format!("bus: quick move at {pos:?}: container slot {slot} (side {}), the open part is on side {side}", slot / crate::bus::SLOTS));
             return if slot / crate::bus::SLOTS == side { Flow::Continue } else { Flow::Cancel };
         }
         let e: &mut Fields = entity;
         let mut f = crate::bus::side_fields(e, side);
         if source.is_none() {
+            crate::util::debug(&format!("bus: quick move at {pos:?}: slot {slot} is empty"));
             return Flow::Continue;
         }
         let done = crate::storage::quick_move(host, node, slot - container_slots + own, own, &mut f, source);

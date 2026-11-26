@@ -631,8 +631,10 @@ fn import_items(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Po
         }
         let stored = storage::insert(host, scope, None, &key, i64::from(got));
         if stored < i64::from(got) {
-            let back = got - stored as u32;
-            let _ = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0)));
+            let back = got - stored.max(0) as u32;
+            let put = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0))).unwrap_or(0);
+            // What the container no longer takes back waits at the bus to go into the network: never lost.
+            crate::planes::hold(host.dimension(), pos, key.clone(), i64::from(back.saturating_sub(put)));
         }
         moved += stored;
     }
@@ -671,8 +673,10 @@ fn import_fluids(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: P
         }
         let stored = storage::insert(host, scope, None, &key, i64::from(got));
         if stored < i64::from(got) {
-            let back = got - stored as u32;
-            let _ = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0)));
+            let back = got - stored.max(0) as u32;
+            let put = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0))).unwrap_or(0);
+            // What the container no longer takes back waits at the bus to go into the network: never lost.
+            crate::planes::hold(host.dimension(), pos, key.clone(), i64::from(back.saturating_sub(put)));
         }
         moved_mb += stored;
     }
@@ -702,7 +706,10 @@ fn export_items(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Po
     }
     let went = host.transaction(|host, tx| h.insert(host, tx, &res, got as u32).map_err(|_| ())).unwrap_or(0);
     if i64::from(went) < got {
-        storage::insert(host, scope, None, key, got - i64::from(went));
+        // Back into the network; what it answers as not stored (a formation plane that refunds) waits at the bus.
+        let left = got - i64::from(went);
+        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
 }
@@ -726,7 +733,9 @@ fn export_fluid_mb(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target:
     }
     let went = host.transaction(|host, tx| h.insert(host, tx, &res, got as u32).map_err(|_| ())).unwrap_or(0);
     if i64::from(went) < got {
-        storage::insert(host, scope, None, key, got - i64::from(went));
+        let left = got - i64::from(went);
+        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
 }

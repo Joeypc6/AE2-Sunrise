@@ -855,8 +855,12 @@ pub(crate) fn holder_tick(dim: &'static str, pos: Pos, block: &str, fields: &mut
 // ---- Viewers
 
 /// A player opened a terminal, drive or chest menu.
+///
+/// A window of 0 is the player's inventory menu: the open was queued (`open_menu` inside a transaction, as a cable
+/// bus's part screen opens at the level tick), so the menu's own window is learnt later (`viewer_checked`).
 pub(crate) fn opened(player: u128, window: Option<i32>, dim: &'static str, pos: Pos, block: &str, chest_term: bool) {
     debug(&format!("opened {block} at {pos:?} window {window:?}"));
+    let window = window.filter(|w| *w != 0);
     with_store(|s| {
         let opened_tick = s.tick;
         s.viewers.insert(player, Viewer { dim, pos, block: block.to_owned(), chest_term, window, remote: false, opened_tick, sent: Sent::default() });
