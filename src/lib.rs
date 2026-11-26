@@ -785,26 +785,12 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) {
-            knife::pressed(host, event.screen, event.button);
-            event.cancelled = true;
-            return Flow::Cancel;
-        }
         if tool::is_open(host) {
             if tool::pressed(host, event.screen, event.button) {
                 event.cancelled = true;
                 return Flow::Cancel;
             }
             return Flow::Continue;
-        }
-        // An item's screen (wireless terminals, portable cells, the toolbox): the terminal's overlays first.
-        if let Some(view) = wireless::view(host, event.screen) {
-            let _ = term_ui::pressed(host, &view, event.button)
-                || wireless::portable_middle(host, event.button)
-                || craft_screens::pressed(host, &view, event.button)
-                || wireless::pressed(host, &view, event.button);
-            event.cancelled = true;
-            return Flow::Cancel;
         }
         // polish: the inscriber screen's arrow opens its JEI recipes.
         mod_api::if_installed!(host, jei, {
@@ -821,7 +807,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if priority::pressed(event.screen) || term_ui::pressed(host, event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
+        if priority::pressed(event.screen) || term_ui::pressed(host, event.screen, event.button) || wireless::portable_middle(event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -829,19 +815,8 @@ impl Hooks for Mod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if knife::is_open(host) {
-            knife::draw(host, event.draw, event.screen);
-            return;
-        }
         if tool::is_open(host) {
             tool::draw(host, event.draw, event.screen);
-            return;
-        }
-        if let Some(view) = wireless::view(host, event.screen) {
-            wireless::draw(host, event.draw, &view);
-            craft_screens::render_post(host, event.draw, &view);
-            term_ui::render_post(host, event.draw, &view);
-            screens::panels_frame_end();
             return;
         }
         craft_screens::render_post(host, event.draw, event.screen);
@@ -867,11 +842,6 @@ impl Hooks for Mod {
             tool::scrolled(event.scroll[1]);
             return Flow::Cancel;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            let _ = term_ui::takes_input(&view) || craft_screens::scrolled(&view, event.scroll[1]) || screens::scrolled(host, &view, event.scroll[1]);
-            event.cancelled = true;
-            return Flow::Cancel;
-        }
         if term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
             event.cancelled = true;
             return Flow::Cancel;
@@ -882,9 +852,6 @@ impl Hooks for Mod {
     fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
-        }
-        if let Some(view) = wireless::view(host, event.screen) {
-            return if screens::dragged(&view) { Flow::Cancel } else { Flow::Continue };
         }
         if access_term::dragged(host, event.screen) || screens::dragged(event.screen) { Flow::Cancel } else { Flow::Continue }
     }
@@ -907,26 +874,21 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            if term_ui::key(&view, event.key) || craft_screens::key(&view, event.key) || screens::key(&view, event.key) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-            // jeix: JEI's R and U over the item screen's stacks (it has no item panel to press them on).
+        if priority::key(event.screen, event.key) || term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
+        // jeix: JEI's R and U over an item menu's terminal entries (its slots are JEI's own).
+        if wireless::is_item_menu(event.screen.menu) {
             #[allow(unused_mut)]
             let mut shown = false;
             mod_api::if_installed!(host, jei, {
-                shown = crate::jei_extra::lookup(host, &view, event.key);
+                shown = crate::jei_extra::lookup(host, event.screen, event.key);
             });
             if shown {
                 event.cancelled = true;
                 return Flow::Cancel;
             }
-            return Flow::Continue;
-        }
-        if priority::key(event.screen, event.key) || term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
-            event.cancelled = true;
-            return Flow::Cancel;
         }
         Flow::Continue
     }
@@ -938,13 +900,6 @@ impl Hooks for Mod {
         if knife::is_open(host) && knife::typed(event.c) {
             event.cancelled = true;
             return Flow::Cancel;
-        }
-        if let Some(view) = wireless::view(host, event.screen) {
-            if term_ui::takes_input(&view) || craft_screens::typed(&view, event.c) || screens::typed(&view, event.c) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-            return Flow::Continue;
         }
         if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
             event.cancelled = true;

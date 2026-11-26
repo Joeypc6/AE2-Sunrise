@@ -333,9 +333,6 @@ pub(crate) fn extra_areas(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Vec
     if screen.menu.is_some_and(|m| m.starts_with("ae2:")) {
         out.extend(panels());
         out.extend(crate::toolbox::belt_area(host, screen));
-    } else if crate::wireless::view(host, screen).is_some() {
-        // A wireless terminal's screen opens on another menu type: its panels too.
-        out.extend(panels());
     }
     out
 }
@@ -1104,11 +1101,6 @@ pub(crate) fn clicked_block(host: &dyn ClientHost, pos: Pos, face: [i32; 3]) {
             c.chest_term = false;
         }
     });
-}
-
-/// The buttons queued by the wheel, taken by an item screen (which has no menu to press them on).
-pub(crate) fn take_queued() -> Vec<i32> {
-    with_client(|c| std::mem::take(&mut c.queued))
 }
 
 /// The client's tick: menu buttons queued by hooks that can't send them.

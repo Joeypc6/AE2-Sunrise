@@ -1,12 +1,12 @@
 //! The portable item and fluid cells (PortableCellItem): a storage cell with its own battery, opened from the hand or a
-//! hotkey on a three-row terminal of its own contents (`wireless`'s item screen). Upstream's `portable_type`,
+//! hotkey on a three-row terminal of its own contents (`wireless`'s item menu, PortableCellMenu). Upstream's `portable_type`,
 //! `portable_tick`, `cell_store` and `portable_power` (`../ae2-horizon/mixins/ae2/me.rs`).
 //!
 //! The contents are the cell's own (`cells::read_cell`/`write_cell` on the item, as a storage cell's), listed to the
 //! client on the terminal's channel (`storage::NET_ITEMS`, the same lines a terminal gets) and changed by the
 //! terminal's grid clicks (the same button ids). Moving items costs the cell's charge as the network's would
 //! (StorageHelper.poweredInsert: an AE an item, a bucket's worth of fluid an AE), and an open cell draws half an AE a
-//! tick (`wireless::player_tick`). The item is checked in its slot before each operation, and written back in one
+//! tick (`wireless::player_tick`). The item (its slot locked) is checked in its slot before each operation, and written back in one
 //! edit before anything is handed out.
 
 use crate::cells::*;
