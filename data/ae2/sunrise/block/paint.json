@@ -28,5 +28,29 @@
     "properties": [
       "rotation"
     ]
+  },
+  "state_properties": {
+    "light_level": {
+      "type": "enum",
+      "values": [
+        "0",
+        "1",
+        "2"
+      ]
+    }
+  },
+  "default_state": {
+    "light_level": "0"
+  },
+  "state_light": {
+    "properties": [
+      "light_level"
+    ],
+    "values": {
+      "0": 0,
+      "1": 12,
+      "2": 15
+    },
+    "default": 0
   }
 }
