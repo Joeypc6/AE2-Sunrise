@@ -1080,32 +1080,20 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
             if own_holder { Some((pos, &mut *entity)) } else { None }
         };
     }
-    // A bucket on the cursor: a fluid in or out (AE2 Fabric's fluid terminal handling, a bucket at a time).
-    if let Some(stack) = carried.clone() {
-        let item = sid(&stack);
-        if let Some(fluid) = bucket_fluid(item) {
-            let key = AeKey::fluid(&fluid, "");
-            if simulate(host, scope, own!(), &key, 1000, true) == 1000
-                && insert(host, scope, own!(), &key, 1000) == 1000
-            {
-                swap_cursor(host, player, dim, pos, carried, &stack, "minecraft:bucket");
-            }
-            refresh(player);
-            return;
-        }
-        if item == "minecraft:bucket"
-            && let Some((key, _)) = entry.as_ref().filter(|(k, _)| k.key_type() == KeyType::Fluids)
-        {
-            let bucket = fluid_bucket(key.id());
-            if item_key(&*host, &bucket).is_some()
-                && simulate(host, scope, own!(), key, 1000, false) == 1000
-                && extract(host, scope, own!(), key, 1000) == 1000
-            {
-                swap_cursor(host, player, dim, pos, carried, &stack, &bucket);
-            }
-            refresh(player);
-            return;
-        }
+    // MEStorageMenu.handleNetworkInteraction: a fluid container on the cursor, through its item's fluid handler
+    // (FluidContainerItemStrategy): a click on a fluid fills it (FILL_ITEM; with shift, into the inventory), a right
+    // click with a filled one empties it (EMPTY_ITEM), whatever is under it.
+    let (right, shift) = (action & RIGHT != 0, action & SHIFT != 0);
+    let plain = action < MOVE_REGION;
+    if plain && !right && let Some((key, _)) = entry.as_ref().filter(|(k, _)| k.key_type() == KeyType::Fluids) {
+        fill_carried(host, player, dim, pos, scope, own!(), carried, key, shift);
+        refresh(player);
+        return;
+    }
+    if plain && right && !shift && let Some(stack) = carried.clone() && contained_fluid(host, &stack).is_some() {
+        empty_carried(host, player, dim, pos, scope, own!(), carried, &stack);
+        refresh(player);
+        return;
     }
     match action {
         ROLL_DOWN => {
@@ -1189,15 +1177,111 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
     refresh(player);
 }
 
-/// The cursor's bucket swapped for `to` (one of a stack: the rest stays, the new one goes to the inventory).
-fn swap_cursor(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, carried: &mut Option<ItemStack>, stack: &ItemStack, to: &str) {
-    let Some(new) = new_stack(&*host, to, 1) else { return };
-    if stack.count() > 1 {
-        *carried = with_count(stack, stack.count() - 1);
-        with_store(|s| s.gives.push((player, dim, pos, new)));
+/// FluidContainerItemStrategy's one container: a copy of one of `stack` (`copyStackWithSize(stack, 1)`) with its
+/// item's fluid handler, given to `f`; what `f` answered and the container afterwards. None where the item has no
+/// fluid handler or `f` answers None (nothing changed then).
+fn with_container<T>(
+    host: &mut dyn ServerHost,
+    stack: &ItemStack,
+    f: impl FnOnce(&mut dyn ServerHost, &TransactionContext, &dyn ResourceHandler<FluidResource>) -> Option<T>,
+) -> Option<(T, Option<ItemStack>)> {
+    let one = with_count(stack, 1)?;
+    host.scratch_stack(one, |host, tx, place| {
+        let h = place.capability(host, &ITEM_FLUIDS).ok_or(())?;
+        f(host, tx, &*h).ok_or(())
+    })
+    .ok()
+}
+
+/// GenericContainerHelper.getContainedFluidStack: the fluid and amount the container holds (its first tank with any).
+fn contained_fluid(host: &mut dyn ServerHost, stack: &ItemStack) -> Option<(FluidResource, u32)> {
+    with_container(host, stack, |host, _, h| (0..h.size(host)).find_map(|i| h.resource(host, i).map(|r| (r, h.amount(host, i))).filter(|(_, n)| *n > 0))).map(|(c, _)| c)
+}
+
+/// FluidContainerItemStrategy.CarriedContext: the cursor's stack one less, the changed container onto the emptied
+/// cursor, else into the inventory (placeItemBackInInventory).
+fn put_container(player: u128, dim: &'static str, pos: Pos, carried: &mut Option<ItemStack>, stack: &ItemStack, container: Option<ItemStack>) {
+    *carried = with_count(stack, stack.count().saturating_sub(1));
+    let Some(c) = container else { return };
+    if carried.is_none() {
+        *carried = Some(c);
     } else {
-        *carried = Some(new);
+        with_store(|s| s.gives.push((player, dim, pos, c)));
     }
+}
+
+/// FluidSoundHelper: the fluid's bucket sound, for the player alone (playNotifySound, SoundSource.PLAYERS).
+fn fluid_sound(host: &mut dyn ServerHost, player: u128, fluid: &FluidResource, fill: bool) {
+    let Some(key) = fluid.fluid().key() else { return };
+    let sound = {
+        let states = host.block_states();
+        if fill { key.pickup_sound(&states) } else { key.empty_sound(&states) }
+    };
+    if let (Some(sound), Some(p)) = (sound, host.player(player)) {
+        let _ = p.play_sound(host, sound, SoundSource::Players, 1.0, 1.0);
+    }
+}
+
+/// MEStorageMenu.tryFillContainerItem: an empty bucket taken from the network for an empty cursor (put back if it
+/// stays empty), then AEBaseMenu.handleFillingHeldItem: as much of `key` as the container takes, from the network;
+/// with shift a container that changed goes into the inventory.
+#[allow(clippy::too_many_arguments)]
+fn fill_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, scope: Scope, mut own: Own<'_>, carried: &mut Option<ItemStack>, key: &AeKey, to_player: bool) {
+    let Some(resource) = crate::parts::fluid_resource(&*host, key) else { return };
+    let Some(bucket) = new_stack(&*host, "minecraft:bucket", 1).map(|b| key_of(&*host, &b)) else { return };
+    let mut grabbed = false;
+    if carried.is_none()
+        && host.fluid_key(key.id()).is_some_and(|k| k.bucket(&host.block_states()).is_some())
+        && extract(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &bucket, 1) >= 1
+    {
+        *carried = new_stack(&*host, "minecraft:bucket", 1);
+        grabbed = true;
+    }
+    let before = carried.as_ref().map(|c| sid(c).to_owned());
+    if let Some(stack) = carried.clone() {
+        let can_pull = simulate(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(u32::MAX), false).clamp(0, i64::from(u32::MAX)) as u32;
+        let allowed = if can_pull > 0 { with_container(host, &stack, |host, tx, h| h.insert(host, tx, &resource, can_pull).ok()).map_or(0, |(n, _)| n) } else { 0 };
+        if allowed > 0 {
+            let got = extract(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(allowed)).clamp(0, i64::from(allowed)) as u32;
+            if got > 0
+                && let Some((n, container)) = with_container(host, &stack, |host, tx, h| h.insert(host, tx, &resource, got).ok().filter(|n| *n > 0))
+            {
+                put_container(player, dim, pos, carried, &stack, container);
+                fluid_sound(host, player, &resource, true);
+                if n < got {
+                    insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got - n));
+                }
+            } else if got > 0 {
+                insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got));
+            }
+        }
+    }
+    if grabbed && let Some(c) = carried.clone().filter(|c| sid(c) == "minecraft:bucket") {
+        let n = insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &bucket, i64::from(c.count()));
+        *carried = with_count(&c, c.count().saturating_sub(n as u32));
+    }
+    if to_player && carried.as_ref().map(|c| sid(c).to_owned()) != before && let Some(c) = carried.take() {
+        with_store(|s| s.gives.push((player, dim, pos, c)));
+    }
+}
+
+/// AEBaseMenu.handleEmptyHeldItem: the container's fluid, as much as the network takes, out of it and in.
+#[allow(clippy::too_many_arguments)]
+fn empty_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, scope: Scope, mut own: Own<'_>, carried: &mut Option<ItemStack>, stack: &ItemStack) {
+    let Some((resource, amount)) = contained_fluid(host, stack) else { return };
+    let Some(id) = crate::parts::fluid_id(&*host, &resource) else { return };
+    let key = AeKey::fluid(&id, "");
+    let can_insert = simulate(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &key, i64::from(amount), true).clamp(0, i64::from(amount)) as u32;
+    if can_insert == 0 {
+        return;
+    }
+    let Some((_, container)) = with_container(host, stack, |host, tx, h| h.extract(host, tx, &resource, can_insert).ok().filter(|n| *n == can_insert)) else { return };
+    put_container(player, dim, pos, carried, stack, container);
+    let n = insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &key, i64::from(can_insert));
+    if n < i64::from(can_insert) {
+        debug(&format!("terminal: {id} drained from a container, {} of {can_insert} into the network", n));
+    }
+    fluid_sound(host, player, &resource, false);
 }
 
 /// The viewer's list goes again at once (a click changed it).
