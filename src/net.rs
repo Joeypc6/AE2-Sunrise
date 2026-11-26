@@ -60,7 +60,131 @@ pub(crate) fn cable(block: &str) -> Option<(&str, bool)> {
 }
 
 pub(crate) fn is_network_block(block: &str) -> bool {
-    is_device(block) || cable(block).is_some()
+    is_device(block) || cable(block).is_some() || block == EXT
+}
+
+// ---- Other mods' grid nodes (`api::report_external_node`: Ender IO's ME conduit)
+
+/// The network's name for a position another mod reported as a grid node (`node_block`); never a block's id.
+pub(crate) const EXT: &str = "ae2:external_node";
+
+/// One level's reported nodes: each with the tick it was last reported, and the level's tick as its rebuild last
+/// counted it.
+#[derive(Default)]
+struct ExtLevel {
+    tick: u64,
+    nodes: HashMap<Pos, (crate::api::ExternalNode, u64)>,
+}
+
+/// Kept apart from `NETS`: a report may come while a level's state is out for its rebuild.
+static EXTERNAL: Mutex<Option<HashMap<&'static str, ExtLevel>>> = Mutex::new(None);
+
+fn with_ext<R>(dim: &'static str, f: impl FnOnce(&mut ExtLevel) -> R) -> R {
+    let mut g = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new).entry(dim).or_default())
+}
+
+/// A node's report: a new one or a change makes the level's grids again.
+pub(crate) fn report_external(dim: &'static str, pos: Pos, node: crate::api::ExternalNode) {
+    let changed = with_ext(dim, |e| {
+        let seen = e.tick;
+        e.nodes.insert(pos, (node, seen)).is_none_or(|(was, _)| was != node)
+    });
+    if changed {
+        mark_dirty(dim);
+    }
+}
+
+/// A node removed: it leaves at once.
+pub(crate) fn remove_external(dim: &'static str, pos: Pos) {
+    if with_ext(dim, |e| e.nodes.remove(&pos).is_some()) {
+        mark_dirty(dim);
+    }
+}
+
+/// The node reported at `pos`, if any (a hosted position never is one).
+pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::ExternalNode> {
+    if is_hosted(pos) {
+        return None;
+    }
+    with_ext(dim, |e| e.nodes.get(&pos).map(|(n, _)| *n))
+}
+
+/// At a rebuild: the nodes not reported for 40 ticks go (as devices do); the positions left.
+fn expire_external(dim: &'static str, tick: u64) -> Vec<Pos> {
+    with_ext(dim, |e| {
+        e.tick = tick;
+        e.nodes.retain(|_, (_, seen)| tick.saturating_sub(*seen) <= 40);
+        e.nodes.keys().copied().collect()
+    })
+}
+
+/// The grid node an external node is: AE2's cable or dense cable with its own idle draw.
+pub(crate) fn ext_kind(node: &crate::api::ExternalNode) -> NodeKind {
+    let kind = if node.dense { NodeKind::DENSE_CABLE } else { NodeKind::CABLE };
+    NodeKind { idle_power: node.idle_power.max(0.0), ..kind }
+}
+
+/// Whether an external node may connect across step `d` (its side bit).
+pub(crate) fn ext_opens(node: &crate::api::ExternalNode, d: Pos) -> bool {
+    SIDES.iter().position(|s| *s == d).is_some_and(|s| node.sides >> s & 1 == 1)
+}
+
+/// Whether `q` (if it is an external node) opens toward its neighbour `p` (a hosted part: its cell).
+fn ext_faces(dim: &'static str, q: Pos, p: Pos) -> bool {
+    let p = real(p);
+    external(dim, q).is_none_or(|n| ext_opens(&n, [p[0] - q[0], p[1] - q[1], p[2] - q[2]]))
+}
+
+/// The join rule with an external node on either end, across step `d` from `a` to `b`: each external node's side
+/// bit toward the other, and an AE2 block's side taking a cable (`a_takes`, `b_takes`, asked only when needed).
+fn ext_link(a: Option<crate::api::ExternalNode>, b: Option<crate::api::ExternalNode>, d: Pos, a_takes: impl FnOnce() -> bool, b_takes: impl FnOnce() -> bool) -> bool {
+    let back = [-d[0], -d[1], -d[2]];
+    match (a, b) {
+        (Some(x), Some(y)) => ext_opens(&x, d) && ext_opens(&y, back),
+        (Some(x), None) => ext_opens(&x, d) && b_takes(),
+        (None, Some(y)) => ext_opens(&y, back) && a_takes(),
+        (None, None) => false,
+    }
+}
+
+/// The block at `pos` as the grid walk sees it: a reported external node is `EXT`, else `block_id`.
+pub(crate) fn node_block(host: &dyn Host, level: LevelRef, pos: Pos) -> String {
+    if external(host.dimension(), pos).is_some() {
+        return EXT.to_owned();
+    }
+    block_id(host, level, pos)
+}
+
+/// CableBusContainer.getGridNode(side) for a cell: its cable's node on a side with no part or facade, or the part's
+/// outer node there (getExternalFacingNode: the toggle buses, the quartz fiber, the ME P2P tunnel's front).
+pub(crate) fn cell_side_takes(c: &crate::bus::Cell, side: usize) -> bool {
+    c.facades[side].is_none()
+        && match c.parts[side].as_deref() {
+            None => !c.cable.is_empty(),
+            Some(id) => crate::links::has_outer(id) || id == "ae2:me_p2p_tunnel",
+        }
+}
+
+/// `api::accepts_cable`: whether the AE2 block at `pos` takes a cable on side `side`.
+pub(crate) fn accepts_cable(host: &dyn Host, level: LevelRef, pos: Pos, side: usize) -> bool {
+    let Some(d) = SIDES.get(side).copied() else { return false };
+    if is_hosted(pos) {
+        return false;
+    }
+    if let Some(c) = crate::bus::cell(host, level, pos) {
+        return cell_side_takes(&c, side);
+    }
+    let b = block_id(host, level, pos);
+    b != EXT && is_network_block(&b) && open_toward(host, level, pos, &b, d)
+}
+
+/// `api::channels_in_use`: the most channels over the node's connections at the last rebuild.
+pub(crate) fn channels_at(dim: &'static str, pos: Pos) -> Option<u32> {
+    with_net(dim, |n| {
+        let g = n.grids.get(*n.grid_of.get(&pos)?)?;
+        Some(g.side_channels.get(&pos).map_or(0, |s| s.iter().copied().max().unwrap_or(0)))
+    })
 }
 
 /// Parts: they sit on a cable and join it through their back.
@@ -381,6 +505,7 @@ pub(crate) fn known_dim(dimension: &str) -> Option<&'static str> {
 
 pub(crate) fn forget_all() {
     crate::xlink::forget_all(); // fixA
+    *EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *NETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *DIRTY.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
@@ -684,6 +809,8 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         g.get_or_insert_with(HashMap::new).remove(dim).unwrap_or_default()
     };
     net.tick += 1;
+    let tick = net.tick;
+    with_ext(dim, |e| e.tick = tick);
     if DIRTY.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(|d| d.remove(dim)) {
         net.dirty = true;
     }
@@ -692,7 +819,6 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
             crate::util::set_prop(host, pos, key, &value, 3);
         }
     }
-    let tick = net.tick;
     if tick % 20 == 0 || net.dirty || power_due(&mut net, tick) {
         net.dirty = false;
         // Put back first: the walk's block writes can run hooks that read this level's state.
@@ -784,6 +910,20 @@ pub(crate) fn links(host: &dyn Host, level: LevelRef, p: Pos, a: &str, q: Pos, b
     if is_hosted(p) || is_hosted(q) {
         return real(p) == real(q);
     }
+    // An external node joins on its open sides, an AE2 block on a side that takes a cable (a cell's side with no part
+    // or facade, an open side, a part's back), whatever the colour: GridHelper.createConnection from the conduit.
+    if a == EXT || b == EXT {
+        let dim = host.dimension();
+        let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        let back = [-d[0], -d[1], -d[2]];
+        let takes = |x: Pos, y: Pos, block: &str, dir: Pos| !crate::bus::blocked(host, level, x, y) && open_toward(host, level, x, block, dir);
+        let ea = if a == EXT { external(dim, p) } else { None };
+        let eb = if b == EXT { external(dim, q) } else { None };
+        if (a == EXT && ea.is_none()) || (b == EXT && eb.is_none()) {
+            return false;
+        }
+        return ext_link(ea, eb, d, || takes(p, q, a, d), || takes(q, p, b, back));
+    }
     if crate::bus::blocked(host, level, p, q) || crate::bus::blocked(host, level, q, p) {
         return false;
     }
@@ -852,19 +992,20 @@ pub(crate) struct Looks {
 /// The grids worked out again from every device seen in the last two seconds, and a second's power paid.
 fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick: u64) -> Looks {
     net.devices.retain(|_, (_, seen)| tick.saturating_sub(*seen) <= 40);
-    let starts: Vec<Pos> = net.devices.keys().copied().collect();
+    let dim = host.dimension();
+    // Reported external nodes start walks too (a conduit between devices with no AE2 cable).
+    let starts: Vec<Pos> = net.devices.keys().copied().chain(expire_external(dim, tick)).collect();
     let mut blocks: HashMap<Pos, String> = HashMap::new();
     let mut graph = Network::new();
     let mut me_fronts: Vec<(Pos, Pos)> = Vec::new();
     // [blocks] Toggle buses (on) and quartz fibers: each one's node, what its outer node meets, and whether a fiber.
     let mut outer_links: Vec<(Pos, Pos, bool)> = Vec::new();
-    let dim = host.dimension();
     for start in starts {
         if blocks.contains_key(&start) {
             continue;
         }
-        let name = block_id(host, level, start);
-        if !is_device(&name) {
+        let name = node_block(host, level, start);
+        if !is_device(&name) && name != EXT {
             continue;
         }
         let mut queue = VecDeque::from([(start, name)]);
@@ -872,7 +1013,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             if blocks.contains_key(&p) {
                 continue;
             }
-            graph.add_node(pack(p), node_kind(&name), p);
+            let kind = if name == EXT { external(dim, p).map_or(NodeKind::CABLE, |e| ext_kind(&e)) } else { node_kind(&name) };
+            graph.add_node(pack(p), kind, p);
             blocks.insert(p, name.clone());
             // An ME tunnel's front is a network of its own (MEP2PTunnelPart's outer node): walked too.
             if name == "ae2:me_p2p_tunnel" {
@@ -880,9 +1022,9 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
                 let q = add(p, f);
                 let other = match blocks.get(&q) {
                     Some(n) => n.clone(),
-                    None => block_id(host, level, q),
+                    None => node_block(host, level, q),
                 };
-                if is_network_block(&other) && (!back_only(&other) || part_back(host, level, q) == [-f[0], -f[1], -f[2]]) && !side_closed(host, level, q, &other, [-f[0], -f[1], -f[2]]) {
+                if is_network_block(&other) && (!back_only(&other) || part_back(host, level, q) == [-f[0], -f[1], -f[2]]) && !side_closed(host, level, q, &other, [-f[0], -f[1], -f[2]]) && ext_faces(dim, q, p) {
                     me_fronts.push((p, q));
                     if !blocks.contains_key(&q) {
                         queue.push_back((q, other));
@@ -891,12 +1033,12 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             }
             if is_hosted(p) && crate::links::has_outer(&name) {
                 let h: &dyn Host = &*host;
-                let t = crate::links::outer_target(h, level, p, &mut |q| blocks.get(&q).cloned().unwrap_or_else(|| block_id(h, level, q)));
+                let t = crate::links::outer_target(h, level, p, &mut |q| blocks.get(&q).cloned().unwrap_or_else(|| node_block(h, level, q)));
                 let fiber = crate::links::is_fiber(&name);
-                if let Some(t) = t.filter(|_| fiber || crate::links::toggle_enabled(dim, p)) {
+                if let Some(t) = t.filter(|t| (fiber || crate::links::toggle_enabled(dim, p)) && ext_faces(dim, *t, p)) {
                     outer_links.push((p, t, fiber));
                     if !blocks.contains_key(&t) {
-                        let other = block_id(h, level, t);
+                        let other = node_block(h, level, t);
                         if is_network_block(&other) {
                             queue.push_back((t, other));
                         }
@@ -906,7 +1048,7 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             for q in crate::bus::edges(host, level, p) {
                 let other = match blocks.get(&q) {
                     Some(n) => n.clone(),
-                    None => block_id(host, level, q),
+                    None => node_block(host, level, q),
                 };
                 if is_network_block(&other) && links(host, level, p, &name, q, &other) {
                     if blocks.contains_key(&q) {
@@ -1288,7 +1430,7 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
         }
         for (d, key) in SIDES.iter().zip(SIDE_NAMES) {
             let q = add(*p, *d);
-            let other = looks.blocks.get(&q).cloned().unwrap_or_else(|| block_id(host, level, q));
+            let other = looks.blocks.get(&q).cloned().unwrap_or_else(|| node_block(host, level, q));
             let joined = crate::links::faces_outer(host, level, q, *p)
                 || is_network_block(&other)
                 && (links(host, level, *p, name, q, &other)
@@ -1411,5 +1553,106 @@ mod xlink_power_tests {
             assert_eq!(over_left, if creative { 0.0 } else { 9_900.0 }, "creative {creative}");
         }
         with_net(OVER, |n| *n = LevelNet::default());
+    }
+}
+
+#[cfg(test)]
+mod external_node_tests {
+    use super::*;
+    use crate::api::ExternalNode;
+
+    const EAST: Pos = [1, 0, 0];
+    const WEST: Pos = [-1, 0, 0];
+
+    #[test]
+    fn a_node_between_two_cables_joins_them_with_a_cables_channels() {
+        // Controller, cable, the other mod's node, cable, and ten terminals on the far cable.
+        let node = ExternalNode::cable(false, 0b11_0000);
+        assert!(ext_link(None, Some(node), EAST, || true, || true), "the near cable joins it");
+        assert!(ext_link(Some(node), None, EAST, || true, || true), "it joins the far cable");
+        let mut net = Network::new();
+        let at = |x: i32| [x, 64, 0];
+        net.add_node(pack(at(0)), NodeKind::CONTROLLER, at(0));
+        net.add_node(pack(at(1)), NodeKind::CABLE, at(1));
+        net.add_node(pack(at(2)), ext_kind(&node), at(2));
+        net.add_node(pack(at(3)), NodeKind::CABLE, at(3));
+        for x in 0..3 {
+            net.connect(pack(at(x)), pack(at(x + 1)));
+        }
+        for i in 0..10 {
+            let p = [3, 65 + i, 0];
+            net.add_node(pack(p), NodeKind::device(0.5), p);
+            net.connect(pack(at(3)), pack(p));
+        }
+        let grids = net.grids();
+        assert_eq!(grids.len(), 1, "one grid through the node");
+        let g = &grids[0];
+        assert_eq!(g.controller_state, ControllerState::ControllerOnline);
+        assert_eq!(g.channels_in_use, 8, "CABLE carries 8");
+        assert_eq!(g.used_channels[&pack(at(2))], 8);
+        let by_id: HashMap<u64, Pos> = g.nodes.iter().filter_map(|n| Some((*n, net.position(*n)?))).collect();
+        let sides = side_channels(&g.edge_channels, &by_id);
+        assert_eq!(sides[&at(2)].iter().max(), Some(&8), "channels_in_use's number");
+        assert_eq!(sides[&at(2)][4], 8, "on its west side");
+        let dense = ExternalNode { idle_power: 2.5, ..ExternalNode::cable(true, 63) };
+        assert_eq!(ext_kind(&dense), NodeKind { idle_power: 2.5, ..NodeKind::DENSE_CABLE });
+        assert_eq!(ext_kind(&node).max_channels, 8);
+    }
+
+    #[test]
+    fn side_bits_and_the_neighbours_side_decide() {
+        let east_only = ExternalNode::cable(false, 1 << 5);
+        assert!(ext_opens(&east_only, EAST));
+        assert!(!ext_opens(&east_only, WEST));
+        assert!(!ext_opens(&east_only, [2, 0, 0]), "only a neighbour");
+        // East of it an AE2 cable: joined; west: not (its bit is off).
+        assert!(ext_link(Some(east_only), None, EAST, || true, || true));
+        assert!(!ext_link(Some(east_only), None, WEST, || true, || true));
+        assert!(!ext_link(None, Some(east_only), EAST, || true, || true), "a cable west of it, seen from the cable");
+        // The AE2 side closed (a part or a facade there, a drive's front): not joined.
+        assert!(!ext_link(Some(east_only), None, EAST, || true, || false));
+        // Two nodes: both facing bits.
+        let west_only = ExternalNode::cable(false, 1 << 4);
+        assert!(ext_link(Some(east_only), Some(west_only), EAST, || false, || false));
+        assert!(!ext_link(Some(east_only), Some(east_only), EAST, || false, || false));
+    }
+
+    #[test]
+    fn a_node_drops_40_ticks_after_its_last_report_or_at_once_when_removed() {
+        const DIM: &str = "ext:test_registry";
+        with_ext(DIM, |e| e.tick = 100);
+        report_external(DIM, [5, 64, 5], ExternalNode::cable(false, 63));
+        assert!(DIRTY.lock().unwrap().as_ref().is_some_and(|d| d.contains(DIM)), "a new node makes the grids again");
+        assert_eq!(expire_external(DIM, 140), vec![[5, 64, 5]]);
+        assert!(expire_external(DIM, 141).is_empty());
+        assert_eq!(external(DIM, [5, 64, 5]), None);
+        report_external(DIM, [5, 64, 5], ExternalNode::cable(true, 63));
+        assert!(external(DIM, [5, 64, 5]).is_some_and(|n| n.dense));
+        if let Some(d) = DIRTY.lock().unwrap().as_mut() {
+            d.remove(DIM);
+        }
+        remove_external(DIM, [5, 64, 5]);
+        assert_eq!(external(DIM, [5, 64, 5]), None);
+        assert!(DIRTY.lock().unwrap().as_ref().is_some_and(|d| d.contains(DIM)), "removed: the grids again at once");
+        assert!(expire_external(DIM, 142).is_empty());
+        assert_eq!(external(DIM, hosted([5, 64, 5], 2)), None, "a part's position is never one");
+    }
+
+    #[test]
+    fn a_cell_takes_a_cable_where_no_part_but_an_outer_node_sits() {
+        let mut c = crate::bus::Cell { cable: "ae2:fluix_smart_cable".to_owned(), ..Default::default() };
+        assert!((0..6).all(|s| cell_side_takes(&c, s)), "a plain cable on every side");
+        c.parts[2] = Some("ae2:terminal".to_owned());
+        assert!(!cell_side_takes(&c, 2), "the terminal's front");
+        assert!(cell_side_takes(&c, 3), "its back: the cable");
+        c.parts[4] = Some("ae2:toggle_bus".to_owned());
+        c.parts[5] = Some("ae2:me_p2p_tunnel".to_owned());
+        assert!(cell_side_takes(&c, 4) && cell_side_takes(&c, 5), "outer nodes");
+        c.facades[1] = Some("minecraft:stone".to_owned());
+        assert!(!cell_side_takes(&c, 1), "a facade");
+        let empty = crate::bus::Cell::default();
+        assert!(!cell_side_takes(&empty, 0), "no cable");
+        assert!(is_network_block(EXT) && !is_device(EXT) && cable(EXT).is_none() && !is_part(EXT));
+        assert!(joins(EXT, "ae2:red_smart_cable"), "transparent");
     }
 }

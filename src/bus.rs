@@ -515,7 +515,8 @@ fn pick_ray(c: &Cell, arms: u32, o: [f64; 3], d: [f64; 3]) -> Option<usize> {
 // getCollisionShape, getLightValue)
 
 /// The arms a cell's cable has toward its neighbours (CablePart's connections): a neighbour it joins, as a cable's,
-/// or a neighbour cell's toggle bus or quartz fiber facing this side. A side with a part or a facade has none.
+/// another mod's grid node open toward it (`net::EXT`, its arm as toward a cable), or a neighbour cell's toggle bus or
+/// quartz fiber facing this side. A side with a part or a facade has none.
 fn arms_at(host: &dyn Host, level: LevelRef, pos: Pos, c: &Cell) -> u32 {
     let mut arms = 0u32;
     for (s, d) in SIDES.iter().enumerate() {
@@ -523,7 +524,7 @@ fn arms_at(host: &dyn Host, level: LevelRef, pos: Pos, c: &Cell) -> u32 {
             continue;
         }
         let q = add(pos, *d);
-        let other = crate::net::block_id(host, level, q);
+        let other = crate::net::node_block(host, level, q);
         // [blocks] Or a neighbour cell's toggle bus or quartz fiber facing this side (`links`).
         if crate::net::is_network_block(&other) && crate::net::links(host, level, pos, &c.cable, q, &other) || crate::links::faces_outer(host, level, q, pos) {
             arms |= 1 << s;
