@@ -176,7 +176,7 @@ pub(crate) fn cell_limit(item: &str) -> Option<i32> {
 }
 
 /// The volume the grid's pylons span, contracted by one on each side (SpatialPylonCluster's bounds, inside).
-fn region(dim: &'static str, pos: Pos) -> Option<(Pos, Pos, usize)> {
+pub(crate) fn region(dim: &'static str, pos: Pos) -> Option<(Pos, Pos, usize)> {
     let pylons: Vec<Pos> = crate::net::grid_devices(dim, pos, true)?.into_iter().filter(|(_, b)| b == "ae2:spatial_pylon").map(|(p, _)| p).collect();
     if pylons.len() < 2 {
         return None;

@@ -41,7 +41,7 @@ pub(crate) const DEVICES: &[&str] = &[
     "growth_accelerator", "me_p2p_tunnel", "item_p2p_tunnel", "fluid_p2p_tunnel", "redstone_p2p_tunnel",
     "light_p2p_tunnel", "fe_p2p_tunnel", "annihilation_plane", "formation_plane", "energy_level_emitter",
     "storage_monitor", "conversion_monitor", "monitor", "semi_dark_monitor", "dark_monitor", "quartz_fiber",
-    "toggle_bus", "inverted_toggle_bus",
+    "toggle_bus", "inverted_toggle_bus", "debug_phantom_node",
 ];
 
 pub(crate) fn is_device(block: &str) -> bool {
@@ -122,6 +122,8 @@ pub(crate) fn node_kind(block: &str) -> NodeKind {
         "spatial_pylon" => NodeKind::device(0.5),
         "inscriber" => NodeKind::passive(0.0),
         "growth_accelerator" => NodeKind::passive(8.0),
+        // PhantomNodeBlockEntity's main node: GridNode's defaults (idle 1 AE/t, no flags).
+        "debug_phantom_node" => NodeKind::passive(1.0),
         _ => NodeKind::passive(0.0),
     }
 }
@@ -363,6 +365,18 @@ pub(crate) fn mark_all_dirty() -> usize {
         mark_dirty(d);
     }
     grids
+}
+
+/// TickHandler.getGridList: the node count of every grid of every level (the debug card's statistics).
+pub(crate) fn all_grid_sizes() -> Vec<usize> {
+    let g = NETS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().map_or_else(Vec::new, |m| m.values().flat_map(|n| n.grids.iter().map(|g| g.nodes.len())).collect())
+}
+
+/// The id of a level whose networks are kept (`dimension` as a level's id), as the network tables key it.
+pub(crate) fn known_dim(dimension: &str) -> Option<&'static str> {
+    let g = NETS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()?.keys().copied().find(|d| *d == dimension)
 }
 
 pub(crate) fn forget_all() {

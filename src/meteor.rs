@@ -307,9 +307,17 @@ fn settings(host: &dyn Host, level: LevelRef, s: &Start) -> Option<Settings> {
     let mut random = Random(s.random);
     let crater = crater_type(host, level, &spawn, pos, ocean, &mut random);
     let pure = random.next_float() > 0.9;
-    // FalloutMode.fromBiome: SAND (desert, beach), then TERRACOTTA (mesa), then ICE_SNOW (snowy, icy).
-    let t = |tag: &str| in_tag(host, level, &spawn, tag);
-    let fallout = if t("c:desert") || t("c:beach") {
+    let fallout = fallout_of(host, level, &spawn);
+    // FalloutCopy's block, from `level.getBiome(meteorPos)`.
+    let here = level.biome_at(host, pos).unwrap_or_else(|| spawn.clone());
+    let copied = copied_of(host, level, &here);
+    Some(Settings { pos, radius: s.radius, crater, fallout, pure, lake: s.lake[i], copied: copied.to_owned() })
+}
+
+/// FalloutMode.fromBiome: SAND (desert, beach), then TERRACOTTA (mesa), then ICE_SNOW (snowy, icy).
+fn fallout_of(host: &dyn Host, level: LevelRef, biome: &str) -> Fallout {
+    let t = |tag: &str| in_tag(host, level, biome, tag);
+    if t("c:desert") || t("c:beach") {
         Fallout::Sand
     } else if t("c:mesa") {
         Fallout::Terracotta
@@ -317,11 +325,13 @@ fn settings(host: &dyn Host, level: LevelRef, s: &Start) -> Option<Settings> {
         Fallout::IceSnow
     } else {
         Fallout::Default
-    };
-    // FalloutCopy's block, from `level.getBiome(meteorPos)`.
-    let here = level.biome_at(host, pos).unwrap_or_else(|| spawn.clone());
-    let h = |tag: &str| in_tag(host, level, &here, tag);
-    let copied = if h("c:mesa") {
+    }
+}
+
+/// FalloutCopy's block for the biome the meteor is in.
+fn copied_of(host: &dyn Host, level: LevelRef, biome: &str) -> &'static str {
+    let h = |tag: &str| in_tag(host, level, biome, tag);
+    if h("c:mesa") {
         "minecraft:terracotta"
     } else if h("c:icy") {
         "minecraft:snow_block"
@@ -331,8 +341,43 @@ fn settings(host: &dyn Host, level: LevelRef, s: &Start) -> Option<Settings> {
         "minecraft:dirt"
     } else {
         "minecraft:cobblestone"
-    };
-    Some(Settings { pos, radius: s.radius, crater, fallout, pure, lake: s.lake[i], copied: copied.to_owned() })
+    }
+}
+
+/// CraterType.values(), in its order (the meteorite placer's `mode`).
+pub(crate) const CRATERS: [(Crater, &str); 7] = [
+    (Crater::None, "NONE"),
+    (Crater::Normal, "NORMAL"),
+    (Crater::Lava, "LAVA"),
+    (Crater::Obsidian, "OBSIDIAN"),
+    (Crater::Water, "WATER"),
+    (Crater::Snow, "SNOW"),
+    (Crater::Ice, "ICE"),
+];
+
+/// MeteoriteSpawner.trySpawnMeteoriteAtSuitableHeight: from `start`, down a step (`min(5, ceil(radius) + 1)`) at a time
+/// while above `10 + step`, the first suitable height (its areSurroundingsSuitable counts blocks of a fixed box, so the
+/// first step is always suitable). None: too low.
+pub(crate) fn spawn_height(start_y: i32, radius: f32) -> Option<i32> {
+    let step = 5.min(radius.ceil() as i32 + 1);
+    let y = start_y - step;
+    (y > 10 + step).then_some(y)
+}
+
+/// MeteoritePlacerItem.onItemUseFirst: a meteorite of `radius`, `crater` and `pure` at the suitable height under
+/// `pos`, its fallout and copied block from the biome there and no crater lake, placed at once in the box around
+/// `pos` (`range` across, 10 up and down). The y it went to and the range, or None for an unsuitable location.
+pub(crate) fn place_debug(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, radius: f32, crater: Crater, pure: bool, seed: i64) -> Option<(i32, i32)> {
+    let y = spawn_height(pos[1], radius)?;
+    let at = [pos[0], y, pos[2]];
+    let biome = level.biome_at(&*host, at).unwrap_or_default();
+    let fallout = fallout_of(&*host, level, &biome);
+    let copied = copied_of(&*host, level, &biome).to_owned();
+    let m = Settings { pos: at, radius, crater, fallout, pure, lake: false, copied };
+    // Since we don't know yet if the meteorite will be underground or not, we have to assume maximum size.
+    let range = ((radius * 2.0 + 5.0) * 5.0).ceil() as i32;
+    place_in(host, level, [pos[0] - range, pos[1] - 10, pos[2] - range, pos[0] + range, pos[1] + 10, pos[2] + range], Random::new(seed), &m);
+    Some((y, range))
 }
 
 /// determineCraterType: 0 to 4 floats, by the spawn biome's climate.
@@ -532,6 +577,13 @@ struct States {
 
 /// MeteoritePlacer for one chunk.
 fn place(host: &mut dyn ServerHost, level: LevelRef, chunk: [i32; 2], m: &Settings) {
+    // The chunk's own random, from the meteor and the chunk (deterministic for the seed, as the start is).
+    let random = Random::new((i64::from(m.pos[0]) << 32 ^ i64::from(m.pos[2])) ^ (i64::from(chunk[0]) * 341_873_128_712 + i64::from(chunk[1]) * 132_897_987_541));
+    place_in(host, level, [chunk[0] * 16, -64, chunk[1] * 16, chunk[0] * 16 + 15, 319, chunk[1] * 16 + 15], random, m);
+}
+
+/// MeteoritePlacer.place in the box `bounds` (min x, y, z, max x, y, z).
+fn place_in(host: &mut dyn ServerHost, level: LevelRef, bounds: [i32; 6], random: Random, m: &Settings) {
     let s = |host: &dyn Host, id: &str| host.block_state_id(id);
     let h: &dyn Host = &*host;
     let air = match s(h, "minecraft:air") {
@@ -558,8 +610,6 @@ fn place(host: &mut dyn ServerHost, level: LevelRef, chunk: [i32; 2], m: &Settin
         quartz: ["ae2:quartz_block", "ae2:damaged_budding_quartz", "ae2:chipped_budding_quartz", "ae2:flawed_budding_quartz", "ae2:flawless_budding_quartz"].map(get),
         buds: ["ae2:small_quartz_bud", "ae2:medium_quartz_bud", "ae2:large_quartz_bud"].map(up),
     };
-    // The chunk's own random, from the meteor and the chunk (deterministic for the seed, as the start is).
-    let random = Random::new((i64::from(m.pos[0]) << 32 ^ i64::from(m.pos[2])) ^ (i64::from(chunk[0]) * 341_873_128_712 + i64::from(chunk[1]) * 132_897_987_541));
     let size = f64::from(m.radius);
     let real_crater = size * 2.0 + 5.0;
     let mut placer = Placer {
@@ -568,7 +618,7 @@ fn place(host: &mut dyn ServerHost, level: LevelRef, chunk: [i32; 2], m: &Settin
         random,
         blocks,
         m,
-        bounds: [chunk[0] * 16, -64, chunk[1] * 16, chunk[0] * 16 + 15, 319, chunk[1] * 16 + 15],
+        bounds,
         size,
         squared: size * size,
         crater: real_crater * real_crater,

@@ -112,6 +112,8 @@ pub(crate) fn register(r: &mut dyn Registrar) {
             "inscriber" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::inscriber::items)),
             "io_port" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::io_port::items)),
             "condenser" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::condenser::items)),
+            // F15: EnergyGeneratorBlockEntity's own FE, on every side.
+            "debug_energy_gen" => r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(capdefer::always, crate::dev_tools::energy_handler)),
             "cable_bus" => {
                 r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(crate::bus::items_present, crate::bus::items));
                 r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::bus::fluids_present, crate::bus::fluids));
@@ -287,6 +289,10 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
     let pos = click.pos;
     if level.block(&*host, pos).is_some_and(|b| crate::bus::is_cell_block(b.id(&*host).unwrap_or_default())) {
         return crate::bus::use_cell(host, click);
+    }
+    // F15: the developer blocks' uses.
+    if let Some(r) = crate::dev_tools::use_block(host, click) {
+        return Some(r);
     }
     let block = crate::net::block_id(&*host, level, pos);
     if block == "ae2:charger" {
@@ -626,7 +632,7 @@ fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> b
     if side == LogicalSide::Client {
         return crate::effects::client_ticks(block);
     }
-    crate::net::is_device(block) || crate::bus::is_cell_block(block) || crate::sky_chest::ticks(block) || crate::misc_blocks::ticks(block)
+    crate::net::is_device(block) || crate::bus::is_cell_block(block) || crate::sky_chest::ticks(block) || crate::misc_blocks::ticks(block) || crate::dev_tools::ticks(block)
 }
 
 #[mod_api::sunrise_part]
@@ -651,6 +657,9 @@ impl BlockEntityPart for Device {
                 } else if crate::misc_blocks::ticks(&block) {
                     // [blocks] The light detector and the crank.
                     crate::misc_blocks::tick(host, pos, &block, &mut fields);
+                } else if crate::dev_tools::ticks(&block) {
+                    // F15: the developer blocks.
+                    crate::dev_tools::tick(host, pos, &block, &mut fields);
                 } else if !crate::net::is_device(&block) {
                     return;
                 } else {
