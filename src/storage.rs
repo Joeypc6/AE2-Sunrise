@@ -153,7 +153,7 @@ pub(crate) struct Viewer {
     pub(crate) chest_term: bool,
     /// The menu's window id.
     window: Option<i32>,
-    /// A wireless terminal's (`wireless`): no menu and no reach to the block; the wireless session checks the item,
+    /// A wireless terminal's (`wireless`): an item's menu, no reach to the block; the wireless session checks the item,
     /// the range and the power instead (`wireless::session_ok`).
     pub(crate) remote: bool,
     /// The store's tick when it opened.

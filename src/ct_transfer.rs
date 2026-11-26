@@ -51,6 +51,11 @@ pub(crate) fn ctrl_message(player: u128, down: bool) {
     });
 }
 
+/// Whether the player's client last said Ctrl is down (the wireless crafting terminal's "+" asks too).
+pub(crate) fn ctrl_held(player: u128) -> bool {
+    with(|p| p.ctrl.get(&player).copied().unwrap_or(false))
+}
+
 /// The recipe's nine cells' choices (item ids), if it is a crafting recipe that fits the 3x3 grid.
 pub(crate) fn layout(host: &dyn Host, recipe: &str) -> Option<Vec<Option<Vec<String>>>> {
     let e = crate::transfer::encoding_of(host, recipe)?;

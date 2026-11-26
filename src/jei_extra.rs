@@ -4,7 +4,7 @@
 //! (getGuiClickableAreas). Compiled only with JEI installed.
 //!
 //! jeix (JEI 0.5.1): the facades in the ingredient list (`register_extra_stacks`, `jei_facades`), "+" on the wireless
-//! crafting terminal (`register_screen_transfer`, `wct_transfer`) and R/U over the item screens' stacks.
+//! crafting terminal (its menu's `menu_transfer`, `wct_transfer`) and R/U over the item menus' terminal entries.
 //!
 //! Not here, for want of a JEI API: ghost ingredient drags into config slots (IGhostIngredientHandler), the "+"
 //! button's per-slot state and tooltips (IRecipeTransferError with missing/craftable slots), and opening one category
@@ -181,13 +181,10 @@ pub(crate) fn register() {
     // the inventory can't fill (red) and those it can craft (blue), and says so, before the click.
     jei::api::register_transfer_state("ae2:crafting_terminal", crafting_plus);
     jei::api::register_transfer_state("ae2:pattern_encoding_terminal", encoding_plus);
-    // jeix: "+" on the wireless crafting terminal's item screen (WirelessCraftingTermMenu's transfer handler).
-    jei::api::register_screen_transfer(
-        crate::wireless::SCREEN,
-        "minecraft:crafting",
-        crate::wct_transfer::client_open,
-        crate::wct_transfer::client_transfer,
-    );
+    // jeix: "+" on the wireless crafting terminal's menu (WirelessCraftingTermMenu's transfer handler: its part's
+    // `menu_transfer`), with the crafting terminal's dry run.
+    jei::api::register_transfer(crate::wireless::WCT, "minecraft:crafting");
+    jei::api::register_transfer_state(crate::wireless::WCT, crafting_plus);
 }
 
 /// `TransferHelper`'s slot colours: a missing ingredient, one the network can craft.
@@ -290,7 +287,7 @@ fn facades(host: &dyn ClientHost) -> Vec<jei::api::ExtraStack> {
         .collect()
 }
 
-/// JEI's R or U over an item screen's stack: the recipe window on it. True when it opened (the key is taken).
+/// JEI's R or U over an item menu's terminal entry: the recipe window on it. True when it opened (the key is taken).
 pub(crate) fn lookup(host: &dyn ClientHost, view: &ScreenView<'_>, key: &str) -> bool {
     let Some(uses) = jei::api::lookup_key(host, key) else { return false };
     let Some((item, components)) = crate::wireless::hovered_stack(host, view) else { return false };
