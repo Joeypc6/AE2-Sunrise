@@ -1342,6 +1342,7 @@ fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64)
     free.sort();
     let list: Vec<String> = free.iter().map(usize::to_string).collect();
     let mut out = format!("#plan {} {} {} {}\n#cpus {} {}\n", plan.bytes, u8::from(plan.simulation), plan.final_output.amount, key_to_string(&plan.final_output.what), free.len(), list.join(" "));
+    out.push_str(&name_lines(&*host, cpus.iter().filter(|(_, n)| free.contains(n))));
     for k in keys {
         out.push_str(&format!("{}\t{}\t{}\t{}\n", plan.used_items.get(&k), crafts.get(&k), plan.missing_items.get(&k), key_to_string(&k)));
         if out.len() > 28_000 {
@@ -1606,6 +1607,26 @@ fn job_stall(dim: &'static str, key: Pos, left: f64, tick: u64) -> u8 {
     }
 }
 
+/// CraftingCPUCluster.updateName: a CPU's name is the custom name of its first block renamed in an anvil (Java's
+/// `myName.copy().append(..)` keeps only the first).
+fn cpu_name(host: &dyn Host, loc: Loc) -> Option<String> {
+    let blocks = with_state(|s| s.cpus.get(&loc).map(|c| c.blocks.clone()))?;
+    let level = host.level(loc.0)?;
+    blocks.iter().find_map(|p| host.block_entity(level, *p).and_then(|b| b.name(host)))
+}
+
+/// `#name <number> <name>` for each named CPU of `cpus` (CraftingCPURecord's name).
+fn name_lines<'a>(host: &dyn Host, cpus: impl Iterator<Item = &'a (Loc, usize)>) -> String {
+    let mut out = String::new();
+    for (loc, number) in cpus {
+        if let Some(name) = cpu_name(host, *loc) {
+            let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).take(64).collect();
+            out.push_str(&format!("#name {number} {name}\n"));
+        }
+    }
+    out
+}
+
 /// The status lines past CraftingCPUMenu's: the stall reason, the CPU's selection mode, whether it can't store its
 /// contents.
 fn cpu_extra(dim: &'static str, key: Pos, left: f64, tick: u64) -> String {
@@ -1644,6 +1665,7 @@ fn terminal_status(host: &mut dyn ServerHost, dim: &'static str, player: u128, p
     }
     let Some(view) = with_state(|s| s.status_view.get(&player).copied()) else { return out };
     out.push_str(&list);
+    out.push_str(&name_lines(&*host, cpus.iter()));
     if cpus.is_empty() {
         out.push_str("#none\n");
         return out;

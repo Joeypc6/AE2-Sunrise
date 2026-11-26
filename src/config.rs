@@ -413,6 +413,9 @@ pub(crate) fn update_client(host: &dyn Host, change: impl FnOnce(&mut AeConfig))
         .filter(mod_api::serde_json::Value::is_object)
         .unwrap_or_else(|| mod_api::serde_json::Value::Object(mod_api::serde_json::Map::new()));
     write_client_doc(&mut doc, &cfg.settings, cfg.power_tr);
+    if let Some(t) = doc.as_object_mut().and_then(|r| r.entry("terminals").or_insert_with(|| mod_api::serde_json::Value::Object(Default::default())).as_object_mut()) {
+        t.insert("terminalStyle".to_owned(), mod_api::serde_json::Value::from(TERMINAL_STYLES[usize::from(cfg.term_style.min(3))]));
+    }
     if let Ok(text) = mod_api::serde_json::to_string_pretty(&doc) {
         write_file(dir, CLIENT_PATH, text.as_bytes());
     }

@@ -34,6 +34,16 @@ ID = "ae2"
 BE_TEMPLATES = ("minecraft:beacon", "minecraft:barrel", "minecraft:shulker_box", "minecraft:skeleton_skull")
 
 
+# This port's own GUI lines, with no AE2 key (en_us only; other languages fall back to it).
+PORT_LANG = {
+    "gui.ae2.sunrise.CondenserNeedsComponent": "Needs a bigger storage component",
+    "gui.ae2.sunrise.CpuInfo": "%1$s: %2$s bytes, %3$s co-processors",
+    "gui.ae2.sunrise.NotFormed": "Not formed",
+    "gui.ae2.sunrise.StallMachines": "Waiting for machines",
+    "gui.ae2.sunrise.StallNoPower": "No power",
+    "gui.ae2.sunrise.Stalled": "Stalled",
+}
+
 def fix_shapes(table):
     if isinstance(table, dict) and "property" in table:
         table = dict(table)
@@ -200,6 +210,8 @@ def main(source):
     if lang in out:
         table = json.loads(out[lang].decode("utf-8", "replace"))
         table["item.ae2.hz_moved"] = "Moved"
+        # This port's own screen lines (craft_screens.rs, condenser.rs), in English only.
+        table.update(PORT_LANG)
         out[lang] = json.dumps(table, indent=2, ensure_ascii=False).encode()
     # The cables as AE2 bakes them (the content's `hz_cable` models had a core in every straight run and end caps).
     make_cables.write(out)

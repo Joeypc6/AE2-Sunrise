@@ -146,7 +146,8 @@
           ],
           "rotation": 90
         }
-      }
+      },
+      "light_emission": 15
     }
   ]
 }

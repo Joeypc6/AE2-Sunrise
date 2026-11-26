@@ -61,6 +61,8 @@ pub(crate) struct PlanView {
     /// The free CPUs' numbers, and the one picked (None: automatic).
     cpu_list: Vec<usize>,
     picked: Option<usize>,
+    /// The named CPUs among them, by number.
+    names: std::collections::HashMap<usize, String>,
     /// Key, from storage, to craft, missing.
     rows: Vec<(AeKey, i64, i64, i64)>,
     scroll: usize,
@@ -106,6 +108,8 @@ pub(crate) struct CraftClient {
     /// shown and the list's scroll.
     status_open: bool,
     cpu_list: Vec<CpuEntry>,
+    /// The grid's named CPUs, by number (CraftingCPUCluster.getName).
+    cpu_names: std::collections::HashMap<usize, String>,
     cpu_sel: usize,
     list_scroll: usize,
     /// The open terminal's network: how many CPUs are busy, and what they make.
@@ -147,7 +151,13 @@ pub(crate) fn half_text(d: &mut dyn DrawContext, text: &str, at: [f32; 2], color
 }
 
 /// StackSizeRenderer's small amount in a slot's corner.
+/// With `useTerminalUseLargeFont`, at 0.85 and flush with the slot's corner (StackSizeRenderer.renderSizeLabel).
 pub(crate) fn slot_amount(d: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
+    if crate::config::config().use_large_fonts {
+        let w = d.text_width(text) * 0.85;
+        scaled(d, text, [at[0] + 16.0 - w, at[1] + 16.0 - 7.0 * 0.85], 0.85, 0xFFFF_FFFF, true);
+        return;
+    }
     let w = d.text_width(text) * 0.5;
     half_text(d, text, [at[0] + 16.0 - w, at[1] + 12.5], 0xFFFF_FFFF, true);
 }
@@ -195,14 +205,24 @@ fn table_cell(at: [f32; 2], rows: usize, scroll: usize) -> Option<usize> {
     Some((scroll + (y / 23.0) as usize) * 3 + (x / 68.0) as usize)
 }
 
-fn full_lines(host: &dyn ClientHost, k: &AeKey, parts: &[(i64, &str)]) -> Vec<String> {
+fn full_lines(host: &dyn ClientHost, k: &AeKey, parts: &[(i64, &str, &str)]) -> Vec<String> {
     let mut lines = vec![key_name(host, k)];
-    for (n, word) in parts {
+    for (n, key, word) in parts {
         if *n > 0 {
-            lines.push(format!("§7{word}: {}", k.format_amount(*n, AmountFormat::Full)));
+            lines.push(format!("§7{}", tr(host, key, word).replace("%s", &k.format_amount(*n, AmountFormat::Full))));
         }
     }
     lines
+}
+
+/// CraftingStatusTableRenderer's lines: stored, crafting, scheduled (GuiText.FromStorage, Crafting, Scheduled).
+const STATUS_WORDS: [(usize, &str, &str); 3] = [(0, "gui.ae2.FromStorage", "Available: %s"), (1, "gui.ae2.Crafting", "Crafting: %s"), (2, "gui.ae2.Scheduled", "Scheduled: %s")];
+/// CraftConfirmTableRenderer's lines: from storage, missing, to craft (GuiText.FromStorage, Missing, ToCraft).
+const PLAN_WORDS: [(usize, &str, &str); 3] = [(0, "gui.ae2.FromStorage", "Available: %s"), (1, "gui.ae2.Missing", "Missing: %s"), (2, "gui.ae2.ToCraft", "To Craft: %s")];
+
+/// CPUSelectionList.getCpuName for a CPU with no name: GuiText.CPUs and its number.
+fn cpu_label(host: &dyn ClientHost, number: usize) -> String {
+    format!("{} #{number}", tr(host, "gui.ae2.CPUs", "CPU"))
 }
 
 // ---- Block screens
@@ -396,7 +416,7 @@ pub(crate) fn screen_tooltip(host: &dyn ClientHost, block: &str, at: [f32; 2], l
         if let Some(i) = table_cell(at, 6, scroll)
             && let Some((k, a, b, p)) = rows.get(i)
         {
-            lines.extend(full_lines(host, k, &[(*a, "Stored"), (*b, "Crafting"), (*p, "Scheduled")]));
+            lines.extend(full_lines(host, k, &[(*a, STATUS_WORDS[0].1, STATUS_WORDS[0].2), (*b, STATUS_WORDS[1].1, STATUS_WORDS[1].2), (*p, STATUS_WORDS[2].1, STATUS_WORDS[2].2)]));
         }
         return true;
     }
@@ -431,9 +451,9 @@ fn draw_cpu_window(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
             Some(tr(host, "gui.ae2.CantStoreItems", "Can't Store Contents!"))
         } else if v.job {
             match v.stall {
-                1 => Some("No power".to_owned()),
-                2 => Some("Waiting for machines".to_owned()),
-                3 => Some("Stalled".to_owned()),
+                1 => Some(tr(host, "gui.ae2.sunrise.StallNoPower", "No power")),
+                2 => Some(tr(host, "gui.ae2.sunrise.StallMachines", "Waiting for machines")),
+                3 => Some(tr(host, "gui.ae2.sunrise.Stalled", "Stalled")),
                 _ => None,
             }
         } else {
@@ -444,12 +464,15 @@ fn draw_cpu_window(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
             .iter()
             .map(|(k, stored, active, pending)| {
                 let mut lines = Vec::new();
-                for (n, word) in [(*stored, "Stored"), (*active, "Crafting"), (*pending, "Scheduled")] {
+                for (n, key, word) in STATUS_WORDS.map(|(n, k, w)| ([*stored, *active, *pending][n], k, w)) {
                     if n > 0 {
-                        lines.push((format!("{word}: {}", k.format_amount(n, AmountFormat::Slot)), TEXT));
+                        lines.push((tr(host, key, word).replace("%s", &k.format_amount(n, AmountFormat::Slot)), TEXT));
                     }
                 }
-                let bg = if *active > 0 {
+                // CraftingStatusTableRenderer.getEntryBackgroundColor: only with `useColoredCraftingStatus`.
+                let bg = if !crate::config::config().use_colored_crafting_status {
+                    0
+                } else if *active > 0 {
                     CELL_ACTIVE
                 } else if *pending > 0 {
                     CELL_PENDING
@@ -460,11 +483,14 @@ fn draw_cpu_window(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
             })
             .collect();
         let info = if v.formed {
-            format!("CPU #{}: {} bytes, {} co-processors", v.number, v.bytes, v.co)
+            tr(host, "gui.ae2.sunrise.CpuInfo", "%1$s: %2$s bytes, %3$s co-processors")
+                .replace("%1$s", &c.cpu_names.get(&v.number).cloned().unwrap_or_else(|| cpu_label(host, v.number)))
+                .replace("%2$s", &v.bytes.to_string())
+                .replace("%3$s", &v.co.to_string())
         } else if terminal {
             tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
         } else {
-            "Not formed".to_owned()
+            tr(host, "gui.ae2.sunrise.NotFormed", "Not formed")
         };
         (title, cells, v.job, info, warning)
     });
@@ -728,24 +754,24 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
                         .iter()
                         .map(|(k, used, craft, missing)| {
                             let mut lines = Vec::new();
-                            for (n, word, color) in [(*used, "Available", TEXT), (*missing, "Missing", TEXT), (*craft, "To Craft", TEXT)] {
+                            for (n, key, word) in PLAN_WORDS.map(|(n, k, w)| ([*used, *missing, *craft][n], k, w)) {
                                 if n > 0 {
-                                    lines.push((format!("{word}: {}", k.format_amount(n, AmountFormat::Slot)), color));
+                                    lines.push((tr(host, key, word).replace("%s", &k.format_amount(n, AmountFormat::Slot)), TEXT));
                                 }
                             }
                             (k.clone(), lines, if *missing > 0 { CELL_MISSING } else { 0 })
                         })
                         .collect();
                     draw_table(host, d, o, 5, &cells, p.scroll);
-                    let cpu = if p.simulation {
-                        "Missing ingredients".to_owned()
-                    } else if p.cpus == 0 {
-                        "No CPU is free and big enough".to_owned()
+                    // CraftConfirmScreen.getNextCpuButtonLabel: no CPU, else the picked CPU's name or Automatic.
+                    let cpu = if p.cpus == 0 {
+                        tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
                     } else {
-                        match p.picked.and_then(|i| p.cpu_list.get(i)) {
-                            Some(n) => format!("Crafting CPU: CPU #{n}"),
-                            None => format!("Crafting CPU: Automatic ({} free)", p.cpus),
-                        }
+                        let name = match p.picked.and_then(|i| p.cpu_list.get(i)) {
+                            Some(n) => p.names.get(n).cloned().unwrap_or_else(|| cpu_label(host, *n)),
+                            None => tr(host, "gui.ae2.Automatic", "Automatic"),
+                        };
+                        tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
                     };
                     let usable = !p.simulation && p.cpus > 0;
                     button(d, [o[0] + CONFIRM_CPU[0], o[1] + CONFIRM_CPU[1], CONFIRM_CPU[2], CONFIRM_CPU[3]], &cpu, usable);
@@ -759,7 +785,7 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
                     if let Some(i) = table_cell([m[0] - o[0], m[1] - o[1]], 5, p.scroll)
                         && let Some((k, used, craft, missing)) = p.rows.get(i)
                     {
-                        let lines: Vec<Text> = full_lines(host, k, &[(*used, "Available"), (*missing, "Missing"), (*craft, "To Craft")]).iter().map(|l| Text::literal(l.trim_start_matches("§7"))).collect();
+                        let lines: Vec<Text> = full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]).iter().map(|l| Text::literal(l.trim_start_matches("§7"))).collect();
                         let _ = d.gui_tooltip(&lines, m);
                     }
                     if let Some(k) = &p.key {
@@ -967,10 +993,10 @@ fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenVi
     let at = [m[0] - o[0], m[1] - o[1]];
     let mut tip: Option<Vec<String>> = None;
     // The CPU list (CPUSelectionList), behind the window's left edge.
-    let (list, sel, top) = with(|c| {
+    let (list, sel, top, names) = with(|c| {
         let most = c.cpu_list.len().saturating_sub(CPU_ROWS);
         c.list_scroll = c.list_scroll.min(most);
-        (c.cpu_list.clone(), c.cpu_sel, c.list_scroll)
+        (c.cpu_list.clone(), c.cpu_sel, c.list_scroll, c.cpu_names.clone())
     });
     spr(d, "ae2:gui/cpu_selector", o, [CPU_LIST[0], CPU_LIST[1]], [0.0, 0.0, 94.0, 164.0]);
     d.text(&tr(host, "gui.ae2.CraftingCPUs", "Crafting CPUs"), [o[0] + CPU_LIST[0] + 8.0, o[1] + 12.0], TEXT, false);
@@ -979,7 +1005,8 @@ fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenVi
         let (x, y) = (o[0] + r[0], o[1] + r[1]);
         let selected = i == sel;
         d.sprite("ae2:gui/cpu_selector", [100.0, 0.0, CPU_BUTTON[0], CPU_BUTTON[1]], [x, y, CPU_BUTTON[0], CPU_BUTTON[1]], Some(if selected { SELECTION } else { 0xFFFF_FFFF }));
-        let name = format!("CPU #{}", cpu.number);
+        // CPUSelectionList.getCpuName: its name, else "CPU #n".
+        let name = names.get(&cpu.number).cloned().unwrap_or_else(|| cpu_label(host, cpu.number));
         scaled_text(d, &name, [x + 3.0, y + 3.0], 0.8, TEXT);
         // The info bar: storage and co-processors, or what it crafts and how far.
         let (mut bx, by) = (x + 2.0, y + CPU_BUTTON[1] - 12.0);
@@ -1053,7 +1080,7 @@ fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenVi
     if let Some(i) = table_cell(at, 6, scroll)
         && let Some((k, a, b, p)) = rows.get(i)
     {
-        tip = Some(full_lines(host, k, &[(*a, "Stored"), (*b, "Crafting"), (*p, "Scheduled")]));
+        tip = Some(full_lines(host, k, &[(*a, STATUS_WORDS[0].1, STATUS_WORDS[0].2), (*b, STATUS_WORDS[1].1, STATUS_WORDS[1].2), (*p, STATUS_WORDS[2].1, STATUS_WORDS[2].2)]));
     }
     if let Some(lines) = tip {
         let lines: Vec<Text> = lines.iter().map(|l| Text::literal(l.trim_start_matches("§7"))).collect();
@@ -1156,6 +1183,10 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
                         let mut w = n.split_whitespace();
                         p.cpus = w.next().and_then(|x| x.parse().ok()).unwrap_or(0);
                         p.cpu_list = w.filter_map(|x| x.parse().ok()).collect();
+                    } else if let Some((n, name)) = l.strip_prefix("#name ").and_then(|r| r.split_once(' ')) {
+                        if let Ok(n) = n.parse() {
+                            p.names.insert(n, name.to_owned());
+                        }
                     } else if let Some(r) = parse_row(l) {
                         p.rows.push(r);
                     }
@@ -1172,6 +1203,7 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
             // and `#sel` with the selected CPU's status); `#stall`, `#mode` and `#cant` past CraftingCPUMenu's.
             let mut v = CpuView::default();
             let (mut status, mut jobs, mut job_keys, mut list, mut sel) = (false, None, Vec::new(), Vec::new(), None);
+            let mut names = std::collections::HashMap::new();
             for l in text.lines() {
                 let num = |s: &str| s.trim().parse::<i64>().ok();
                 if let Some(rest) = l.strip_prefix("#cpu ") {
@@ -1187,6 +1219,10 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
                     v.amount = n(5);
                     v.left = w.get(6).and_then(|x| x.parse::<i64>().ok()).unwrap_or(-1);
                     v.key = w.get(7).and_then(|k| key_from_string(k));
+                } else if let Some((n, name)) = l.strip_prefix("#name ").and_then(|r| r.split_once(' ')) {
+                    if let Ok(n) = n.parse::<usize>() {
+                        names.insert(n, name.to_owned());
+                    }
                 } else if l == "#none" {
                     status = true;
                 } else if let Some(n) = l.strip_prefix("#jobs ") {
@@ -1230,6 +1266,7 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
                 if status {
                     c.cpu = v;
                     c.cpu_list = list;
+                    c.cpu_names = names;
                     if let Some(s) = sel {
                         c.cpu_sel = s;
                     }

@@ -1225,7 +1225,8 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
         crate::cable_lights::apply(host, level, dim, p, name, ch);
     }
     // AE2's spatial pylon look (SpatialPylonBlockEntity.recalculateDisplay): a column along one axis (start, middle,
-    // end) or alone; lit while its grid is online.
+    // end) or alone; dim (not red) while its grid is online, and its inner faces lit (SpatialPylonBakedModel's
+    // emissive cube) while its node is powered.
     for (p, name) in &looks.blocks {
         if ae2_name(name) != Some("spatial_pylon") {
             continue;
@@ -1241,7 +1242,12 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
             _ => "none".to_owned(),
         };
         let online = with_net(dim, |n| n.grid_of.get(p).and_then(|g| n.grids.get(*g)).is_some_and(|g| g.online));
-        let state = if online && span != "none" { "online" } else { "offline" };
+        let powered = grid_power(dim, *p).is_some_and(|(e, _)| e > 0.0);
+        let state = match (span != "none", online, powered) {
+            (true, true, _) => "online",
+            (true, false, true) => "powered",
+            _ => "offline",
+        };
         set(host, *p, "span", &span, 2);
         set(host, *p, "state", state, 2);
     }

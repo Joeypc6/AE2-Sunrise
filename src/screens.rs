@@ -37,8 +37,6 @@ const STASH_Y: f32 = 14.0;
 /// A press the client keeps (a toolbar setting, outside the window): a button no server acts on, so the game
 /// neither throws the cursor's stack nor clicks anything.
 pub(crate) const CLIENT_ONLY: i32 = -1;
-/// AEConfig's `terminalMargin`, top and bottom.
-const TERMINAL_MARGIN: f32 = 25.0;
 const TEXT: u32 = 0xFF40_4040;
 
 #[derive(Clone)]
@@ -77,6 +75,8 @@ pub(crate) struct Client {
     type_filter: u8,
     sort_desc: bool,
     style: u8,
+    /// `style` was read from AEConfig's `terminalStyle` (once, at the first client tick).
+    style_read: bool,
     scroll: usize,
     rows: usize,
     gui: [f32; 2],
@@ -140,7 +140,9 @@ pub(crate) fn set_server_chest_term(on: bool) {
 
 fn term_rows(c: &Client, bottom: f32) -> usize {
     // TerminalStyle.getRows: a quarter of the rows that fit for each step (never fewer than three).
-    let fit = ((c.gui[1].max(240.0) - 17.0 - bottom - 2.0 * TERMINAL_MARGIN) / 18.0).floor().max(3.0) as usize;
+    // MEStorageScreen: the height less AEConfig's `terminalMargin` top and bottom.
+    let margin = crate::config::config().terminal_margin as f32;
+    let fit = ((c.gui[1].max(240.0) - 17.0 - bottom - 2.0 * margin) / 18.0).floor().max(3.0) as usize;
     (fit * (usize::from(c.style) + 1) / 4).clamp(3, 18)
 }
 
@@ -515,9 +517,14 @@ fn draw_terminal(host: &dyn ClientHost, block: &str, d: &mut dyn DrawContext, o:
     }
     for (i, e) in shown.iter().enumerate() {
         let at = [o[0] + TERM_GRID[0] + (i % TERM_COLS) as f32 * 18.0, o[1] + TERM_GRID[1] + (i / TERM_COLS) as f32 * 18.0];
-        // AE2's amounts in the slot's corner (AmountFormat.SLOT_LARGE_FONT: the fork's GUI text has one size).
-        // A craftable with none stored: AE2's "Craft" label.
-        let label = if e.amount == 0 { tr(host, "gui.ae2.Craft", "Craft") } else { e.key.format_amount(e.amount.max(0), AmountFormat::Slot) };
+        // AE2's amounts in the slot's corner (AmountFormat.SLOT, or SLOT_LARGE_FONT with `useTerminalUseLargeFont`).
+        // A craftable with none stored: AE2's "Craft" label (GuiText.SmallFontCraft, LargeFontCraft's "+").
+        let large = crate::config::config().use_large_fonts;
+        let label = if e.amount == 0 {
+            if large { tr(host, "gui.ae2.LargeFontCraft", "+") } else { tr(host, "gui.ae2.SmallFontCraft", "Craft") }
+        } else {
+            e.key.format_amount(e.amount.max(0), if large { AmountFormat::SlotLargeFont } else { AmountFormat::Slot })
+        };
         // AE2's small amounts (StackSizeRenderer at half size).
         if e.key.key_type() == KeyType::Fluids {
             d.fluid(e.key.id(), at, 16.0);
@@ -1106,6 +1113,19 @@ pub(crate) fn take_queued() -> Vec<i32> {
 
 /// The client's tick: menu buttons queued by hooks that can't send them.
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
+    // AEConfig.terminalStyle: the toolbar's choice is the option, saved as it changes (setTerminalStyle).
+    let saved = crate::config::config().term_style;
+    let changed = with_client(|c| {
+        if !c.style_read {
+            c.style_read = true;
+            c.style = saved.min(3);
+            return None;
+        }
+        (c.style != saved).then_some(c.style)
+    });
+    if let Some(style) = changed {
+        crate::config::update_client(&*host, |cfg| cfg.term_style = style);
+    }
     let queued = with_client(|c| std::mem::take(&mut c.queued));
     if queued.is_empty() {
         return;
