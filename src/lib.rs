@@ -746,8 +746,8 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// The charger's use, claimed at the first phase of the click (its beacon template would answer the block's own
-    /// use before the charger's Part): ChargerBlock.useItemOn / useWithoutItem, on the server.
+    /// AE2's block uses claimed at the block's phase of the click, on the server (the client predicts them through
+    /// `devices::predict_use`): the charger, tank, WAP, quantum link, tiny TNT, crank and controller.
     fn use_item_on_block(&self, host: HostSide, event: &mut UseItemOnBlockEvent<'_>) -> Flow {
         let HostSide::Server(host) = host else { return Flow::Continue };
         let Some(level) = util::here(&*host) else { return Flow::Continue };
@@ -793,7 +793,9 @@ impl Hooks for Mod {
             *event.cancellation_result = answer;
             return Flow::Cancel;
         }
-        if net::block_id(&*host, level, event.click.pos) != "ae2:charger" {
+        // The charger's (ChargerBlock.onActivated) in the block's phase: the held item's own first use (a wrench, a
+        // memory card) comes before it, as onItemUseFirst does in Java.
+        if event.phase != UsePhase::Block || net::block_id(&*host, level, event.click.pos) != "ae2:charger" {
             return Flow::Continue;
         }
         util::debug(&format!("charger: use_item_on_block {:?}", event.phase));

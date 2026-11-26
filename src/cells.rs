@@ -378,6 +378,13 @@ pub(crate) fn cell_status(stack: &ItemStack) -> i64 {
     if matches!(id, "ae2:creative_item_cell" | "ae2:creative_fluid_cell") {
         return 1;
     }
+    // AbstractPortableCell.getColor(stack, 1): out of power it shows absent (no light), else its contents' status.
+    if let Some(cell) = crate::portable::portable_type(id) {
+        if crate::world::item_power(stack) <= 0.0 {
+            return 0;
+        }
+        return status_number(cell_inventory(stack, cell).status());
+    }
     let Some(cell) = cell_type(id) else { return 0 };
     if let Some(Tag::Long(n)) = custom_data(stack).and_then(|d| d.get(&java("ae2:cell_status"))) {
         return *n;

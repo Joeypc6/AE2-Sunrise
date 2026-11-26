@@ -52,16 +52,21 @@ def fix_shapes(table):
 
 
 def CELL_ITEM(name):
-    return name.startswith(("item_storage_cell_", "fluid_storage_cell_"))
+    return name.startswith(("item_storage_cell_", "fluid_storage_cell_", "portable_item_cell_", "portable_fluid_cell_"))
 
 
-def cell_tint(data):
-    """The cell's light (tint 1) from the `ae2:cell_status` tint source."""
+def cell_tint(data, cell):
+    """An item's tints as 26.3 reads them. A cell's light (tint 1) from the `ae2:cell_status` tint source
+    (StorageCellItem's and AbstractPortableCell's colour handlers: CellState.getStateColor). A `minecraft:dye` default
+    (a portable cell's housing, AbstractPortableCell.getColor; the memory card's pins, MemoryCardItem.getColor) is ARGB
+    in 26.3: the content's plain RGB default has alpha 0, which leaves that layer unseen, so it is made opaque."""
     model = json.loads(data)
     for tint in model.get("model", {}).get("tints", []):
-        if tint.get("type") == "minecraft:custom_model_data":
+        if cell and tint.get("type") == "minecraft:custom_model_data":
             tint.clear()
             tint.update({"type": "ae2:cell_status", "default": 65280})
+        elif tint.get("type") == "minecraft:dye" and 0 <= tint.get("default", -1) <= 0xFFFFFF:
+            tint["default"] = (0xFF000000 | tint["default"]) - (1 << 32)
     return (json.dumps(model, indent=2) + "\n").encode()
 
 
@@ -288,8 +293,8 @@ def main(source):
             elif decl.get("template") in BE_TEMPLATES:
                 be_blocks.append((os.path.basename(rel)[:-5], decl["template"]))
             data = json.dumps(decl, indent=2).encode()
-        if rel.startswith(f"assets/{ID}/items/") and CELL_ITEM(os.path.basename(rel)):
-            data = cell_tint(data)
+        if rel.startswith(f"assets/{ID}/items/") and (CELL_ITEM(os.path.basename(rel)) or b"minecraft:dye" in data):
+            data = cell_tint(data, CELL_ITEM(os.path.basename(rel)))
         out[rel] = data
     for name, states in energy_states.items():
         out[f"assets/{ID}/blockstates/{name}.json"] = states
