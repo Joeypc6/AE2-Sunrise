@@ -767,8 +767,9 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
                     let cpu = if p.cpus == 0 {
                         tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
                     } else {
-                        let name = match p.picked.and_then(|i| p.cpu_list.get(i)) {
-                            Some(n) => p.names.get(n).cloned().unwrap_or_else(|| cpu_label(host, *n)),
+                        // CraftingCPURecord.getName: the CPU's custom name, null (so Automatic) when it has none.
+                        let name = match p.picked.and_then(|i| p.cpu_list.get(i)).and_then(|n| p.names.get(n)) {
+                            Some(n) => n.clone(),
                             None => tr(host, "gui.ae2.Automatic", "Automatic"),
                         };
                         tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
