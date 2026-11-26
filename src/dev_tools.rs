@@ -58,7 +58,7 @@ pub(crate) fn creative_tab(host: &dyn Host, event: &mut BuildCreativeModeTabCont
     }
     for id in ALL {
         if let Some(stack) = crate::cells::new_stack(host, id, 1) {
-            let _ = event.edit.insert(host, CreativeTabPlacement::Last, stack, CreativeTabVisibility::Both);
+            let _ = event.output.insert(CreativeTabPlacement::Last, stack, CreativeTabVisibility::Both);
         }
     }
 }
@@ -882,11 +882,11 @@ fn item_gen_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     };
     let all = fresh || new_filter.is_some();
     fields.items.resize(16, None);
-    for slot in 0..16 {
-        if all || fields.items[slot].as_ref().is_none_or(|s| s.count() == 0) {
-            if let Some(stack) = next_stack(&*host, dim, pos, filter) {
-                fields.items[slot] = Some(stack);
-            }
+    for item in fields.items.iter_mut().take(16) {
+        if (all || item.as_ref().is_none_or(|s| s.count() == 0))
+            && let Some(stack) = next_stack(&*host, dim, pos, filter)
+        {
+            *item = Some(stack);
         }
     }
 }
@@ -983,14 +983,32 @@ pub(crate) fn cube_positions(pos: Pos, size: i32) -> Vec<Pos> {
 }
 
 /// CubeGeneratorBlockEntity.spawn: the block removed, then the item used at each position of the cube, upward
-/// (a DirectionalPlaceContext: a block item places its block where the block there can be replaced). Each placed block
-/// is taken from the stack the player clicked with while it lasts (Java's context holds that very stack).
+/// (a DirectionalPlaceContext: a block item places its block where the block there can be replaced; another item's
+/// useOn runs through a fake player). Each use is taken from the stack the player clicked with while it lasts (Java's
+/// context holds that very stack).
 fn spawn(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, cube: &Cube) {
     let _ = level.remove_block(host, pos, false);
     let Some(stack) = &cube.item else { return };
     let item = stack.item();
-    let Some(block) = host.item_block(item) else { return };
     let mut placed = 0u32;
+    let Some(block) = host.item_block(item) else {
+        // Another item's useOn, as Java's context: a fake player holding it uses it on the bottom of each position.
+        let owner = cube.who.map_or(0, |w| w.0);
+        if let Some(fake) = host.fake_player(level, owner, "[AE2]") {
+            for p in cube_positions(pos, cube.size) {
+                let hit = BlockHit::new([f64::from(p[0]) + 0.5, f64::from(p[1]), f64::from(p[2]) + 0.5], [0, -1, 0], false);
+                let eye = [f64::from(p[0]) + 0.5, f64::from(p[1]) - 0.5, f64::from(p[2]) + 0.5];
+                let setup = PlayerActionSetup::new(Some(stack.clone()), eye, 0.0, -90.0, false);
+                if let Ok(r) = fake.perform_action_scoped(host, PlayerAction::UseOn { hand: Hand::Main, pos: p, hit }, setup)
+                    && r.held.as_ref() != Some(stack)
+                {
+                    placed += 1;
+                }
+            }
+        }
+        take_used(host, cube, stack, placed);
+        return;
+    };
     for p in cube_positions(pos, cube.size) {
         let replaceable = level.block_state(&*host, p).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
         if !replaceable {
@@ -1002,6 +1020,11 @@ fn spawn(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, cube: &Cube) {
             placed += 1;
         }
     }
+    take_used(host, cube, stack, placed);
+}
+
+/// What the cube used, taken from the stack the player clicked with (unless creative).
+fn take_used(host: &mut dyn ServerHost, cube: &Cube, stack: &ItemStack, placed: u32) {
     if let Some((player, hand)) = cube.who {
         let creative = host.player(player).and_then(|p| p.is_creative(&*host)).unwrap_or(false);
         let take = placed.min(stack.count());
