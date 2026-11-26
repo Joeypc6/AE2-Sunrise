@@ -436,6 +436,15 @@ pub(crate) fn screen_click(_host: &dyn ClientHost, block: &str, data: &[i32], at
             return Some(Some(CLIENT_ONLY));
         }
     }
+    // InterfaceScreen.SetAmountButton over a configured cell: the server opens SetStockAmountMenu for it
+    // (InterfaceMenu.openSetAmountMenu).
+    if k == Kind::Interface
+        && let Some(i) = (0..9).find(|i| inside(at, [8.0 + 18.0 * *i as f32, 35.0, 16.0, 16.0]))
+        && with_client(|c| c.ghosts.get(i).is_some_and(Option::is_some))
+    {
+        crate::craft_screens::send(format!("subopen stock {i}"));
+        return Some(Some(CLIENT_ONLY));
+    }
     if let Some(i) = cell_under(block, at) {
         if i >= open_cells(block, data) {
             return Some(Some(CLIENT_ONLY));

@@ -1,11 +1,12 @@
-//! AE2's priority dialog (PriorityScreen, IPriorityHost) for the ME drive, the ME chest, the storage bus, the formation
-//! plane and the interface: a tab at the screen's top right opens a panel over it with the same steps as the pattern
-//! provider's (`craft_screens`), +1 +10 +100 +1000 and back.
+//! AE2's priority (IPriorityHost, PriorityMenu, PriorityScreen) for the ME drive, the ME chest, the storage bus, the
+//! formation plane, the interface and the pattern provider: a tab at the screen's top right has the server open
+//! PriorityMenu for that host (`submenu`), whose screen is drawn here: the NumberEntryWidget (+1 +10 +100 +1000 and
+//! back, the field) and the hints. Each value the field reads goes to the server (PriorityMenu.setPriority), Enter or
+//! the back tab returns to the host's own menu.
 //!
 //! The value lives in the block's (or hosted part's) saved `priority`, which storage already reads
-//! (`storage::holder_priority`, the storage buses' and planes' ticks). A step is a menu button (`PRIO + i`), worked
-//! out on the server from what is saved there, never from a number the client sends; the server answers each step and
-//! each `PRIO_QUERY` with the value on `ae2:priority`.
+//! (`storage::holder_priority`, the storage buses' and planes' ticks). The older menu buttons (`PRIO + i`, worked out
+//! on the server from what is saved) are still taken from a host's menu.
 
 use crate::screens::{spr, tr};
 use crate::util::*;
@@ -19,7 +20,6 @@ pub(crate) const PRIO_QUERY: i32 = PRIO | 15;
 const STEP_SIZES: [i64; 4] = [1, 10, 100, 1000];
 const STEPS: [(f32, f32); 4] = [(20.0, 22.0), (48.0, 28.0), (82.0, 32.0), (120.0, 38.0)];
 const TAB: [f32; 4] = [154.0, 0.0, 22.0, 22.0];
-const PANEL: [f32; 4] = [0.0, 22.0, 176.0, 107.0];
 const TEXT: u32 = 0xFF40_4040;
 
 /// The blocks (and hosted parts) with a priority (IPriorityHost).
@@ -78,13 +78,17 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, block: &str, 
 
 // ---- Client
 
+/// PriorityScreen (priority.json): its window; the NumberEntryWidget's steps (rows at 30 and 72) and field.
+pub(crate) const SIZE: [f32; 2] = [176.0, 125.0];
+const FIELD: [f32; 4] = [60.0, 55.0, 61.0, 12.0];
+/// The field's longest expression.
+const FIELD_CHARS: usize = 32;
+
 #[derive(Default)]
 struct PrioClient {
-    /// The block whose screen drew the tab last ("" when the open screen has none).
-    block: String,
-    open: bool,
-    value: Option<i64>,
-    queued: Vec<i32>,
+    /// PriorityScreen's field, and the value last sent (PriorityMenu.setPriority sends each change).
+    text: String,
+    sent: Option<i64>,
 }
 
 static CLIENT: Mutex<Option<PrioClient>> = Mutex::new(None);
@@ -105,63 +109,70 @@ fn shows_tab(block: &str) -> bool {
 
 /// `screen_draw`, after the screen: the tab (Icon.WRENCH over a button).
 pub(crate) fn draw_tab(block: &str, d: &mut dyn DrawContext, o: [f32; 2]) {
-    let shown = shows_tab(block);
-    with(|c| {
-        if c.block != block {
-            c.open = false;
-            c.value = None;
-        }
-        c.block = if shown { block.to_owned() } else { String::new() };
-    });
-    if !shown {
+    if !shows_tab(block) {
         return;
     }
     d.gui_nine_slice("widget/button", [o[0] + TAB[0], o[1] + TAB[1], TAB[2], TAB[3]], 0xFFFF_FFFF);
     d.sprite("ae2:gui/states", [32.0, 64.0, 16.0, 16.0], [o[0] + 157.0, o[1] + 3.0, 16.0, 16.0], None);
 }
 
-/// `screen_click` on the tab: it opens the panel and asks the server for the value.
+/// `screen_click` on the tab: the server opens PriorityMenu for the block or part (WidgetContainer's priority tab,
+/// SwitchGuisPacket.openSubMenu).
 pub(crate) fn click_tab(block: &str, at: [f32; 2]) -> Option<Option<i32>> {
     if !shows_tab(block) || !inside(at, TAB) {
         return None;
     }
-    with(|c| c.open = true);
-    Some(Some(PRIO_QUERY))
+    crate::craft_screens::send("subopen priority".to_owned());
+    Some(Some(crate::screens::CLIENT_ONLY))
 }
 
 pub(crate) fn tooltip(host: &dyn ClientHost, block: &str, at: [f32; 2], lines: &mut Vec<String>) -> bool {
-    if !shows_tab(block) {
+    if !shows_tab(block) || !inside(at, TAB) {
         return false;
     }
-    if inside(at, TAB) {
-        lines.push(tr(host, "gui.ae2.Priority", "Priority"));
-        return true;
-    }
-    // Under the open panel nothing else shows.
-    with(|c| c.open) && inside(at, PANEL)
+    lines.push(tr(host, "gui.ae2.Priority", "Priority"));
+    true
 }
 
-fn ours(screen: &ScreenView<'_>) -> bool {
-    screen.menu.is_some_and(|m| m.starts_with("ae2:")) && with(|c| !c.block.is_empty())
+/// The field's value: a whole number (an expression's) within an int, as PriorityScreen's widget takes it.
+pub(crate) fn value_of(text: &str) -> Option<i64> {
+    crate::mathexpr::whole(text, i64::from(i32::MIN), i64::from(i32::MAX))
 }
 
-/// The panel, over the screen and its slots (`screen_render_post`).
-pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
-    if !ours(screen) || !with(|c| c.open) {
-        return;
+/// PriorityScreen opened with the host's priority (PriorityMenu's initial data).
+pub(crate) fn open_sub(value: i64) {
+    with(|c| {
+        c.text = value.to_string();
+        c.sent = Some(value);
+    });
+}
+
+/// NumberEntryWidget.setOnChange: each value the field reads goes to the server (PriorityMenu.setPriority).
+fn changed(c: &mut PrioClient) {
+    if let Some(v) = value_of(&c.text)
+        && c.sent != Some(v)
+    {
+        c.sent = Some(v);
+        crate::submenu::send(&format!("prio {v}"));
     }
-    let o = [screen.rect[0], screen.rect[1]];
-    spr(d, "ae2:gui/craft_amt", o, [PANEL[0], PANEL[1]], [0.0, 0.0, PANEL[2], PANEL[3]]);
-    d.text(&tr(host, "gui.ae2.Priority", "Priority"), [o[0] + 8.0, o[1] + 28.0], TEXT, false);
+}
+
+/// PriorityScreen: the title, the steps and field, the insertion and extraction hints.
+pub(crate) fn draw_sub(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
+    spr(d, "ae2:gui/priority", o, [0.0, 0.0], [0.0, 0.0, SIZE[0], SIZE[1]]);
+    d.text(&tr(host, "gui.ae2.Priority", "Priority"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
     for (i, (x, w)) in STEPS.iter().enumerate() {
-        button(d, [o[0] + x, o[1] + 52.0, *w, 20.0], &format!("+{}", STEP_SIZES[i]));
-        button(d, [o[0] + x, o[1] + 94.0, *w, 20.0], &format!("-{}", STEP_SIZES[i]));
+        button(d, [o[0] + x, o[1] + 30.0, *w, 20.0], &format!("+{}", STEP_SIZES[i]));
+        button(d, [o[0] + x, o[1] + 72.0, *w, 20.0], &format!("-{}", STEP_SIZES[i]));
     }
-    d.fill([o[0] + 54.0, o[1] + 76.0, 72.0, 14.0], 0xFFFF_FFFF);
-    d.fill([o[0] + 55.0, o[1] + 77.0, 70.0, 12.0], 0xFF00_0000);
-    let text = with(|c| c.value).map_or_else(|| "...".to_owned(), |v| v.to_string());
-    d.text(&text, [o[0] + 57.0, o[1] + 79.0], 0xFFFF_FFFF, false);
-    d.text(&tr(host, "gui.ae2.PriorityInsertionHint", "Insertion: Higher priority first"), [o[0] + 8.0, o[1] + 117.0], TEXT, false);
+    let [fx, fy, fw, fh] = FIELD;
+    d.fill([o[0] + fx - 1.0, o[1] + fy - 1.0, fw + 2.0, fh + 2.0], 0xFFFF_FFFF);
+    d.fill([o[0] + fx, o[1] + fy, fw, fh], 0xFF00_0000);
+    let text = with(|c| c.text.clone());
+    let color = if value_of(&text).is_some() { 0xFFFF_FFFF } else { 0xFFFF_6060 };
+    d.text(&format!("{text}_"), [o[0] + fx + 2.0, o[1] + fy + 2.0], color, false);
+    d.text(&tr(host, "gui.ae2.PriorityInsertionHint", "Insertion: Higher priority first"), [o[0] + 8.0, o[1] + 98.0], TEXT, false);
+    d.text(&tr(host, "gui.ae2.PriorityExtractionHint", "Extraction: Lower priority first"), [o[0] + 8.0, o[1] + 110.0], TEXT, false);
 }
 
 fn button(d: &mut dyn DrawContext, r: [f32; 4], label: &str) {
@@ -170,52 +181,53 @@ fn button(d: &mut dyn DrawContext, r: [f32; 4], label: &str) {
     d.text(label, [r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - 8.0) / 2.0], 0xFFFF_FFFF, true);
 }
 
-/// A press while the panel is open: its steps, the tab closes it; the panel takes every press over it.
-pub(crate) fn pressed(screen: &ScreenView<'_>) -> bool {
-    if !ours(screen) || !with(|c| c.open) {
-        return false;
-    }
-    let at = [screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]];
-    if inside(at, TAB) {
-        with(|c| c.open = false);
-        return true;
-    }
+/// A press on PriorityScreen: a step changes the field from its value (saturating at the ends of an int). True when
+/// it was the screen's.
+pub(crate) fn sub_click(at: [f32; 2]) -> bool {
     for (i, (x, w)) in STEPS.iter().enumerate() {
-        if inside(at, [*x, 52.0, *w, 20.0]) {
-            with(|c| c.queued.push(PRIO + i as i32));
-            return true;
+        for (row, sign) in [(30.0, 1), (72.0, -1)] {
+            if inside(at, [*x, row, *w, 20.0]) {
+                with(|c| {
+                    let now = value_of(&c.text).unwrap_or(0);
+                    c.text = (now + sign * STEP_SIZES[i]).clamp(i64::from(i32::MIN), i64::from(i32::MAX)).to_string();
+                    changed(c);
+                });
+                return true;
+            }
         }
-        if inside(at, [*x, 94.0, *w, 20.0]) {
-            with(|c| c.queued.push(PRIO + 4 + i as i32));
-            return true;
+    }
+    inside(at, [0.0, 0.0, SIZE[0], SIZE[1]])
+}
+
+/// Keys on PriorityScreen (its field has the focus): backspace; Enter saves and goes back (setOnConfirm:
+/// savePriority, AESubScreen.goBack). Escape closes the menu as any container screen's does.
+pub(crate) fn sub_key(key: &str) -> bool {
+    match key {
+        "key.keyboard.escape" => return false,
+        "key.keyboard.backspace" => with(|c| {
+            c.text.pop();
+            changed(c);
+        }),
+        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
+            with(changed);
+            crate::submenu::send("back");
         }
+        _ => {}
     }
-    inside(at, PANEL)
+    true
 }
 
-/// Escape closes the panel first.
-pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
-    if key == "key.keyboard.escape" && ours(screen) && with(|c| c.open) {
-        with(|c| c.open = false);
-        return true;
-    }
-    false
-}
-
-pub(crate) fn closing() {
-    with(|c| *c = PrioClient::default());
-}
-
-/// The client's tick: the steps pressed, as menu buttons.
-pub(crate) fn client_tick(host: &mut dyn ClientHost) {
-    let queued = with(|c| std::mem::take(&mut c.queued));
-    if queued.is_empty() {
-        return;
-    }
-    let Some(menu) = host.local_player().and_then(|p| p.container_menu(&*host)) else { return };
-    for b in queued {
-        menu.click_button(host, b);
-    }
+pub(crate) fn sub_typed(ch: char) -> bool {
+    with(|c| {
+        if crate::mathexpr::allowed(ch) && c.text.len() < FIELD_CHARS {
+            if c.text == "0" {
+                c.text.clear();
+            }
+            c.text.push(ch);
+            changed(c);
+        }
+    });
+    true
 }
 
 pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
@@ -224,7 +236,7 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
     }
     let v = std::str::from_utf8(data).ok().and_then(|s| s.trim().parse::<i64>().ok());
     if let Some(v) = v {
-        with(|c| c.value = Some(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))));
+        open_sub(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)));
     }
     true
 }
@@ -246,6 +258,16 @@ mod tests {
         assert_eq!(step(7, PRIO_QUERY), None);
         assert_eq!(step(7, PRIO + 9), None);
         assert_eq!(step(7, 3), None);
+    }
+
+    #[test]
+    fn field_values() {
+        assert_eq!(value_of("12"), Some(12));
+        assert_eq!(value_of("-5"), Some(-5));
+        assert_eq!(value_of("2*50"), Some(100));
+        // Past an int it stops at the end; not a number yet, nothing is sent.
+        assert_eq!(value_of("99999999999"), Some(i64::from(i32::MAX)));
+        assert_eq!(value_of("1+"), None);
     }
 
     #[test]

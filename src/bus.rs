@@ -1590,6 +1590,30 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
     Some(InteractionResult::SuccessServer)
 }
 
+/// A sub-menu returning to a hosted part's main menu (ISubMenuHost.returnToMainMenu with the part's locator): the part
+/// on `side` of the cell at `pos` opens again as a click on it does (`use_cell`: the client told which part first, the
+/// menu at the tick's end). False when that side holds no part with a screen.
+pub(crate) fn queue_part_open(host: &mut dyn ServerHost, player: u128, pos: Pos, side: usize) -> bool {
+    let Some(level) = here(&*host) else { return false };
+    let Some(c) = cell(&*host, level, pos) else { return false };
+    let Some(id) = c.parts.get(side).cloned().flatten() else { return false };
+    if !(crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id)) {
+        return false;
+    }
+    with_open(|o| {
+        o.players.insert(player, (pos, side));
+        o.last = c.parts.clone();
+        o.last_side = Some(side);
+    });
+    let _ = crate::util::send_to_player(host, player, NET_BUS, format!("open {side} {id}").as_bytes());
+    let dim = host.dimension();
+    let mut g = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|p| p.0 == dim && p.1 == player && p.2 == pos) {
+        g.push((dim, player, pos, side, id));
+    }
+    true
+}
+
 /// What `use_cell` (and a tunnel's `parts::p2p_use`) answers a click, from what the client reads
 /// (`devices::predict_use`): a tunnel takes a memory card or another kind's attunement item
 /// (P2PTunnelPart.onPartActivate); a monitor on a network takes the main hand's click (AbstractMonitorPart); a part with

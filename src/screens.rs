@@ -98,6 +98,19 @@ pub(crate) struct Client {
 /// The client's state: one for the process (the network thread fills it, the render thread draws it).
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
+/// A sub-menu returns to its host's menu (`fromSubMenu`, `submenu`): the next terminal list to open is that menu's,
+/// within a few seconds.
+static RETURNING: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The server is returning the player from a sub-menu to the host's main menu.
+pub(crate) fn returning() {
+    *RETURNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn take_returning() -> bool {
+    RETURNING.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|t| t.elapsed().as_secs() < 5)
+}
+
 thread_local! {
     /// On the server's thread: the ME chest whose menu is opening now is its terminal.
     static SERVER_CHEST_TERM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1158,6 +1171,15 @@ pub(crate) fn from_server(host: &dyn ClientHost, channel: &str, data: &[u8]) {
                 // `#reset`, so a grid that already makes something shows it on opening. `closing` clears it.
                 // A terminal opened: AE2's terminal settings, the search box focused, the last search kept or not.
                 let s = crate::config::config().settings;
+                // Back from a sub-menu (AEBaseMenu.isReturnedFromSubScreen): MEStorageScreen.init puts the
+                // remembered search back and leaves JEI's alone; the list starts at its top (a new screen's scroll bar).
+                if take_returning() {
+                    c.search_focus = s[crate::config::S_AUTO_FOCUS] && !s[crate::config::S_EXTERNAL_SEARCH];
+                    c.scroll = 0;
+                    c.tag_hits.clear();
+                    opened = true;
+                    continue;
+                }
                 if !s[crate::config::S_REMEMBER_SEARCH] {
                     c.search.clear();
                 }

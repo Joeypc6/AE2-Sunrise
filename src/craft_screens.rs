@@ -1,8 +1,8 @@
 //! Stage 5's client screens: the pattern provider (pattern_provider.json), a crafting CPU's status (CraftingCPUScreen,
 //! craftingcpu.png), the pattern encoding terminal's encoding panel (pattern_modes.png), and the crafting request
-//! dialogs over a terminal: the amount (CraftAmountScreen, craft_amt.png) and the plan (CraftConfirmScreen,
-//! craftingreport.png). The fork opens no second screen over a menu's (`mod_screen_open` while one is open is an API
-//! gap), so the two dialogs are drawn over the terminal in `screen_render_post` and take its clicks and keys.
+//! screens: the amount (CraftAmountScreen, craft_amt.png) and the plan (CraftConfirmScreen, craftingreport.png), the
+//! screens of the server's CraftAmountMenu and CraftConfirmMenu (`submenu`). CraftErrorScreen (a client screen over the
+//! plan's in Java) is drawn in the plan's place.
 
 use crate::autocraft::*;
 use crate::cells::*;
@@ -45,7 +45,7 @@ const AMOUNT_CHARS: usize = 32;
 
 #[derive(Clone)]
 pub(crate) enum Overlay {
-    Amount { index: usize, key: AeKey, text: String },
+    Amount { key: AeKey, text: String },
     Waiting,
     Plan(PlanView),
     Error(String),
@@ -118,11 +118,10 @@ pub(crate) struct CraftClient {
     /// The open assembler's craft: its pattern and grid cells.
     asm: Option<(AeKey, Vec<(usize, AeKey)>)>,
     cpu_scroll: usize,
-    /// The provider screen's priority panel is open.
-    priority_open: bool,
+    /// The request menus' screen (CraftAmountScreen, CraftConfirmScreen, and CraftErrorScreen over the latter).
     overlay: Option<Overlay>,
-    /// enc: what Ctrl + JEI's "+" asks to craft, one plan after the other (CraftConfirmMenu.openWithCraftingList).
-    craft_queue: Vec<(AeKey, i64)>,
+    /// The plan under CraftErrorScreen, shown again as it goes back.
+    plan_kept: Option<PlanView>,
     cpu: CpuView,
     outgoing: Vec<String>,
 }
@@ -282,20 +281,9 @@ pub(crate) fn screen_draw(host: &dyn ClientHost, block: &str, data: &[i32], d: &
         state_button(d, o, PP_TOOLBAR[1], LOCK_ICONS[data.get(1).copied().unwrap_or(0).clamp(0, 4) as usize]);
         // Settings.PATTERN_ACCESS_TERMINAL: Icon.PATTERN_ACCESS_SHOW / HIDE.
         state_button(d, o, PP_TOOLBAR[2], if data.get(3).copied().unwrap_or(0) != 0 { [80.0, 80.0] } else { [64.0, 80.0] });
-        // The priority tab (PriorityScreen as a panel over the screen: the fork opens no screen over a menu's).
+        // The priority tab (PatternProviderScreen's: PriorityMenu, `submenu`).
         d.gui_nine_slice("widget/button", [o[0] + PP_PRIORITY_TAB[0], o[1] + PP_PRIORITY_TAB[1], 22.0, 22.0], 0xFFFF_FFFF);
         d.sprite("ae2:gui/states", [32.0, 64.0, 16.0, 16.0], [o[0] + 157.0, o[1] + 3.0, 16.0, 16.0], None);
-        if with(|c| c.priority_open) {
-            spr(d, "ae2:gui/craft_amt", o, [0.0, 22.0], [0.0, 0.0, 176.0, 107.0]);
-            d.text(&tr(host, "gui.ae2.Priority", "Priority"), [o[0] + 8.0, o[1] + 28.0], TEXT, false);
-            for (x, w, n) in STEPS {
-                button(d, [o[0] + x, o[1] + 52.0, w, 20.0], &format!("+{n}"), true);
-                button(d, [o[0] + x, o[1] + 94.0, w, 20.0], &format!("-{n}"), true);
-            }
-            d.fill([o[0] + 59.0, o[1] + 76.0, 62.0, 14.0], 0xFFFF_FFFF);
-            d.fill([o[0] + 60.0, o[1] + 77.0, 60.0, 12.0], 0xFF00_0000);
-            d.text(&data.get(2).copied().unwrap_or(0).to_string(), [o[0] + 62.0, o[1] + 79.0], 0xFFFF_FFFF, false);
-        }
         return true;
     }
     if block == "ae2:molecular_assembler" {
@@ -338,22 +326,11 @@ pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, _data: &[i32], at
         if inside(at, [PP_TOOLBAR[2][0], PP_TOOLBAR[2][1], 16.0, 16.0]) {
             return Some(Some(PP_PAT_SHOW));
         }
+        // The priority tab: the server opens PriorityMenu for the provider (WidgetContainer's priority tab,
+        // SwitchGuisPacket.openSubMenu).
         if inside(at, PP_PRIORITY_TAB) {
-            with(|c| c.priority_open = !c.priority_open);
-            return Some(None);
-        }
-        if with(|c| c.priority_open) {
-            for (i, (x, w, _)) in STEPS.iter().enumerate() {
-                if inside(at, [*x, 52.0, *w, 20.0]) {
-                    return Some(Some(PP_PRIORITY + i as i32));
-                }
-                if inside(at, [*x, 94.0, *w, 20.0]) {
-                    return Some(Some(PP_PRIORITY + 4 + i as i32));
-                }
-            }
-            if inside(at, [0.0, 22.0, 176.0, 107.0]) {
-                return Some(None);
-            }
+            send("subopen priority".to_owned());
+            return Some(Some(crate::screens::CLIENT_ONLY));
         }
         return None;
     }
@@ -533,14 +510,14 @@ pub(crate) fn encoder_click(host: &dyn ClientHost, at: [f32; 2], foot: f32, righ
     crate::encoder::click(host, at, foot, right)
 }
 
-// ---- The request dialogs over a terminal
+// ---- The crafting request menus over a terminal (CraftAmountMenu, CraftConfirmMenu: `submenu`)
 
-fn dialog_origin(screen: &ScreenView<'_>, plan: bool) -> [f32; 2] {
-    if plan { [screen.rect[0] - 21.0, screen.rect[1]] } else { [screen.rect[0] + 9.0, screen.rect[1] + 17.0] }
-}
+/// CraftAmountScreen's and CraftConfirmScreen's windows (craft_amount.json, craft_confirm.json).
+pub(crate) const AMOUNT_SIZE: [f32; 2] = [176.0, 107.0];
+pub(crate) const CONFIRM_SIZE: [f32; 2] = [238.0, 206.0];
 
-/// A press over a terminal: the open dialog takes it; a click on a craftable with none stored (or the middle button on
-/// any entry) opens the amount dialog.
+/// A press over a terminal: a click on a craftable with none stored (or the middle button on any entry) asks the
+/// server for the amount menu (MEStorageMenu's AUTO_CRAFT: CraftAmountMenu.open with the terminal's locator).
 pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
     crate::encoder::note_mouse(screen.mouse);
     // enc: the access terminal's creative copy (the middle button on a slot).
@@ -562,7 +539,7 @@ pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i3
     }
     if button == 2
         && crate::bus::menu(screen.menu) == Some("ae2:pattern_encoding_terminal")
-        && !with(|c| c.status_open || c.overlay.is_some())
+        && !with(|c| c.status_open)
         && crate::encoder::middle_click([screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]], crate::screens::foot_now())
     {
         return true;
@@ -571,88 +548,18 @@ pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i3
         status_pressed(screen, button);
         return true;
     }
-    let overlay = with(|c| c.overlay.clone());
     let m = screen.mouse;
-    match overlay {
-        Some(Overlay::Amount { index, key, text }) => {
-            let o = dialog_origin(screen, false);
-            let at = [m[0] - o[0], m[1] - o[1]];
-            // The field holds an expression (MathExpressionParser): the steps go from its value.
-            let mut n: i64 = crate::mathexpr::whole(&text, 0, i64::from(i32::MAX)).unwrap_or(0);
-            let mut stepped = false;
-            for (x, w, step) in STEPS {
-                if inside(at, [x, 30.0, w, 20.0]) {
-                    n = if n <= 1 && step > 1 { step } else { n + step };
-                    stepped = true;
-                } else if inside(at, [x, 72.0, w, 20.0]) {
-                    n = (n - step).max(1);
-                    stepped = true;
-                }
-            }
-            if inside(at, NEXT_BUTTON) {
-                request_plan(index, &key, &text);
-                return true;
-            }
-            if !inside(at, [0.0, 0.0, 176.0, 107.0]) {
-                with(|c| c.overlay = None);
-                return true;
-            }
-            if stepped {
-                with(|c| c.overlay = Some(Overlay::Amount { index, key, text: n.clamp(1, i64::from(i32::MAX)).to_string() }));
-            }
-            true
-        }
-        Some(Overlay::Plan(p)) => {
-            let o = dialog_origin(screen, true);
-            let at = [m[0] - o[0], m[1] - o[1]];
-            if inside(at, CONFIRM_CANCEL) {
-                with(|c| {
-                    c.outgoing.push("close".to_owned());
-                    c.overlay = None;
-                    c.craft_queue.clear();
-                });
-            } else if inside(at, CONFIRM_START) && !p.simulation && p.cpus > 0 {
-                let n = p.picked.and_then(|i| p.cpu_list.get(i)).copied().unwrap_or(0);
-                with(|c| {
-                    c.outgoing.push(format!("start {n}"));
-                    c.overlay = Some(Overlay::Waiting);
-                });
-            } else if inside(at, CONFIRM_CPU) && !p.cpu_list.is_empty() {
-                // CraftConfirmScreen's CPU button: automatic, then each free CPU in turn (right: back).
-                let n = p.cpu_list.len();
-                let next = match (p.picked, button == 1) {
-                    (None, false) => Some(0),
-                    (None, true) => Some(n - 1),
-                    (Some(i), false) => (i + 1 < n).then_some(i + 1),
-                    (Some(i), true) => i.checked_sub(1),
-                };
-                with(|c| {
-                    if let Some(Overlay::Plan(v)) = c.overlay.as_mut() {
-                        v.picked = next;
-                    }
-                });
-            }
-            true
-        }
-        Some(Overlay::Waiting) => true,
-        Some(Overlay::Error(_)) => {
-            with(|c| c.overlay = None);
-            true
-        }
-        None => {
-            let at = [m[0] - screen.rect[0], m[1] - screen.rect[1]];
-            let Some((index, key, amount)) = crate::screens::entry_index_at(at) else { return false };
-            let shift = host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift");
-            if (button == 0 && amount == 0 && !shift) || button == 2 {
-                with(|c| c.overlay = Some(Overlay::Amount { index, key, text: "1".to_owned() }));
-                return true;
-            }
-            false
-        }
+    let at = [m[0] - screen.rect[0], m[1] - screen.rect[1]];
+    let Some((index, _, amount)) = crate::screens::entry_index_at(at) else { return false };
+    let shift = host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift");
+    if (button == 0 && amount == 0 && !shift) || button == 2 {
+        send(format!("subopen amount {index}"));
+        return true;
     }
+    false
 }
 
-/// The wheel: the plan's table, the CPU status table, the access terminal's rows.
+/// The wheel: the CPU status table, the access terminal's rows, the encoder's bars.
 pub(crate) fn scrolled(screen: &ScreenView<'_>, dy: f64) -> bool {
     if dy == 0.0 {
         return false;
@@ -675,22 +582,9 @@ pub(crate) fn scrolled(screen: &ScreenView<'_>, dy: f64) -> bool {
         return true;
     }
     if crate::bus::menu(screen.menu) == Some("ae2:pattern_encoding_terminal")
-        && !with(|c| c.overlay.is_some())
         && crate::encoder::scrolled([screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]], crate::screens::foot_now(), dy)
     {
         return true;
-    }
-    if crate::screens::our_menu(screen) {
-        return with(|c| match c.overlay.as_mut() {
-            Some(Overlay::Plan(p)) => {
-                let most = p.rows.len().div_ceil(3).saturating_sub(5);
-                p.scroll = step(p.scroll).min(most);
-                crate::util::debug(&format!("plan scroll {} of {most}", p.scroll));
-                true
-            }
-            Some(_) => true,
-            None => false,
-        });
     }
     match crate::bus::menu(screen.menu) {
         Some("ae2:crafting_cpu") => with(|c| {
@@ -701,6 +595,22 @@ pub(crate) fn scrolled(screen: &ScreenView<'_>, dy: f64) -> bool {
     }
 }
 
+/// The wheel on CraftConfirmScreen: the plan's table (its scroll bar).
+pub(crate) fn confirm_scrolled(dy: f64) -> bool {
+    if dy == 0.0 {
+        return false;
+    }
+    with(|c| {
+        if let Some(Overlay::Plan(p)) = c.overlay.as_mut() {
+            let most = p.rows.len().div_ceil(3).saturating_sub(5);
+            p.scroll = if dy > 0.0 { p.scroll.saturating_sub(1) } else { (p.scroll + 1).min(most) };
+            crate::util::debug(&format!("plan scroll {} of {most}", p.scroll));
+        }
+    });
+    true
+}
+
+/// Over a terminal: the encoder's amount dialog (SetProcessingPatternAmountScreen) and the crafting status.
 pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
     crate::encoder::note_mouse(screen.mouse);
     if !crate::screens::our_menu(screen) {
@@ -712,96 +622,256 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
     }
     if with(|c| c.status_open) {
         draw_status(host, d, screen);
-        return;
-    }
-    let Some(overlay) = with(|c| c.overlay.clone()) else { return };
-    match overlay {
-        Overlay::Amount { key, text, .. } => {
-            let o = dialog_origin(screen, false);
-            spr(d, "ae2:gui/craft_amt", o, [0.0, 0.0], [0.0, 0.0, 176.0, 107.0]);
-            d.text(&tr(host, "gui.ae2.SelectAmount", "Select Amount"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
-            for (x, w, n) in STEPS {
-                button(d, [o[0] + x, o[1] + 30.0, w, 20.0], &format!("+{n}"), true);
-                button(d, [o[0] + x, o[1] + 72.0, w, 20.0], &format!("-{n}"), true);
-            }
-            d.fill([o[0] + 47.0, o[1] + 54.0, 68.0, 14.0], 0xFFFF_FFFF);
-            d.fill([o[0] + 48.0, o[1] + 55.0, 66.0, 12.0], 0xFF00_0000);
-            // An expression the field can't read yet in red (NumberEntryWidget's validation).
-            let color = if amount_of(&text).is_some() { 0xFFFF_FFFF } else { 0xFFFF_6060 };
-            d.text(&format!("{text}_"), [o[0] + 50.0, o[1] + 57.0], color, false);
-            draw_key(host, d, &key, [o[0] + 23.0, o[1] + 53.0], None);
-            button(d, [o[0] + NEXT_BUTTON[0], o[1] + NEXT_BUTTON[1], NEXT_BUTTON[2], NEXT_BUTTON[3]], &tr(host, "gui.ae2.Next", "Next"), true);
-        }
-        Overlay::Waiting | Overlay::Error(_) | Overlay::Plan(_) => {
-            let o = dialog_origin(screen, true);
-            spr(d, "ae2:gui/craftingreport", o, [0.0, 0.0], [0.0, 0.0, 238.0, 206.0]);
-            match overlay {
-                // polish: in the game's language (GuiText.CraftingPlan, CalculatingWait, BytesUsed).
-                Overlay::Waiting => {
-                    let wait = tr(host, "gui.ae2.CalculatingWait", "Calculating Please Wait...");
-                    d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &wait), [o[0] + 8.0, o[1] + 7.0], TEXT, false)
-                }
-                Overlay::Error(e) => {
-                    let title = tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace(" - %s", "").replace("%s", "");
-                    d.text(&title, [o[0] + 8.0, o[1] + 7.0], TEXT, false);
-                    d.text(&e, [o[0] + 8.0, o[1] + 30.0], 0xFFFF_5555, false);
-                }
-                Overlay::Plan(p) => {
-                    let used = tr(host, "gui.ae2.BytesUsed", "%s Bytes Used").replace("%s", &p.bytes.to_string());
-                    d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &used), [o[0] + 8.0, o[1] + 7.0], TEXT, false);
-                    let cells: Vec<(AeKey, Vec<(String, u32)>, u32)> = p
-                        .rows
-                        .iter()
-                        .map(|(k, used, craft, missing)| {
-                            let mut lines = Vec::new();
-                            for (n, key, word) in PLAN_WORDS.map(|(n, k, w)| ([*used, *missing, *craft][n], k, w)) {
-                                if n > 0 {
-                                    lines.push((tr(host, key, word).replace("%s", &k.format_amount(n, AmountFormat::Slot)), TEXT));
-                                }
-                            }
-                            (k.clone(), lines, if *missing > 0 { CELL_MISSING } else { 0 })
-                        })
-                        .collect();
-                    draw_table(host, d, o, 5, &cells, p.scroll);
-                    // CraftConfirmScreen.getNextCpuButtonLabel: no CPU, else the picked CPU's name or Automatic.
-                    let cpu = if p.cpus == 0 {
-                        tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
-                    } else {
-                        // CraftingCPURecord.getName: the CPU's custom name, null (so Automatic) when it has none.
-                        let name = match p.picked.and_then(|i| p.cpu_list.get(i)).and_then(|n| p.names.get(n)) {
-                            Some(n) => n.clone(),
-                            None => tr(host, "gui.ae2.Automatic", "Automatic"),
-                        };
-                        tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
-                    };
-                    let usable = !p.simulation && p.cpus > 0;
-                    button(d, [o[0] + CONFIRM_CPU[0], o[1] + CONFIRM_CPU[1], CONFIRM_CPU[2], CONFIRM_CPU[3]], &cpu, usable);
-                    // The scroll bar beside the table, and the hovered cell's full amounts.
-                    let most = cells.len().div_ceil(3).saturating_sub(5);
-                    let track = 5.0 * 23.0 - 15.0;
-                    let dy = if most == 0 { 0.0 } else { (track * p.scroll as f32 / most as f32).floor() };
-                    let sprite = if most == 0 { "container/creative_inventory/scroller_disabled" } else { "container/creative_inventory/scroller" };
-                    d.sprite(sprite, [0.0, 0.0, 12.0, 15.0], [o[0] + 218.0, o[1] + 19.0 + dy, 12.0, 15.0], None);
-                    let m = screen.mouse;
-                    if let Some(i) = table_cell([m[0] - o[0], m[1] - o[1]], 5, p.scroll)
-                        && let Some((k, used, craft, missing)) = p.rows.get(i)
-                    {
-                        let lines: Vec<Text> = full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]).iter().map(|l| Text::literal(l.trim_start_matches("§7"))).collect();
-                        let _ = d.gui_tooltip(&lines, m);
-                    }
-                    if let Some(k) = &p.key {
-                        d.text(&format!("{} x {}", key_name(host, k), p.amount), [o[0] + 19.0, o[1] + 162.0], TEXT, false);
-                    }
-                    button(d, [o[0] + CONFIRM_START[0], o[1] + CONFIRM_START[1], 50.0, 20.0], &tr(host, "gui.ae2.Start", "Start"), !p.simulation && p.cpus > 0);
-                }
-                Overlay::Amount { .. } => {}
-            }
-            button(d, [o[0] + CONFIRM_CANCEL[0], o[1] + CONFIRM_CANCEL[1], 50.0, 20.0], &tr(host, "gui.ae2.Cancel", "Cancel"), true);
-        }
     }
 }
 
-/// Keys while a dialog is open: digits and backspace edit the amount, Enter is Next, Escape closes the dialog only.
+/// CraftAmountScreen opened (CraftAmountMenu's initial data): the key and the amount field.
+pub(crate) fn open_amount(key: AeKey, amount: i64) {
+    with(|c| {
+        c.overlay = Some(Overlay::Amount { key, text: amount.clamp(1, i64::from(i32::MAX)).to_string() });
+        c.plan_kept = None;
+    });
+}
+
+/// CraftConfirmScreen opened: "Calculating" until the plan comes (CraftConfirmMenu.planJob).
+pub(crate) fn open_confirm() {
+    with(|c| {
+        c.overlay = Some(Overlay::Waiting);
+        c.plan_kept = None;
+    });
+}
+
+/// CraftAmountScreen (craft_amount.json): the title, the NumberEntryWidget's steps and field, the key, Next.
+pub(crate) fn draw_amount(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
+    let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) else { return };
+    spr(d, "ae2:gui/craft_amt", o, [0.0, 0.0], [0.0, 0.0, 176.0, 107.0]);
+    d.text(&tr(host, "gui.ae2.SelectAmount", "Select Amount"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
+    for (x, w, n) in STEPS {
+        button(d, [o[0] + x, o[1] + 30.0, w, 20.0], &format!("+{n}"), true);
+        button(d, [o[0] + x, o[1] + 72.0, w, 20.0], &format!("-{n}"), true);
+    }
+    d.fill([o[0] + 47.0, o[1] + 54.0, 68.0, 14.0], 0xFFFF_FFFF);
+    d.fill([o[0] + 48.0, o[1] + 55.0, 66.0, 12.0], 0xFF00_0000);
+    // An expression the field can't read yet in red (NumberEntryWidget's validation).
+    let valid = amount_of(&text).is_some();
+    d.text(&format!("{text}_"), [o[0] + 50.0, o[1] + 57.0], if valid { 0xFFFF_FFFF } else { 0xFFFF_6060 }, false);
+    draw_key(host, d, &key, [o[0] + 23.0, o[1] + 53.0], None);
+    // CraftAmountScreen: Next is active while the field holds an amount above zero.
+    button(d, [o[0] + NEXT_BUTTON[0], o[1] + NEXT_BUTTON[1], NEXT_BUTTON[2], NEXT_BUTTON[3]], &tr(host, "gui.ae2.Next", "Next"), valid);
+}
+
+/// A press on CraftAmountScreen (`at` from its corner): the steps change the field (from its value), Next asks for
+/// the plan. True when it was the screen's.
+pub(crate) fn amount_click(at: [f32; 2]) -> bool {
+    let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) else { return false };
+    // The field holds an expression (MathExpressionParser): the steps go from its value.
+    let mut n: i64 = crate::mathexpr::whole(&text, 0, i64::from(i32::MAX)).unwrap_or(0);
+    let mut stepped = false;
+    for (x, w, step) in STEPS {
+        if inside(at, [x, 30.0, w, 20.0]) {
+            n = if n <= 1 && step > 1 { step } else { n + step };
+            stepped = true;
+        } else if inside(at, [x, 72.0, w, 20.0]) {
+            n = (n - step).max(1);
+            stepped = true;
+        }
+    }
+    if inside(at, NEXT_BUTTON) {
+        request_plan(&key, &text);
+        return true;
+    }
+    if stepped {
+        with(|c| c.overlay = Some(Overlay::Amount { key, text: n.clamp(1, i64::from(i32::MAX)).to_string() }));
+    }
+    inside(at, [0.0, 0.0, AMOUNT_SIZE[0], AMOUNT_SIZE[1]])
+}
+
+/// Keys on CraftAmountScreen (its field has the focus): backspace, Enter is Next. Escape closes the menu as any
+/// container screen's does; every other key stays with the field.
+pub(crate) fn amount_key(key: &str) -> bool {
+    match key {
+        "key.keyboard.escape" => return false,
+        "key.keyboard.backspace" => with(|c| {
+            if let Some(Overlay::Amount { text, .. }) = c.overlay.as_mut() {
+                text.pop();
+            }
+        }),
+        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
+            if let Some(Overlay::Amount { key, text }) = with(|c| c.overlay.clone()) {
+                request_plan(&key, &text);
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+pub(crate) fn amount_typed(ch: char) -> bool {
+    with(|c| {
+        if let Some(Overlay::Amount { text, .. }) = c.overlay.as_mut()
+            && crate::mathexpr::allowed(ch)
+            && text.len() < AMOUNT_CHARS
+        {
+            if text == "0" {
+                text.clear();
+            }
+            text.push(ch);
+        }
+    });
+    true
+}
+
+/// The amount field as a request: a whole number of at least one (an expression's value), at most what a plan is made
+/// for (CraftAmountScreen: min 1, max Integer.MAX_VALUE). None while it isn't one.
+pub(crate) fn amount_of(text: &str) -> Option<i64> {
+    let n = crate::mathexpr::whole(text, i64::MIN, i64::MAX)?;
+    (n >= 1).then(|| n.min(i64::from(i32::MAX)))
+}
+
+/// Next (or Enter): CraftAmountMenu.confirm on the server (it opens CraftConfirmMenu); with "Pin auto-crafted items",
+/// the key pinned to the grid's first row (PinnedKeys).
+fn request_plan(key: &AeKey, text: &str) {
+    let Some(n) = amount_of(text) else { return };
+    crate::submenu::send(&format!("next {n}"));
+    if crate::config::config().settings[crate::config::S_PIN] {
+        crate::screens::pin(key);
+    }
+}
+
+/// CraftConfirmScreen (craft_confirm.json): the plan's title, its table and scroll bar, the CPU button, the request,
+/// Start and Cancel; CraftErrorScreen in its place after a failed start (a client screen over it, kept as before).
+pub(crate) fn draw_confirm(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
+    let Some(overlay) = with(|c| c.overlay.clone()) else { return };
+    spr(d, "ae2:gui/craftingreport", o, [0.0, 0.0], [0.0, 0.0, 238.0, 206.0]);
+    match overlay {
+        // polish: in the game's language (GuiText.CraftingPlan, CalculatingWait, BytesUsed).
+        Overlay::Waiting => {
+            let wait = tr(host, "gui.ae2.CalculatingWait", "Calculating Please Wait...");
+            d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &wait), [o[0] + 8.0, o[1] + 7.0], TEXT, false)
+        }
+        Overlay::Error(e) => {
+            let title = tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace(" - %s", "").replace("%s", "");
+            d.text(&title, [o[0] + 8.0, o[1] + 7.0], TEXT, false);
+            d.text(&e, [o[0] + 8.0, o[1] + 30.0], 0xFFFF_5555, false);
+        }
+        Overlay::Plan(p) => {
+            let used = tr(host, "gui.ae2.BytesUsed", "%s Bytes Used").replace("%s", &p.bytes.to_string());
+            d.text(&tr(host, "gui.ae2.CraftingPlan", "Crafting Plan - %s").replace("%s", &used), [o[0] + 8.0, o[1] + 7.0], TEXT, false);
+            let cells = plan_cells(host, &p);
+            draw_table(host, d, o, 5, &cells, p.scroll);
+            // CraftConfirmScreen.getNextCpuButtonLabel: no CPU, else the picked CPU's name or Automatic.
+            let cpu = if p.cpus == 0 {
+                tr(host, "gui.ae2.NoCraftingCPUs", "No Crafting CPUs are Available")
+            } else {
+                // CraftingCPURecord.getName: the CPU's custom name, null (so Automatic) when it has none.
+                let name = match p.picked.and_then(|i| p.cpu_list.get(i)).and_then(|n| p.names.get(n)) {
+                    Some(n) => n.clone(),
+                    None => tr(host, "gui.ae2.Automatic", "Automatic"),
+                };
+                tr(host, "gui.ae2.SelectedCraftingCPU", "Crafting CPU: %s").replace("%s", &name)
+            };
+            let usable = !p.simulation && p.cpus > 0;
+            button(d, [o[0] + CONFIRM_CPU[0], o[1] + CONFIRM_CPU[1], CONFIRM_CPU[2], CONFIRM_CPU[3]], &cpu, usable);
+            // The scroll bar beside the table.
+            let most = cells.len().div_ceil(3).saturating_sub(5);
+            let track = 5.0 * 23.0 - 15.0;
+            let dy = if most == 0 { 0.0 } else { (track * p.scroll as f32 / most as f32).floor() };
+            let sprite = if most == 0 { "container/creative_inventory/scroller_disabled" } else { "container/creative_inventory/scroller" };
+            d.sprite(sprite, [0.0, 0.0, 12.0, 15.0], [o[0] + 218.0, o[1] + 19.0 + dy, 12.0, 15.0], None);
+            if let Some(k) = &p.key {
+                d.text(&format!("{} x {}", key_name(host, k), p.amount), [o[0] + 19.0, o[1] + 162.0], TEXT, false);
+            }
+            button(d, [o[0] + CONFIRM_START[0], o[1] + CONFIRM_START[1], 50.0, 20.0], &tr(host, "gui.ae2.Start", "Start"), usable);
+        }
+        Overlay::Amount { .. } => {}
+    }
+    button(d, [o[0] + CONFIRM_CANCEL[0], o[1] + CONFIRM_CANCEL[1], 50.0, 20.0], &tr(host, "gui.ae2.Cancel", "Cancel"), true);
+}
+
+/// A table's cells: each key with its lines (text, colour) and its background.
+type TableCells = Vec<(AeKey, Vec<(String, u32)>, u32)>;
+
+/// The plan's table cells: from storage, missing, to craft (CraftConfirmTableRenderer), red behind a missing one.
+fn plan_cells(host: &dyn ClientHost, p: &PlanView) -> TableCells {
+    p.rows
+        .iter()
+        .map(|(k, used, craft, missing)| {
+            let mut lines = Vec::new();
+            for (n, key, word) in PLAN_WORDS.map(|(n, k, w)| ([*used, *missing, *craft][n], k, w)) {
+                if n > 0 {
+                    lines.push((tr(host, key, word).replace("%s", &k.format_amount(n, AmountFormat::Slot)), TEXT));
+                }
+            }
+            (k.clone(), lines, if *missing > 0 { CELL_MISSING } else { 0 })
+        })
+        .collect()
+}
+
+/// The hovered plan cell's full amounts (CraftConfirmTableRenderer's tooltip), `at` from the screen's corner.
+pub(crate) fn confirm_tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec<String>) {
+    let Some(Overlay::Plan(p)) = with(|c| c.overlay.clone()) else { return };
+    if let Some(i) = table_cell(at, 5, p.scroll)
+        && let Some((k, used, craft, missing)) = p.rows.get(i)
+    {
+        lines.extend(full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]));
+    }
+}
+
+/// A press on CraftConfirmScreen: Cancel (CraftConfirmMenu.goBack), Start (startJob) and the CPU button
+/// (cycleSelectedCPU, right: back); over CraftErrorScreen any press goes back to the plan. True when it was the
+/// screen's.
+pub(crate) fn confirm_click(at: [f32; 2], right: bool) -> bool {
+    let overlay = with(|c| c.overlay.clone());
+    if let Some(Overlay::Error(_)) = overlay {
+        with(|c| c.overlay = Some(c.plan_kept.take().map_or(Overlay::Waiting, Overlay::Plan)));
+        return true;
+    }
+    if inside(at, CONFIRM_CANCEL) {
+        crate::submenu::send("cancel");
+        return true;
+    }
+    let Some(Overlay::Plan(p)) = overlay else { return inside(at, [0.0, 0.0, CONFIRM_SIZE[0], CONFIRM_SIZE[1]]) };
+    if inside(at, CONFIRM_START) {
+        start_plan(&p);
+    } else if inside(at, CONFIRM_CPU) && !p.cpu_list.is_empty() && !p.simulation {
+        // CraftConfirmScreen's CPU button: automatic, then each free CPU in turn (right: back).
+        let n = p.cpu_list.len();
+        let next = match (p.picked, right) {
+            (None, false) => Some(0),
+            (None, true) => Some(n - 1),
+            (Some(i), false) => (i + 1 < n).then_some(i + 1),
+            (Some(i), true) => i.checked_sub(1),
+        };
+        with(|c| {
+            if let Some(Overlay::Plan(v)) = c.overlay.as_mut() {
+                v.picked = next;
+            }
+        });
+    }
+    inside(at, [0.0, 0.0, CONFIRM_SIZE[0], CONFIRM_SIZE[1]])
+}
+
+/// Start, when the plan can run: the picked CPU's number (0: automatic).
+fn start_plan(p: &PlanView) {
+    if p.simulation || p.cpus == 0 {
+        return;
+    }
+    let n = p.picked.and_then(|i| p.cpu_list.get(i)).copied().unwrap_or(0);
+    crate::submenu::send(&format!("start {n}"));
+}
+
+/// Keys on CraftConfirmScreen: Enter is Start (CraftConfirmScreen.keyPressed); the rest as any container screen's.
+pub(crate) fn confirm_key(key: &str) -> bool {
+    if !matches!(key, "key.keyboard.enter" | "key.keyboard.keypad.enter") {
+        return false;
+    }
+    if let Some(Overlay::Plan(p)) = with(|c| c.overlay.clone()) {
+        start_plan(&p);
+    }
+    true
+}
+
+/// Keys over a terminal: the encoder's amount dialog and the crafting status take them while open.
 pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
     if !crate::screens::our_menu(screen) {
         return false;
@@ -817,48 +887,7 @@ pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
         }
         return true;
     }
-    let Some(overlay) = with(|c| c.overlay.clone()) else { return false };
-    match key {
-        "key.keyboard.escape" => with(|c| {
-            if matches!(c.overlay, Some(Overlay::Plan(_))) {
-                c.outgoing.push("close".to_owned());
-            }
-            c.overlay = None;
-            c.craft_queue.clear();
-        }),
-        "key.keyboard.backspace" => with(|c| {
-            if let Some(Overlay::Amount { text, .. }) = c.overlay.as_mut() {
-                text.pop();
-            }
-        }),
-        "key.keyboard.enter" | "key.keyboard.keypad.enter" => {
-            if let Overlay::Amount { index, key, text } = overlay {
-                request_plan(index, &key, &text);
-            }
-        }
-        _ => {}
-    }
-    true
-}
-
-/// The amount dialog's field as a request: a whole number of at least one (an expression's value), at most what a plan
-/// is made for. None while it isn't one.
-fn amount_of(text: &str) -> Option<i64> {
-    let n = crate::mathexpr::whole(text, i64::MIN, i64::MAX)?;
-    (n >= 1).then(|| n.min(i64::from(i32::MAX)))
-}
-
-/// Next (or Enter) on the amount dialog: the plan asked for; with "Pin auto-crafted items", the key pinned to the grid's
-/// first row (PinnedKeys).
-fn request_plan(index: usize, key: &AeKey, text: &str) {
-    let Some(n) = amount_of(text) else { return };
-    with(|c| {
-        c.outgoing.push(format!("plan {index} {n}"));
-        c.overlay = Some(Overlay::Waiting);
-    });
-    if crate::config::config().settings[crate::config::S_PIN] {
-        crate::screens::pin(key);
-    }
+    false
 }
 
 pub(crate) fn typed(screen: &ScreenView<'_>, ch: char) -> bool {
@@ -869,33 +898,13 @@ pub(crate) fn typed(screen: &ScreenView<'_>, ch: char) -> bool {
         crate::encoder::dialog_typed(ch);
         return true;
     }
-    with(|c| {
-        if c.status_open {
-            return true;
-        }
-        match c.overlay.as_mut() {
-            Some(Overlay::Amount { text, .. }) => {
-                if crate::mathexpr::allowed(ch) && text.len() < AMOUNT_CHARS {
-                    if text == "0" {
-                        text.clear();
-                    }
-                    text.push(ch);
-                }
-                true
-            }
-            Some(_) => true,
-            None => false,
-        }
-    })
+    with(|c| c.status_open)
 }
 
+/// A screen closed. The request menus' state stays: their screens set it up as they open (an in-place switch may close
+/// the old screen after the new one was built).
 pub(crate) fn closing() {
     with(|c| {
-        c.priority_open = false;
-        c.craft_queue.clear();
-        if c.overlay.take().is_some() {
-            c.outgoing.push("close".to_owned());
-        }
         if std::mem::take(&mut c.status_open) {
             c.outgoing.push("status off".to_owned());
         }
@@ -914,17 +923,7 @@ pub(crate) fn jobs() -> (usize, Vec<AeKey>) {
 
 /// Whether a dialog or the crafting status covers the terminal.
 pub(crate) fn covered() -> bool {
-    with(|c| c.status_open || c.overlay.is_some()) || crate::encoder::dialog_open()
-}
-
-/// enc: the next ingredient Ctrl + "+" asks to craft: its plan, as the amount dialog's Next asks for one.
-fn craft_next(c: &mut CraftClient) {
-    while let Some((key, amount)) = c.craft_queue.pop() {
-        let Some(index) = crate::screens::index_of(&key) else { continue };
-        c.outgoing.push(format!("plan {index} {}", amount.clamp(1, i64::from(i32::MAX))));
-        c.overlay = Some(Overlay::Waiting);
-        return;
-    }
+    with(|c| c.status_open) || crate::encoder::dialog_open()
 }
 
 // ---- The terminal's crafting status tab (CraftingStatusScreen over the terminal)
@@ -1150,27 +1149,21 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
                 }
                 return true;
             }
-            // enc: Ctrl + JEI's "+": the missing ingredients to craft, one plan after the other.
-            if head == crate::ct_transfer::CRAFT_LIST {
-                let mut list: Vec<(AeKey, i64)> = lines.filter_map(|l| l.split_once(' ').and_then(|(n, k)| Some((key_from_string(k)?, n.parse().ok()?)))).take(9).collect();
-                list.reverse();
+            // A started job: the server switches the menu (the terminal, or the next plan of a list).
+            if head == crate::ct_transfer::CRAFT_LIST || head.starts_with("#started") {
+                return true;
+            }
+            // A start refused: CraftErrorScreen over the plan, which it goes back to.
+            if let Some(why) = head.strip_prefix("#error ") {
                 with(|c| {
-                    if c.overlay.is_none() && !c.status_open {
-                        c.craft_queue = list;
-                        craft_next(c);
+                    if let Some(Overlay::Plan(p)) = c.overlay.take() {
+                        c.plan_kept = Some(p);
                     }
+                    c.overlay = Some(Overlay::Error(why.to_owned()));
                 });
                 return true;
             }
-            if head.starts_with("#started") && with(|c| !c.craft_queue.is_empty()) {
-                with(craft_next);
-                return true;
-            }
-            let overlay = if let Some(why) = head.strip_prefix("#error ") {
-                Some(Overlay::Error(why.to_owned()))
-            } else if head.starts_with("#started") {
-                None
-            } else if let Some(rest) = head.strip_prefix("#plan ") {
+            let overlay = if let Some(rest) = head.strip_prefix("#plan ") {
                 let mut w = rest.splitn(4, ' ');
                 let mut p = PlanView {
                     bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0),
