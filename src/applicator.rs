@@ -260,8 +260,10 @@ fn swap_block(state: &str, to: &str) -> String {
 /// ColorApplicatorItem.recolourBlock: true when the block took the colour.
 fn recolour(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, color: usize) -> bool {
     let block = crate::net::block_id(&*host, level, pos);
-    // A cable bus: its cable (CableBusBlock.recolorBlock).
-    if crate::bus::is_cell_block(&block) {
+    // A cable bus: its cable (CableBusBlock.recolorBlock). Read by the block itself: the network's id of a cable bus is
+    // its cable's.
+    let raw = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
+    if crate::bus::is_cell_block(&raw) {
         let Some(cable) = crate::bus::cable_at(&*host, level, pos) else {
             return false;
         };
@@ -308,7 +310,8 @@ fn set_swapped(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str) -
 /// The colour a block shows the applicator (IColorableBlockEntity.getColor): a cable's or a cable bus's cable's.
 fn block_color(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<usize> {
     let block = crate::net::block_id(host, level, pos);
-    let cable = if crate::bus::is_cell_block(&block) {
+    let raw = level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).unwrap_or_default();
+    let cable = if crate::bus::is_cell_block(&raw) {
         crate::bus::cable_at(host, level, pos)?
     } else {
         block

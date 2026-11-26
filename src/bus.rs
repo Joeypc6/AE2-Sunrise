@@ -1,13 +1,19 @@
-//! The cable bus (CableBusContainer, CableBusBlock): one cable's cell holding the cable, up to six parts and facades.
-//! Upstream's design (`../ae2-horizon/PLAN.md`, Rounds 21 and 22) on the fork's APIs:
-//! - the cell is a facade twin (`ae2:hz_fcb<core>_<n>[rotation]`, block entity type `cable_bus`), whose state's shape
-//!   holds the cable's arms (bits 0 to 5) and plates (bits 6 to 11): its collision and what a click can hit;
+//! The cable bus (CableBusBlock, CableBusBlockEntity, CableBusContainer): Java's single `ae2:cable_bus` block, whose
+//! block entity holds the cable, up to six parts and the facades. A plain cable is a cell with only its cable.
+//! Upstream's design (`../ae2-horizon/PLAN.md`, Rounds 21 and 22) on Sunrise's APIs:
+//! - the block is `ae2:cable_bus[light_level, waterlogged]`, as Java's (CableBusBlock.LIGHT_LEVEL, WATERLOGGED); its block
+//!   entity publishes its shapes (`BlockEntityRef::set_shapes`, CableBusContainer.getShape / getCollisionShape), and
+//!   item entities get Java's thinner facades (`collision_shape`, `forItemEntity`);
+//! - the cable's pieces are meshed with the chunk (`set_block_extra_models`, as Java's baked model reads its model
+//!   data); a smart cable's lights, the parts, the facades and the monitors' screens are drawn by `submit`;
 //! - each part is a network node of its own at a position past the world's top (`util::hosted`); its block entity
 //!   fields are the cell's: its nbt under `p<side>`, its slots `side * SLOTS ..`, its data `side * DATA ..`. Its
 //!   logic is the part's own (`devices::run_device`), and `util::add` steps from the cell, so its target is the
 //!   cell's real neighbour;
 //! - the cell's block entity is each part's menu holder (`ae2:cable_bus`, six parts' slots, the open part's shown);
-//! - aiming, the outline and breaking are each part's own shape (AE2's part boxes), drawn and picked by the mod.
+//! - aiming, the outline and breaking are each part's own shape (AE2's part boxes), drawn and picked by the mod;
+//! - worlds saved before W1 (plain cable blocks, the `hz_fcb*`/`hz_fcl*` shape and light twins, `hz_fcable_*`) are
+//!   converted after their chunk loads (`migrate`).
 
 use crate::util::*;
 use mod_api::*;
@@ -31,7 +37,38 @@ pub(crate) struct Cell {
     pub(crate) facades: [Option<String>; 6],
 }
 
+/// Java's cable bus block.
+pub(crate) const CABLE_BUS: &str = "ae2:cable_bus";
+
+/// The cable bus's block key, once a host has named it (`collision_shape` gets no host).
+static CABLE_BUS_KEY: std::sync::OnceLock<BlockKey> = std::sync::OnceLock::new();
+
+fn note_bus_key(host: &dyn Host) {
+    if CABLE_BUS_KEY.get().is_none()
+        && let Some(s) = host.block_state_id(CABLE_BUS)
+    {
+        let _ = CABLE_BUS_KEY.set(s.block());
+    }
+}
+
+/// Every cable item (ColoredPartItem<CablePart>: 5 kinds in 17 colours), which places a cable bus.
+pub(crate) fn cable_items() -> Vec<String> {
+    let mut out = Vec::new();
+    for color in CABLE_COLORS {
+        for kind in ["glass_cable", "covered_cable", "smart_cable", "covered_dense_cable", "smart_dense_cable"] {
+            out.push(format!("ae2:{color}_{kind}"));
+        }
+    }
+    out
+}
+
+/// A cell: the cable bus, or one of the twins a world saved before W1 has until its chunk's conversion (`migrate`).
 pub(crate) fn is_cell_block(id: &str) -> bool {
+    id == CABLE_BUS || is_legacy_cell(id)
+}
+
+/// The shape (`hz_fcb<core>_<n>`) and light (`hz_fcl<plates>_<n>`) twins the cable bus was before W1.
+pub(crate) fn is_legacy_cell(id: &str) -> bool {
     id.starts_with("ae2:hz_fcb") || id.starts_with("ae2:hz_fcl")
 }
 
@@ -276,7 +313,7 @@ pub(crate) fn hostable(id: &str) -> bool {
     crate::net::is_part(id) && !id.starts_with("ae2:hz_")
 }
 
-/// The cable's core: glass 0, covered and smart 1, dense 2 (the twins' three families).
+/// The cable's core: glass 0, covered and smart 1, dense 2 (CablePart.getBoxes: 6..10, 5..11, 3..13).
 fn core_of(cable: &str) -> usize {
     match crate::net::cable(cable) {
         Some((_, true)) => 2,
@@ -348,8 +385,8 @@ fn pick_point(c: &Cell, at: [f64; 3]) -> Option<usize> {
             return Some(s);
         }
     }
-    // fixE: a thin rod (the quartz fiber, a level emitter, the anchor) has no cable arm under it: the cell's shape
-    // there is its side's arm (`look_of`), so a hit on that arm, past the core, is the rod's.
+    // fixE: a thin rod (the quartz fiber, a level emitter, the anchor) has no cable arm under it (`cable_look`): a hit
+    // where its side's arm would be, past the core, is the rod's.
     let [lo, hi] = CORE[core_of(&c.cable).min(2)];
     for s in 0..6 {
         if let Some(id) = &c.parts[s]
@@ -474,82 +511,233 @@ fn pick_ray(c: &Cell, arms: u32, o: [f64; 3], d: [f64; 3]) -> Option<usize> {
     best.map(|(_, w)| w)
 }
 
-// ---- The twin's state: arms and plates
+// ---- The cell's arms, shapes and light (CablePart.updateConnections, CableBusContainer.getShape,
+// getCollisionShape, getLightValue)
 
-/// The twin block and rotation for a look (`n * 16 + rotation`).
-fn twin_state(core: usize, look: u32) -> String {
-    format!("ae2:hz_fcb{core}_{}[rotation={}]", look / 16, look % 16)
+/// The arms a cell's cable has toward its neighbours (CablePart's connections): a neighbour it joins, as a cable's,
+/// or a neighbour cell's toggle bus or quartz fiber facing this side. A side with a part or a facade has none.
+fn arms_at(host: &dyn Host, level: LevelRef, pos: Pos, c: &Cell) -> u32 {
+    let mut arms = 0u32;
+    for (s, d) in SIDES.iter().enumerate() {
+        if c.parts[s].is_some() || c.facades[s].is_some() {
+            continue;
+        }
+        let q = add(pos, *d);
+        let other = crate::net::block_id(host, level, q);
+        // [blocks] Or a neighbour cell's toggle bus or quartz fiber facing this side (`links`).
+        if crate::net::is_network_block(&other) && crate::net::links(host, level, pos, &c.cable, q, &other) || crate::links::faces_outer(host, level, q, pos) {
+            arms |= 1 << s;
+        }
+    }
+    arms
 }
 
-fn look_of(arms: u32, c: &Cell) -> u32 {
-    // Parts are plates (their face) unless thin enough to be a rod; the rod is the side's arm.
-    let mut arms = arms;
-    let mut plates = 0;
+/// CableBusBakedModel / CableBusRenderState: the sides the cable is drawn out to (its arms toward neighbours, and an
+/// arm to each part that has one) and whether its core is drawn (a part keeps the core: no straight run).
+/// - a part's side has no arm to a neighbour (its part decides);
+/// - the anchor wants no cable at all; the level emitters and the quartz fiber keep the core but get no arm;
+/// - a dense cable draws no arm to a part (buildCableModel's attachment switch has no dense case): its core reaches it.
+pub(crate) fn cable_look(c: &Cell, arms: u32) -> (u32, bool) {
+    let (arm_parts, core_parts) = (0..6).fold((0u32, false), |(m, core), s| match c.parts[s].as_deref().map(|id| crate::net::ae2_name(id).unwrap_or("")) {
+        Some("cable_anchor") => (m, core),
+        Some("level_emitter" | "energy_level_emitter" | "quartz_fiber") => (m, true),
+        Some(_) => (m | 1 << s, true),
+        None => (m, core),
+    });
+    let arm_parts = if cable_kind(&c.cable).is_some_and(|(k, _)| k.starts_with("dense")) { 0 } else { arm_parts };
+    (((arms & !part_mask(c)) | arm_parts) & 63, core_parts)
+}
+
+/// FacadePart.getBoxes: a facade's collision box, one pixel thick (to 15.9 for an item entity, so an annihilation
+/// plane behind it still meets the items).
+fn facade_collision_box(side: usize, item_entity: bool) -> [f64; 6] {
+    on_side(&[0.0, 0.0, 15.0, 16.0, 16.0, if item_entity { 15.9 } else { 16.0 }], side)
+}
+
+/// CableBusContainer.createShape: the cable (its core and the arms it is drawn with), each part's boxes and each
+/// facade's: the outline (what is picked and outlined; a facade as its whole plate, as the port draws and picks it)
+/// and the collision (Java's facade boxes; `item_entity` for an item entity's query).
+pub(crate) fn shapes_of(c: &Cell, arms: u32, item_entity: bool) -> BlockEntityShapes {
+    let (on, _) = cable_look(c, arms);
+    let mut solid = cable_boxes(core_of(&c.cable), on);
+    for s in 0..6 {
+        if let Some(id) = &c.parts[s] {
+            solid.extend(part_boxes(id, s));
+        }
+    }
+    let mut outline = solid.clone();
+    let mut collision = solid;
     for s in 0..6 {
         if c.facades[s].is_some() {
-            plates |= 1 << s;
-        }
-        if let Some(id) = &c.parts[s] {
-            arms |= 1 << s;
-            if !matches!(crate::net::ae2_name(id), Some("level_emitter" | "energy_level_emitter" | "quartz_fiber" | "toggle_bus" | "inverted_toggle_bus" | "cable_anchor")) {
-                plates |= 1 << s;
-            }
+            outline.push(facade_box(s));
+            collision.push(facade_collision_box(s, item_entity));
         }
     }
-    (arms & 63) | (plates & 63) << 6
+    BlockEntityShapes { outline, collision }
 }
 
-/// Looks waiting for the level's tick end (a block entity's tick can't replace its own block): block, rotation.
-static LOOKS: Mutex<Vec<(&'static str, Pos, String, u32)>> = Mutex::new(Vec::new());
-
-/// The cell's twin: its arms and plates (`hz_fcb`), or, with a lit panel, its plates on a light twin (`hz_fcl15`,
-/// light 15 as the panels' lit blocks; those twins hold plates only).
-fn want_state(c: &Cell, arms: u32, lit: bool) -> (String, u32) {
-    let look = look_of(arms, c);
-    if lit {
-        let plates = look >> 6;
-        return (format!("ae2:hz_fcl15_{}", plates / 16), plates % 16);
+/// The light a reporting part gives while powered (AbstractReportingPart.getLightLevel): a panel (isLightSource) 15,
+/// a terminal or monitor 9; None for the other parts.
+fn reporting_light(id: &str) -> Option<u32> {
+    match crate::net::ae2_name(id)? {
+        "monitor" | "semi_dark_monitor" | "dark_monitor" => Some(15),
+        "terminal" | "crafting_terminal" | "pattern_encoding_terminal" | "pattern_access_terminal" | "storage_monitor" | "conversion_monitor" => Some(9),
+        _ => None,
     }
-    (format!("ae2:hz_fcb{}_{}", core_of(&c.cable), look / 16), look % 16)
 }
 
-/// Puts the cell's twin `block[rotation=rot]`, its block entity's data kept.
-fn set_look(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, block: &str, rot: u32) {
-    let want = format!("{block}[rotation={rot}]");
-    let look = rot;
-    let cur = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
-    if !is_cell_block(&cur) {
-        return;
+/// `BlockState.getLightBlock` as vanilla's default works it out: a solid render cube 15, a block skylight passes
+/// down 0, else 1.
+fn light_block(host: &dyn Host, level: LevelRef, pos: Pos) -> u32 {
+    let Some(state) = level.block_state(host, pos) else { return 0 };
+    let states = host.block_states();
+    if states.is_solid_render(state).unwrap_or(false) {
+        15
+    } else if states.propagates_skylight_down(state).unwrap_or(true) {
+        0
+    } else {
+        1
     }
-    if cur == block {
-        let r = look.to_string();
-        if level.block_property(&*host, pos, "rotation").map(str::to_owned).as_deref() != Some(r.as_str()) {
-            crate::util::set_prop(host, pos, "rotation", &r, 3);
-        }
+}
+
+/// CableBusContainer.getLightValue: the brightest part's light. A reporting part gives its light while powered, less
+/// what the block in front of it takes (AbstractReportingPart.blockLight).
+fn light_of(host: &dyn Host, level: LevelRef, dim: &'static str, pos: Pos, c: &Cell) -> u32 {
+    (0..6)
+        .filter_map(|s| {
+            let emit = reporting_light(c.parts[s].as_deref()?)?;
+            crate::net::device_state(dim, hosted(pos, s)).1.then(|| emit.saturating_sub(light_block(host, level, add(pos, SIDES[s]))))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Cells whose looks, shapes and light are to be worked out again at the level's tick end (`refresh`).
+static REFRESH: Mutex<Vec<(&'static str, Pos)>> = Mutex::new(Vec::new());
+
+/// What each cell last published: its cell, arms and light (a publish is skipped when they are the same).
+type Published = HashMap<(&'static str, Pos), (Cell, u32, u32)>;
+static PUBLISHED: Mutex<Option<Published>> = Mutex::new(None);
+
+fn with_published<R>(f: impl FnOnce(&mut Published) -> R) -> R {
+    let mut g = PUBLISHED.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+/// Queues `pos` for `refresh` at the level's tick end.
+pub(crate) fn queue_refresh(dim: &'static str, pos: Pos) {
+    let mut g = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() < 1 << 16 {
+        g.push((dim, pos));
+    }
+}
+
+/// A block at `pos` changed: the cell there (if it is one) and the cells around it work out their arms again.
+pub(crate) fn note_neighbours(dim: &'static str, pos: Pos) {
+    queue_refresh(dim, pos);
+    for d in SIDES {
+        queue_refresh(dim, [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]]);
+    }
+}
+
+/// A cable bus's looks (its arms and each side's channels: CablePart.getChannelsOnSide, 6 bits a side), light and
+/// shapes from what it holds and what is around it, each written only when it changed (a write reaches clients).
+pub(crate) fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) {
+    note_bus_key(&*host);
+    if level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).as_deref() != Some(CABLE_BUS) {
         return;
     }
     let Some(be) = host.block_entity(level, pos) else { return };
-    let nbt = be.data(&*host).unwrap_or_default();
-    let items: Vec<Option<ItemStack>> = (0..6 * SLOTS).map(|i| be.item_slot(&*host, i as u32).ok().flatten()).collect();
-    let data = be.data_slots(&*host).unwrap_or_default();
-    let Some(state) = host.block_state_id(&want) else { return };
-    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS;
-    if !matches!(level.set_block(host, pos, state, flags), Ok(true)) {
+    let Some(mut nbt) = be.data(&*host) else { return };
+    let c = read_cell(&nbt);
+    if c.cable.is_empty() {
         return;
     }
-    restore(host, level, pos, nbt, items, data);
+    let dim = host.dimension();
+    with_cells(|t| t.insert((dim, pos), c.clone()));
+    let arms = arms_at(&*host, level, pos, &c);
+    let mut looks = match nbt.get(&java("looks")) {
+        Some(Tag::Compound(l)) => l.clone(),
+        _ => Compound::new(),
+    };
+    looks.insert(java("arms"), Tag::Long(i64::from(arms)));
+    let ch = crate::net::side_channels_at(dim, pos);
+    looks.insert(java("ch"), Tag::Long((0..6).fold(0i64, |m, s| m | i64::from(ch[s].min(63)) << (6 * s))));
+    if set_looks(&mut nbt, looks) && be.replace_data(host, nbt).is_ok() {
+        crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
+    }
+    let light = light_of(&*host, level, dim, pos, &c);
+    if with_published(|p| p.get(&(dim, pos)) == Some(&(c.clone(), arms, light))) {
+        return;
+    }
+    let now: u32 = level.block_property(&*host, pos, "light_level").and_then(|l| l.parse().ok()).unwrap_or(0);
+    if now != light {
+        crate::util::set_prop(host, pos, "light_level", &light.to_string(), 3);
+        crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
+    }
+    // Published after the light: a block change drops what a block entity published.
+    let Some(be) = host.block_entity(level, pos) else { return };
+    match be.set_shapes(host, Some(shapes_of(&c, arms, false))) {
+        Ok(_) => {
+            note_item_shapes(false, dim, pos, &c, arms);
+            with_published(|p| p.insert((dim, pos), (c, arms, light)));
+        }
+        Err(e) => debug(&format!("bus: {pos:?} shapes refused: {e:?}")),
+    }
 }
 
-fn restore(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, nbt: Compound, items: Vec<Option<ItemStack>>, data: Vec<i32>) {
-    let Some(be) = host.block_entity(level, pos) else { return };
-    let _ = be.replace_data(host, nbt);
-    for (i, it) in items.into_iter().enumerate() {
-        if it.is_some() {
-            let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, i as u32, it.clone()).map_err(|_| ()));
-        }
+/// The refreshes queued for this level, each position once.
+fn refresh_queued(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
+    let todo: Vec<Pos> = {
+        let mut g = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|r| r.0 == dim);
+        *g = rest;
+        let mut seen = std::collections::HashSet::new();
+        here.into_iter().map(|r| r.1).filter(|p| seen.insert(*p)).collect()
+    };
+    for pos in todo {
+        refresh(host, level, pos);
     }
-    if !data.is_empty() {
-        let _ = be.set_data_slots(host, data);
+}
+
+/// After a network rebuild: every cable it walked shows its new channels and arms (`net::apply_looks`).
+pub(crate) fn after_rebuild(host: &mut dyn ServerHost, level: LevelRef, cables: &[Pos]) {
+    for p in cables {
+        refresh(host, level, *p);
+    }
+}
+
+// ---- Item entities' collision (CableBusContainer.getCollisionShape with `forItemEntity`)
+
+/// The item-entity collision boxes of the cells with a facade, by side (client or not) and position, with their
+/// dimension. `collision_shape` is told no dimension: a position held by such cells in two dimensions at once answers
+/// nothing (the published shape stands).
+type ItemShapes = HashMap<(bool, Pos), Vec<(String, Vec<[f64; 6]>)>>;
+static ITEM_SHAPES: Mutex<Option<ItemShapes>> = Mutex::new(None);
+
+fn note_item_shapes(client: bool, dim: &str, pos: Pos, c: &Cell, arms: u32) {
+    let key = (client, pos);
+    let mut g = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(HashMap::new);
+    let list = t.entry(key).or_default();
+    list.retain(|(d, _)| d != dim);
+    if c.facades.iter().any(Option::is_some) {
+        list.push((dim.to_owned(), shapes_of(c, arms, true).collision));
+    }
+    if list.is_empty() {
+        t.remove(&key);
+    }
+}
+
+/// `collision_shape` on a cable bus: an item entity meets Java's thinner facades.
+pub(crate) fn item_collision(client: bool, pos: Pos, state: BlockState, query: &CollisionQuery) -> Option<VoxelShape> {
+    if query.kind() != CollisionEntityKind::Item || CABLE_BUS_KEY.get() != Some(&state.block()) {
+        return None;
+    }
+    let g = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref()?.get(&(client, pos))?.as_slice() {
+        [(_, boxes)] => VoxelShape::try_from_boxes(boxes).ok(),
+        _ => None,
     }
 }
 
@@ -581,16 +769,15 @@ fn open_pending(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
 pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     let dim = host.dimension();
     open_pending(host, level, dim);
-    let todo: Vec<(Pos, String, u32)> = {
-        let mut g = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
-        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|l| l.0 == dim);
-        *g = rest;
-        here.into_iter().map(|l| (l.1, l.2, l.3)).collect()
-    };
-    for (pos, block, rot) in todo {
-        set_look(host, level, pos, &block, rot);
-    }
+    migrate_queued(host, level, dim);
+    refresh_queued(host, level, dim);
     removed_drops(host, level, dim);
+}
+
+/// Whether a cable bus's saved compound holds no part: its tick has nothing to run (its arms, channels, shapes and
+/// light follow events: `refresh`). Read from the compound in place, before any field is copied.
+pub(crate) fn idle(nbt: &Compound) -> bool {
+    (0..6).all(|s| !nbt.contains_key(&java(&part_key(s))))
 }
 
 // ---- The cell's tick: each part's logic on its own fields
@@ -619,19 +806,8 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
         }
         looks.insert(java(&format!("l{s}")), Tag::String(java(&format!("{}{}", u8::from(online), u8::from(active)))));
     }
-    // The arms: a neighbour it joins (as a cable block's), or a part's back.
-    let mut arms = 0u32;
-    for (s, d) in SIDES.iter().enumerate() {
-        if c.parts[s].is_some() || c.facades[s].is_some() {
-            continue;
-        }
-        let q = add(pos, *d);
-        let other = crate::net::block_id(&*host, level, q);
-        // [blocks] Or a neighbour cell's toggle bus or quartz fiber facing this side (`links`).
-        if crate::net::is_network_block(&other) && crate::net::links(&*host, level, pos, &c.cable, q, &other) || crate::links::faces_outer(&*host, level, q, pos) {
-            arms |= 1 << s;
-        }
-    }
+    // The arms: a neighbour it joins (as a cable's), or a part's back.
+    let arms = arms_at(&*host, level, pos, &c);
     looks.insert(java("arms"), Tag::Long(i64::from(arms)));
     // Each side's channels (CablePart.getChannelsOnSide, 6 bits a side): the smart cable's lights on that arm.
     let ch = crate::net::side_channels_at(dim, pos);
@@ -642,16 +818,11 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     if set_looks(&mut fields.nbt, looks) {
         crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
     }
-    // A powered illuminated panel (PanelPart.getLightLevel) lights its cell.
-    let lit = (0..6).any(|s| {
-        c.parts[s].as_deref().is_some_and(|id| matches!(crate::net::ae2_name(id), Some("monitor" | "semi_dark_monitor" | "dark_monitor")))
-            && crate::net::device_state(dim, hosted(pos, s)).1
-    });
-    let (block, rot) = want_state(&c, arms, lit);
-    let cur = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
-    let now: u32 = level.block_property(&*host, pos, "rotation").map(str::to_owned).and_then(|r| r.parse().ok()).unwrap_or(0);
-    if cur != block || now != rot {
-        LOOKS.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, block, rot));
+    // Its light and shapes follow its parts and arms (`refresh`, at the tick's end: a block entity's tick doesn't
+    // change its own block).
+    let light = light_of(&*host, level, dim, pos, &c);
+    if !with_published(|p| p.get(&(dim, pos)).is_some_and(|(pc, pa, pl)| *pc == c && *pa == arms && *pl == light)) {
+        queue_refresh(dim, pos);
     }
     // What its slots hold, for drops if it is removed some other way (an explosion, a command).
     let slots: Vec<Option<ItemStack>> = fields.items.clone();
@@ -687,6 +858,17 @@ pub(crate) fn note_changed(dim: &'static str, pos: Pos, old: &str, new: &str) {
     if is_cell_block(old) && !is_cell_block(new) {
         REMOVED.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos));
     }
+    // A new block there has published nothing yet.
+    if old != new {
+        with_published(|p| p.remove(&(dim, pos)));
+        if let Some(t) = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && let Some(list) = t.get_mut(&(false, pos))
+        {
+            list.retain(|(d, _)| d != dim);
+        }
+    }
+    // The cells there and beside it work out their arms again (CableBusBlock.neighborChanged).
+    note_neighbours(dim, pos);
 }
 
 /// A cell removed by an explosion or a command drops its cable, parts (with their slots) and facades, as
@@ -774,13 +956,11 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
     let pos = click.pos;
     let side = side_of(click.hit.face)?;
     let id = level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).unwrap_or_default();
-    let mut c = if is_cell_block(&id) {
-        cell(&*host, level, pos)?
-    } else if crate::net::cable(&id).is_some() {
-        Cell { cable: id.clone(), ..Cell::default() }
-    } else {
+    // A cable bus (a twin not converted yet waits for its conversion: `migrate`).
+    if id != CABLE_BUS {
         return None;
-    };
+    }
+    let mut c = cell(&*host, level, pos)?;
     // A click on a part's own face or a facade: that side is taken (a facade only needs no facade there).
     match &facade {
         Some(_) if c.facades[side].is_some() => return None,
@@ -790,15 +970,6 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
     match &facade {
         Some(f) => c.facades[side] = Some(f.clone()),
         None => c.parts[side] = Some(item.clone()),
-    }
-    let core = core_of(&c.cable);
-    if !is_cell_block(&id) {
-        // The cable becomes a cell (its arms worked out at its first tick).
-        let state = host.block_state_id(&twin_state(core, look_of(0, &c)))?;
-        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS;
-        if !matches!(level.set_block(host, pos, state, flags), Ok(true)) {
-            return None;
-        }
     }
     let be = host.block_entity(level, pos)?;
     let mut nbt = be.data(&*host).unwrap_or_default();
@@ -824,10 +995,264 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
         let _ = LivingRef::new(e).set_hand_item(host, click.hand, if left == 0 { None } else { crate::cells::with_count(stack, left) });
     }
     crate::net::mark_dirty(dim);
+    // Its shapes and arms, and its neighbours' (a side with a part joins nothing beside).
+    note_neighbours(dim, pos);
     // polish: PartPlacement's place sound.
     crate::effects::part_placed(host, pos);
     debug(&format!("bus: {item} on {} of {pos:?}{}", SIDE_NAMES[side], facade.map(|f| format!(" ({f})")).unwrap_or_default()));
     Some(InteractionResult::SuccessServer)
+}
+
+// ---- Cables (ColoredPartItem, PartItem.useOn, PartPlacement.placePart): a cable item places a cable bus
+
+/// A cable item used on a block (PartItem.useOn, after the block's own use): a new cable bus holding that cable, in
+/// the clicked block when it can be replaced, else in the one beside it on the clicked face
+/// (PartPlacement.getPartPlacement; PartHelper.canPlacePartHost). None when neither can take it.
+pub(crate) fn place_cable(host: &mut dyn ServerHost, stack: &ItemStack, player: u128, hand: Hand, pos: Pos, face: Pos) -> Option<InteractionResult> {
+    let level = here(&*host)?;
+    let cable = crate::cells::sid(stack).to_owned();
+    crate::net::cable(&cable)?;
+    let replaceable = |host: &dyn ServerHost, p: Pos| level.block_state(host, p).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
+    let at = if replaceable(&*host, pos) { pos } else { add(pos, face) };
+    if !replaceable(&*host, at) {
+        return None;
+    }
+    // CableBusBlock.getStateForPlacement: waterlogged in a water source.
+    let water = level.block_state(&*host, at).and_then(|s| host.block_state_string(s)).is_some_and(|s| s == "minecraft:water[level=0]");
+    let state = host.block_state_id(&format!("{CABLE_BUS}[light_level=0,waterlogged={water}]"))?;
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    if !matches!(level.set_block(host, at, state, flags), Ok(true)) {
+        return None;
+    }
+    let c = Cell { cable: cable.clone(), ..Cell::default() };
+    let mut nbt = Compound::new();
+    write_cell(&mut nbt, &c);
+    if let Some(be) = host.block_entity(level, at) {
+        let _ = be.replace_data(host, nbt);
+    }
+    let dim = host.dimension();
+    with_cells(|t| t.insert((dim, at), c));
+    refresh(host, level, at);
+    note_neighbours(dim, at);
+    crate::net::mark_dirty(dim);
+    // PartPlacement.placePart: the cable bus's (glass) place sound, at (volume + 1) / 2 and pitch * 0.8.
+    crate::effects::sound_at(host, at, "minecraft:block.glass.place", 1.0, 0.8);
+    if let Some(p) = host.player(player)
+        && !p.is_creative(&*host).unwrap_or(false)
+    {
+        let left = stack.count().saturating_sub(1);
+        let _ = LivingRef::new(p.entity()).set_hand_item(host, hand, if left == 0 { None } else { crate::cells::with_count(stack, left) });
+    }
+    debug(&format!("bus: {cable} placed at {at:?}"));
+    Some(InteractionResult::SuccessServer)
+}
+
+/// CableBusBlock.getCloneItemStack: what the player aims at on a cell (its outline: a part, a facade, the cable).
+pub(crate) fn picked_stack(host: &dyn Host, pos: Pos, player: u128) -> Option<ItemStack> {
+    let level = here(host)?;
+    let c = cell(host, level, pos)?;
+    let told = AIMS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.get(&player).copied());
+    match told {
+        Some((p, w)) if p == pos && w < 6 => crate::cells::new_stack(host, c.parts[w].as_deref()?, 1),
+        Some((p, w)) if p == pos && (6..12).contains(&w) => facade_item(host, c.facades[w - 6].as_deref()?),
+        _ => crate::cells::new_stack(host, &c.cable, 1),
+    }
+}
+
+// ---- Worlds saved before W1: their cable blocks and twins become cable buses after their chunk loads
+
+/// What a block of a world saved before W1 becomes (none for a block that stays).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Legacy {
+    /// A plain cable block (`ae2:fluix_glass_cable`) or its old stand-in (`ae2:hz_fcable_fluix_glass_cable`): a cable
+    /// bus holding that cable.
+    Cable(String),
+    /// A shape or light twin (`hz_fcb*`, `hz_fcl*`): a cable bus with the same compound (the layout is unchanged).
+    Cell,
+    /// A paint block's lit twin (`hz_paint_lit1`, `hz_paint_lit2`): paint at that `light_level`.
+    Paint(u8),
+    /// An illuminated panel's lit twin: the panel's own block, its state kept.
+    Panel(&'static str),
+}
+
+pub(crate) fn legacy_of(id: &str) -> Option<Legacy> {
+    if is_legacy_cell(id) {
+        return Some(Legacy::Cell);
+    }
+    if let Some(rest) = id.strip_prefix("ae2:hz_fcable_") {
+        let cable = format!("ae2:{rest}");
+        return crate::net::cable(&cable).is_some().then_some(Legacy::Cable(cable));
+    }
+    match id {
+        "ae2:hz_paint_lit1" => return Some(Legacy::Paint(1)),
+        "ae2:hz_paint_lit2" => return Some(Legacy::Paint(2)),
+        "ae2:hz_monitor_lit" => return Some(Legacy::Panel("ae2:monitor")),
+        "ae2:hz_semi_dark_monitor_lit" => return Some(Legacy::Panel("ae2:semi_dark_monitor")),
+        "ae2:hz_dark_monitor_lit" => return Some(Legacy::Panel("ae2:dark_monitor")),
+        _ => {}
+    }
+    (!id.starts_with("ae2:hz_") && crate::net::cable(id).is_some()).then(|| Legacy::Cable(id.to_owned()))
+}
+
+/// The new block state (as a state string) and block entity compound of a legacy block, from its state string and
+/// its compound (an old cable block's is empty, a smart cable's held only its lights).
+pub(crate) fn migrate_target(legacy: &Legacy, state: &str, nbt: &Compound) -> (String, Compound) {
+    let props = state.split_once('[').map(|(_, p)| p.trim_end_matches(']')).unwrap_or("");
+    let waterlogged = props.split(',').any(|p| p == "waterlogged=true");
+    let bus = format!("{CABLE_BUS}[light_level=0,waterlogged={waterlogged}]");
+    match legacy {
+        Legacy::Cable(cable) => {
+            let mut out = Compound::new();
+            write_cell(&mut out, &Cell { cable: cable.clone(), ..Cell::default() });
+            (bus, out)
+        }
+        Legacy::Cell => (bus, nbt.clone()),
+        Legacy::Paint(n) => (format!("{}[light_level={n}]", crate::paint::PAINT), nbt.clone()),
+        Legacy::Panel(to) => (if props.is_empty() { (*to).to_owned() } else { format!("{to}[{props}]") }, nbt.clone()),
+    }
+}
+
+/// Blocks whose block entity loaded (a legacy block to convert, a cable bus to read into the table), by level and
+/// position; and chunks to look through for the old cables that had no block entity.
+static MIGRATE: Mutex<Vec<(LevelRef, Pos)>> = Mutex::new(Vec::new());
+static MIGRATE_CHUNKS: Mutex<Vec<(String, [i32; 2])>> = Mutex::new(Vec::new());
+
+/// `block_entity_load_additional` of one of AE2's block entities: a legacy block's is queued for conversion.
+pub(crate) fn note_loaded(level: LevelRef, pos: Pos, block: &str) {
+    // A cable bus's cell is read into the table (`cell`) at the tick's end: what an explosion or a command that
+    // removes it drops (`removed_drops`), as a plain cable never ticks.
+    if legacy_of(block).is_some() || block == CABLE_BUS {
+        let mut g = MIGRATE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() < 1 << 20 {
+            g.push((level, pos));
+        }
+    }
+}
+
+/// `chunk_load`: the chunk is looked through at the level's tick end for the old cable blocks that have no block
+/// entity (glass, covered and dense covered).
+pub(crate) fn note_chunk(dimension: &str, chunk: [i32; 2]) {
+    let mut g = MIGRATE_CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() < 1 << 16 {
+        g.push((dimension.to_owned(), chunk));
+    }
+}
+
+/// The old cable blocks without a block entity (every cable but the smart ones).
+fn plain_cable_blocks() -> Vec<String> {
+    let mut out = Vec::new();
+    for color in CABLE_COLORS {
+        for kind in ["glass_cable", "covered_cable", "covered_dense_cable"] {
+            out.push(format!("ae2:{color}_{kind}"));
+        }
+    }
+    out
+}
+
+fn migrate_queued(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
+    let chunks: Vec<[i32; 2]> = {
+        let mut g = MIGRATE_CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|c| c.0 == dim);
+        *g = rest;
+        here.into_iter().map(|c| c.1).collect()
+    };
+    let mut todo: Vec<Pos> = Vec::new();
+    if !chunks.is_empty() {
+        let keys: Vec<BlockKey> = plain_cable_blocks().iter().filter_map(|b| host.block_state_id(b).map(|s| s.block())).collect();
+        for c in chunks {
+            find_in_chunk(&*host, level, c, &keys, &mut todo);
+        }
+    }
+    {
+        let mut g = MIGRATE.lock().unwrap_or_else(|e| e.into_inner());
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|m| m.0 == level);
+        *g = rest;
+        todo.extend(here.into_iter().map(|m| m.1));
+    }
+    for pos in todo {
+        if level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)).as_deref() == Some(CABLE_BUS) {
+            let _ = cell(&*host, level, pos);
+        } else {
+            migrate(host, level, pos);
+        }
+    }
+}
+
+/// The old plain cables in a loaded chunk: only the sections whose palette may hold one are read.
+fn find_in_chunk(host: &dyn ServerHost, level: LevelRef, chunk: [i32; 2], keys: &[BlockKey], out: &mut Vec<Pos>) {
+    let Some(c) = host.chunk(level, chunk) else { return };
+    let mut sections: Vec<i32> = keys.iter().filter_map(|k| c.sections_with_block(host, *k)).flatten().collect();
+    if sections.is_empty() {
+        return;
+    }
+    sections.sort_unstable();
+    sections.dedup();
+    let Some(snap) = c.snapshot(host) else { return };
+    for i in 0..snap.section_count() {
+        let Some(sec) = snap.section(i) else { continue };
+        if !sections.contains(&sec.section_y()) || sec.is_empty() {
+            continue;
+        }
+        for y in 0..16u8 {
+            for z in 0..16u8 {
+                for x in 0..16u8 {
+                    if sec.block_state(x, y, z).is_some_and(|s| keys.contains(&s.block())) {
+                        out.push([chunk[0] * 16 + i32::from(x), sec.section_y() * 16 + i32::from(y), chunk[1] * 16 + i32::from(z)]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Converts the legacy block at `pos` (if it is still one): its data, slots and menu data are kept across the new
+/// block, as the twins' own switches kept them.
+fn migrate(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) {
+    let Some(old) = level.block_state(&*host, pos) else { return };
+    let Some(state) = host.block_state_string(old) else { return };
+    let id = state.split('[').next().unwrap_or("").to_owned();
+    let Some(legacy) = legacy_of(&id) else { return };
+    let be = host.block_entity(level, pos);
+    let nbt = be.and_then(|b| b.data(&*host)).unwrap_or_default();
+    let (items, data): (Vec<Option<ItemStack>>, Vec<i32>) = match (be, &legacy) {
+        (Some(b), Legacy::Cell | Legacy::Paint(_) | Legacy::Panel(_)) => {
+            let n = if legacy == Legacy::Cell { 6 * SLOTS } else { crate::Mod::container_of(&id).map_or(0, |c| c.slots) };
+            ((0..n).map(|i| b.item_slot(&*host, i as u32).ok().flatten()).collect(), b.data_slots(&*host).unwrap_or_default())
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    let (to, new_nbt) = migrate_target(&legacy, &state, &nbt);
+    let Some(new) = host.block_state_id(&to).or_else(|| host.block_state_id(to.split('[').next().unwrap_or(""))) else {
+        debug(&format!("bus: {id} at {pos:?}: no {to}"));
+        return;
+    };
+    let dim = host.dimension();
+    with_cells(|t| t.remove(&(dim, pos)));
+    // Nothing dropped, the neighbours told (the cable's shape changes for fences, walls and fluids beside it).
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS;
+    if !matches!(level.set_block(host, pos, new, flags), Ok(true)) {
+        return;
+    }
+    restore(host, level, pos, new_nbt, items, data);
+    if to.starts_with(CABLE_BUS) {
+        refresh(host, level, pos);
+        crate::net::mark_dirty(dim);
+    }
+    debug(&format!("bus: converted {state} at {pos:?} to {to}"));
+}
+
+/// A block entity's data, slots and menu data put back after its block was replaced.
+fn restore(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, nbt: Compound, items: Vec<Option<ItemStack>>, data: Vec<i32>) {
+    let Some(be) = host.block_entity(level, pos) else { return };
+    let _ = be.replace_data(host, nbt);
+    for (i, it) in items.into_iter().enumerate() {
+        if it.is_some() {
+            let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, i as u32, it.clone()).map_err(|_| ()));
+        }
+    }
+    if !data.is_empty() {
+        let _ = be.set_data_slots(host, data);
+    }
 }
 
 /// fixC: a part's own block placed against a block (PartPlacement.getPartPlacement: the part goes on the side of the
@@ -903,6 +1328,7 @@ pub(crate) fn recolor_cable(host: &mut dyn ServerHost, level: LevelRef, pos: Pos
     let dim = host.dimension();
     with_cells(|t| t.insert((dim, pos), c));
     crate::net::mark_dirty(dim);
+    note_neighbours(dim, pos);
     true
 }
 
@@ -1048,20 +1474,15 @@ fn take(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, c: &Cell, what: us
             drop(host, d);
         }
     }
-    let empty = c2.parts.iter().all(Option::is_none) && c2.facades.iter().all(Option::is_none);
-    if empty {
-        // Nothing left on it: a plain cable again.
-        let Some(state) = host.block_state_id(&c2.cable) else { return true };
-        with_cells(|t| t.remove(&(dim, pos)));
-        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS;
-        let _ = level.set_block(host, pos, state, flags);
-    } else if let Some(be) = host.block_entity(level, pos) {
+    // What is left stays on the cable bus (with nothing left, it is a plain cable: Java's container with only its cable).
+    if let Some(be) = host.block_entity(level, pos) {
         let mut nbt = be.data(&*host).unwrap_or_default();
         write_cell(&mut nbt, &c2);
         let _ = be.replace_data(host, nbt);
         with_cells(|t| t.insert((dim, pos), c2));
     }
     crate::net::mark_dirty(dim);
+    note_neighbours(dim, pos);
     true
 }
 
@@ -1271,6 +1692,60 @@ fn drawn_of(nbt: &Compound) -> Drawn {
     Drawn { cell: c, arms }
 }
 
+/// The cells whose cable pieces are meshed with the chunk (`set_block_extra_models`), and those waiting for it.
+static EXTRA_SET: Mutex<Option<std::collections::HashSet<Pos>>> = Mutex::new(None);
+static EXTRA_QUEUE: Mutex<Vec<Pos>> = Mutex::new(Vec::new());
+
+/// `block_entity_data_received` on a cable bus (its chunk's data or an update): what the client knows of the cell
+/// (its outline, Jade, climbing, item entities' collision), and its cable's pieces to mesh at the next client tick
+/// (the notice's host can't set them).
+pub(crate) fn data_received(host: &dyn ClientHost, pos: Pos, nbt: &Compound) {
+    note_bus_key(host);
+    let d = drawn_of(nbt);
+    crate::misc_blocks::note_cell(pos, &d.cell.parts);
+    note_item_shapes(true, host.dimension(), pos, &d.cell, d.arms);
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pos, d);
+    if let Some(t) = EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.remove(&pos);
+    }
+    let mut q = EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() < 1 << 20 {
+        q.push(pos);
+    }
+}
+
+/// CableBusBakedModel: each queued cell's cable pieces (`cable_pieces`, the smart ones' lights off) as extra models of
+/// its block, meshed with its chunk as a block model is. Waits while the pieces aren't baked.
+fn apply_extra_models(host: &mut dyn ClientHost) {
+    let todo: Vec<Pos> = {
+        let table = CABLE_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        if table.is_none() {
+            return;
+        }
+        std::mem::take(&mut *EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    let mut seen = std::collections::HashSet::new();
+    for pos in todo.into_iter().filter(|p| seen.insert(*p)) {
+        let Some(d) = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.get(&pos).cloned()) else { continue };
+        let (on, core) = cable_look(&d.cell, d.arms);
+        let Some(pieces) = cable_pieces(&d.cell.cable, on, core) else { continue };
+        let models: Option<Vec<ModelRef>> = {
+            let table = CABLE_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+            table.as_ref().and_then(|t| pieces.iter().map(|p| t.get(p).copied()).collect())
+        };
+        let Some(models) = models else {
+            note_draw_failure(&d.cell.cable, "a piece isn't baked");
+            continue;
+        };
+        match host.set_block_extra_models(pos, &models) {
+            Ok(()) => {
+                EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(pos);
+            }
+            Err(e) => debug(&format!("bus: {pos:?} cable pieces not meshed: {e:?}")),
+        }
+    }
+}
+
 fn block_key(host: &dyn ClientHost, id: &str) -> Option<BlockKey> {
     thread_local! {
         static KEYS: std::cell::RefCell<HashMap<String, Option<BlockKey>>> = std::cell::RefCell::new(HashMap::new());
@@ -1311,25 +1786,14 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         Some(Tag::Compound(l)) => l.clone(),
         _ => Compound::new(),
     };
-    // CableBusBakedModel: a part keeps the cable's core (no straight run), and its side gets an arm unless the
-    // part has none (CableBusRenderState.attachmentConnections: a cable connection length of 1 to 8; the anchor
-    // wants no cable at all).
-    let (arm_parts, core_parts) = (0..6).fold((0u32, false), |(m, core), s| match d.cell.parts[s].as_deref().map(|id| crate::net::ae2_name(id).unwrap_or("")) {
-        Some("cable_anchor") => (m, core),
-        Some("level_emitter" | "energy_level_emitter" | "quartz_fiber") => (m, true),
-        Some(_) => (m | 1 << s, true),
-        None => (m, core),
-    });
-    // A dense cable draws no arm to a part (buildCableModel's attachment switch has no dense case): its core reaches it.
-    let arm_parts = if cable_kind(&d.cell.cable).is_some_and(|(k, _)| k.starts_with("dense")) { 0 } else { arm_parts };
-    // A side that holds a part has no cable arm to a neighbour (its part decides; the quartz fiber's rod is thinner).
-    let part_sides = (0..6).fold(0u32, |m, s| if d.cell.parts[s].is_some() { m | 1 << s } else { m });
-    let on_mask = ((d.arms & !part_sides) | arm_parts) & 63;
+    let (on_mask, core_parts) = cable_look(&d.cell, d.arms);
     // fixE: read as any int tag (a long from the server, an int from a guide scene's SNBT).
     let ch = unpack_ch(nbt_i64(&looks, "ch"));
-    // The cable's pieces drawn as terrain (cut out, back faces culled), as the cable blocks' own models draw: the
-    // lights-off pieces, as a plain cable block's model.
-    if !draw_cable(draw, &d.cell.cable, on_mask, core_parts)
+    // The cable's pieces are meshed with the chunk (`apply_extra_models`); until they are (and in a guide scene),
+    // drawn here as terrain (cut out, back faces culled): the lights-off pieces, as a plain cable block's model.
+    let meshed = EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.contains(&event.pos));
+    if !meshed
+        && !draw_cable(draw, &d.cell.cable, on_mask, core_parts)
         && let Some(k) = block_key(host, &d.cell.cable)
     {
         let mut on: Vec<(&str, &str)> = (0..6).map(|s| (SIDE_NAMES[s], if on_mask >> s & 1 == 1 { "true" } else { "false" })).collect();
@@ -1338,8 +1802,12 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
     }
     // fixE: a smart cable's lit lines over them, side by side, from the same tinted overlays and rules as a plain
     // smart cable's block entity (cable_lights: a light a channel, a dense cable's a light each 4, up to 8).
-    if let Some(pieces) = bus_light_pieces(&d.cell.cable, on_mask, core_parts, ch) {
-        crate::cable_lights::draw_lights(draw, &pieces);
+    let lights = bus_light_pieces(&d.cell.cable, on_mask, core_parts, ch).is_none_or(|pieces| crate::cable_lights::draw_lights(draw, &pieces));
+    // A plain cable (no part, no facade) is drawn from its state and block entity alone: the game keeps it until either
+    // changes, with no call a frame (as the plain smart cables' lights were kept).
+    if meshed && lights && d.cell.parts.iter().all(Option::is_none) && d.cell.facades.iter().all(Option::is_none) {
+        draw.keep();
+        return;
     }
     for s in 0..6 {
         let Some(id) = &d.cell.parts[s] else { continue };
@@ -1441,6 +1909,10 @@ pub(crate) fn resolve_cable_models(host: &mut dyn ClientHost) {
     let missing: Vec<&String> = ids.iter().filter(|id| !table.contains_key(*id)).take(8).collect();
     debug(&format!("bus pieces: {} of {} baked; missing {missing:?}", table.len(), ids.len()));
     *CABLE_MODELS.lock().unwrap_or_else(|e| e.into_inner()) = Some(table);
+    // The meshed pieces' handles are stale after a reload: every known cell's are set again.
+    *EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let known: Vec<Pos> = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.keys().copied().collect()).unwrap_or_default();
+    EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).extend(known);
 }
 
 /// The pieces of `cable` with arms on the `on` sides: one straight run (two opposite arms of its own, no part), or
@@ -1681,6 +2153,7 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     if let Some(m) = AIM_OUT.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = crate::util::send_to_server(host, NET_BUS, m.as_bytes());
     }
+    apply_extra_models(host);
 }
 
 /// Each player's aim on a cell (what their outline is on): which of the cell's things a break takes. Vanilla's break
@@ -2060,5 +2533,166 @@ mod pick_tests {
         assert_eq!(rel_point([5, 101, 72], [0.5, 0.5, 1.0]), [0.5, 0.5, 1.0]);
         // Negative coordinates.
         assert_eq!(rel_point([-3, 60, -9], [-2.5, 61.0, -8.5]), [0.5, 1.0, 0.5]);
+    }
+}
+
+#[cfg(test)]
+mod w1_tests {
+    use super::*;
+
+    fn cell_of(cable: &str, parts: &[(usize, &str)], facades: &[(usize, &str)]) -> Cell {
+        let mut c = Cell { cable: cable.to_owned(), ..Cell::default() };
+        for (s, id) in parts {
+            c.parts[*s] = Some((*id).to_owned());
+        }
+        for (s, id) in facades {
+            c.facades[*s] = Some((*id).to_owned());
+        }
+        c
+    }
+
+    #[test]
+    fn a_part_takes_its_side_and_keeps_the_core() {
+        let plain = cell_of("ae2:fluix_glass_cable", &[], &[]);
+        assert_eq!(cable_look(&plain, 0b110000), (0b110000, false));
+        // An export bus on top: no arm to the neighbour above, an arm to the bus instead, and the core.
+        let bus = cell_of("ae2:fluix_glass_cable", &[(1, "ae2:export_bus")], &[]);
+        assert_eq!(cable_look(&bus, 0b000011), (0b000011, true));
+        // A dense cable reaches its parts with its core.
+        let dense = cell_of("ae2:fluix_smart_dense_cable", &[(1, "ae2:export_bus")], &[]);
+        assert_eq!(cable_look(&dense, 0b000011), (0b000001, true));
+        // The anchor wants no arm; a quartz fiber keeps the core without one.
+        let rods = cell_of("ae2:fluix_glass_cable", &[(2, "ae2:cable_anchor"), (3, "ae2:quartz_fiber")], &[]);
+        assert_eq!(cable_look(&rods, 0b110000), (0b110000, true));
+    }
+
+    #[test]
+    fn shapes_are_the_cable_parts_and_facades() {
+        let plain = cell_of("ae2:fluix_glass_cable", &[], &[]);
+        let s = shapes_of(&plain, 0, false);
+        assert_eq!(s.outline, vec![[0.375, 0.375, 0.375, 0.625, 0.625, 0.625]]);
+        assert_eq!(s.outline, s.collision);
+        // A run east-west: the core and two arms.
+        assert_eq!(shapes_of(&plain, 0b110000, false).outline.len(), 3);
+        // A facade on the south: its plate is picked; Java's one-pixel box collides (to 15.9 for an item entity).
+        let f = cell_of("ae2:fluix_covered_cable", &[], &[(3, "minecraft:stone")]);
+        let s = shapes_of(&f, 0, false);
+        assert!(s.outline.contains(&facade_box(3)));
+        assert!(s.collision.contains(&[0.0, 0.0, 15.0 / 16.0, 1.0, 1.0, 1.0]));
+        let items = shapes_of(&f, 0, true).collision;
+        assert!(items.iter().any(|b| (b[2] - 15.0 / 16.0).abs() < 1e-9 && (b[5] - 15.9 / 16.0).abs() < 1e-9));
+        // A storage bus's three boxes join the core and its arm.
+        let sb = cell_of("ae2:fluix_glass_cable", &[(4, "ae2:storage_bus")], &[]);
+        assert_eq!(shapes_of(&sb, 0, false).outline.len(), 1 + 1 + 3);
+    }
+
+    #[test]
+    fn a_full_cell_stays_under_the_box_limit() {
+        let all: Vec<(usize, &str)> = (0..6).map(|s| (s, "ae2:export_bus")).collect();
+        let fac: Vec<(usize, &str)> = (0..6).map(|s| (s, "minecraft:stone")).collect();
+        let c = cell_of("ae2:fluix_glass_cable", &all, &fac);
+        let s = shapes_of(&c, 63, false);
+        assert!(s.outline.len() <= 64 && s.collision.len() <= 64, "{} {}", s.outline.len(), s.collision.len());
+        for b in s.outline.iter().chain(&s.collision) {
+            assert!((0..3).all(|i| b[i] <= b[i + 3] && b[i] >= 0.0 && b[i + 3] <= 1.0), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_cell_without_parts_is_idle() {
+        let mut nbt = Compound::new();
+        write_cell(&mut nbt, &cell_of("ae2:fluix_glass_cable", &[], &[(0, "minecraft:stone")]));
+        assert!(idle(&nbt));
+        write_cell(&mut nbt, &cell_of("ae2:fluix_glass_cable", &[(5, "ae2:terminal")], &[]));
+        assert!(!idle(&nbt));
+    }
+
+    #[test]
+    fn every_cable_is_an_item_and_the_plain_ones_have_no_block_entity() {
+        let items = cable_items();
+        assert_eq!(items.len(), 85);
+        assert!(items.iter().all(|c| crate::net::cable(c).is_some()));
+        let plain = plain_cable_blocks();
+        assert_eq!(plain.len(), 51);
+        assert!(plain.iter().all(|c| items.contains(c) && crate::cable_lights::smart(c).is_none()));
+    }
+
+    #[test]
+    fn legacy_blocks_and_what_they_become() {
+        assert_eq!(legacy_of("ae2:fluix_glass_cable"), Some(Legacy::Cable("ae2:fluix_glass_cable".into())));
+        assert_eq!(legacy_of("ae2:red_smart_dense_cable"), Some(Legacy::Cable("ae2:red_smart_dense_cable".into())));
+        assert_eq!(legacy_of("ae2:hz_fcable_red_smart_cable"), Some(Legacy::Cable("ae2:red_smart_cable".into())));
+        assert_eq!(legacy_of("ae2:hz_fcb1_37"), Some(Legacy::Cell));
+        assert_eq!(legacy_of("ae2:hz_fcl15_3"), Some(Legacy::Cell));
+        assert_eq!(legacy_of("ae2:hz_paint_lit2"), Some(Legacy::Paint(2)));
+        assert_eq!(legacy_of("ae2:hz_dark_monitor_lit"), Some(Legacy::Panel("ae2:dark_monitor")));
+        for stays in ["ae2:cable_bus", "ae2:drive", "ae2:paint", "ae2:monitor", "ae2:hz_crank_handle", "ae2:hz_sky_stone_chest_lid", "minecraft:stone"] {
+            assert_eq!(legacy_of(stays), None, "{stays}");
+        }
+    }
+
+    #[test]
+    fn a_plain_cable_becomes_a_cable_bus_holding_it() {
+        let state = "ae2:fluix_smart_cable[down=false,east=true,north=false,south=false,up=false,west=true,x_core=false]";
+        let mut lights = Compound::new();
+        lights.insert(java("lights"), Tag::Int(5));
+        let (to, nbt) = migrate_target(&legacy_of("ae2:fluix_smart_cable").unwrap(), state, &lights);
+        assert_eq!(to, "ae2:cable_bus[light_level=0,waterlogged=false]");
+        assert_eq!(read_cell(&nbt), cell_of("ae2:fluix_smart_cable", &[], &[]));
+        assert!(idle(&nbt));
+    }
+
+    #[test]
+    fn a_twin_keeps_its_parts_facades_settings_and_slots_layout() {
+        // A twin's compound: a terminal (with its settings) on top, an ME tunnel with its frequency north, a facade
+        // south and the energy, in the cable bus layout, which W1 keeps.
+        let mut nbt = Compound::new();
+        write_cell(&mut nbt, &cell_of("ae2:lime_covered_cable", &[(1, "ae2:terminal"), (2, "ae2:me_p2p_tunnel")], &[(3, "minecraft:oak_planks")]));
+        let mut own = Compound::new();
+        own.insert(java("sort_by"), Tag::String(java("AMOUNT")));
+        let Some(Tag::Compound(mut p1)) = nbt.get(&java("p1")).cloned() else { panic!("no p1") };
+        p1.insert(java("nbt"), Tag::Compound(own));
+        nbt.insert(java("p1"), Tag::Compound(p1));
+        let mut freq = Compound::new();
+        freq.insert(java("freq"), Tag::Long(-4242));
+        let Some(Tag::Compound(mut p2)) = nbt.get(&java("p2")).cloned() else { panic!("no p2") };
+        p2.insert(java("nbt"), Tag::Compound(freq));
+        nbt.insert(java("p2"), Tag::Compound(p2));
+        nbt.insert(java("energy"), Tag::Long(1234));
+        let (to, out) = migrate_target(&Legacy::Cell, "ae2:hz_fcb1_37[rotation=5]", &nbt);
+        assert_eq!(to, "ae2:cable_bus[light_level=0,waterlogged=false]");
+        assert_eq!(out, nbt);
+        let c = read_cell(&out);
+        assert_eq!(c.parts[1].as_deref(), Some("ae2:terminal"));
+        assert_eq!(c.parts[2].as_deref(), Some("ae2:me_p2p_tunnel"));
+        assert_eq!(c.facades[3].as_deref(), Some("minecraft:oak_planks"));
+    }
+
+    #[test]
+    fn lit_twins_go_back_to_their_blocks() {
+        let (to, _) = migrate_target(&Legacy::Paint(1), "ae2:hz_paint_lit1[rotation=0]", &Compound::new());
+        assert_eq!(to, "ae2:paint[light_level=1]");
+        let (to, _) = migrate_target(&Legacy::Panel("ae2:monitor"), "ae2:hz_monitor_lit[facing=east,powered=true,x_front=true]", &Compound::new());
+        assert_eq!(to, "ae2:monitor[facing=east,powered=true,x_front=true]");
+    }
+
+    #[test]
+    fn the_cable_bus_is_declared_as_javas() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(root.join("data/ae2/sunrise/block/cable_bus.json")).unwrap();
+        let v: mod_api::serde_json::Value = mod_api::serde_json::from_str(&text).unwrap();
+        assert_eq!(v["shapes_from_block_entity"], true);
+        assert_eq!(v["item"], false);
+        assert_eq!(v["state_properties"]["light_level"]["values"].as_array().unwrap().len(), 16);
+        assert_eq!(v["state_properties"]["waterlogged"]["type"], "boolean");
+        assert_eq!(v["state_light"]["values"]["15"], 15);
+        // Each cable is an item; its old block keeps no item.
+        for c in cable_items() {
+            let name = c.strip_prefix("ae2:").unwrap();
+            assert!(root.join(format!("data/ae2/sunrise/item/{name}.json")).exists(), "{c}");
+            let path = root.join(format!("data/ae2/sunrise/block/{name}.json"));
+            let b: mod_api::serde_json::Value = mod_api::serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(b["item"], false, "{c}");
+        }
     }
 }

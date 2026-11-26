@@ -1216,14 +1216,9 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
         (controllers, cells)
     });
     // fixB: smart cables light each arm for the channels on its own side (up to 8, a dense one a line for each 4 of
-    // its 32), on their block entity (cable_lights).
-    let smart: Vec<(Pos, &String)> = looks.blocks.iter().filter(|(_, name)| crate::cable_lights::smart(name).is_some()).map(|(p, n)| (*p, n)).collect();
-    let sides: Vec<[u32; 6]> = with_net(dim, |n| {
-        smart.iter().map(|(p, _)| n.grid_of.get(p).and_then(|g| n.grids.get(*g)).and_then(|g| g.side_channels.get(p).copied()).unwrap_or_default()).collect()
-    });
-    for ((p, name), ch) in smart.into_iter().zip(sides) {
-        crate::cable_lights::apply(host, level, dim, p, name, ch);
-    }
+    // its 32); W1: every cable is a cable bus, which shows its channels and arms (`bus::refresh`).
+    let cables: Vec<Pos> = looks.blocks.iter().filter(|(p, name)| !is_hosted(**p) && cable(name).is_some()).map(|(p, _)| *p).collect();
+    crate::bus::after_rebuild(host, level, &cables);
     // AE2's spatial pylon look (SpatialPylonBlockEntity.recalculateDisplay): a column along one axis (start, middle,
     // end) or alone; dim (not red) while its grid is online, and its inner faces lit (SpatialPylonBakedModel's
     // emissive cube) while its node is powered.
