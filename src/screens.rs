@@ -1174,10 +1174,10 @@ pub(crate) fn from_server(host: &dyn ClientHost, channel: &str, data: &[u8]) {
                 if s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_CLEAR_EXTERNAL] {
                     c.search.clear();
                     c.external_out = Some(String::new());
-                } else if s[crate::config::S_EXTERNAL_SEARCH] {
-                    if let Some(text) = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                        c.search = text;
-                    }
+                } else if s[crate::config::S_EXTERNAL_SEARCH]
+                    && let Some(text) = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                {
+                    c.search = text;
                 }
                 c.search_focus = s[crate::config::S_AUTO_FOCUS] && !s[crate::config::S_EXTERNAL_SEARCH];
                 c.scroll = 0;

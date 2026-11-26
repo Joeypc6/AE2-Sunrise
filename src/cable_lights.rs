@@ -183,7 +183,7 @@ fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     let on = (0..6)
         .filter(|s| is(SIDE_NAMES[*s]))
         .fold(0u32, |m, s| m | 1 << s);
-    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(&event.entity.nbt()));
+    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(event.entity.nbt()));
     // Drawn from the state and the block entity alone: the game keeps it until either changes.
     if draw_lights(&mut *event.draw, &pieces) {
         event.draw.keep();
@@ -245,7 +245,7 @@ impl BlockEntityPart for SmartCable {
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
         let mut out = Compound::new();
-        out.insert(java("lights"), Tag::Int(pack(lights_in(&event.entity.nbt()))));
+        out.insert(java("lights"), Tag::Int(pack(lights_in(event.entity.nbt()))));
         Some(out)
     }
 

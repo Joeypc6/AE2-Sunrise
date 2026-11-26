@@ -386,8 +386,8 @@ pub(crate) fn crank_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     else {
         return;
     };
-    let turns = nbt_i64(&event.entity.nbt(), "turns");
-    let left = nbt_i64(&event.entity.nbt(), "rotation");
+    let turns = nbt_i64(event.entity.nbt(), "turns");
+    let left = nbt_i64(event.entity.nbt(), "rotation");
     let draw = &mut *event.draw;
     let moving = if left > 0 { draw.partial() } else { 0.0 };
     let angle = -(360.0 / TURN_TICKS as f32) * ((turns * TURN_TICKS - left) as f32 + moving);

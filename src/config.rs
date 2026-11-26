@@ -292,10 +292,10 @@ pub(crate) fn load(host: &dyn Host) {
         /// ConfigFileManager.save, unless the file already holds exactly this.
         fn finish(self) {
             let out = Value::Object(self.out);
-            if self.fresh || out != self.had {
-                if let Ok(text) = mod_api::serde_json::to_string_pretty(&out) {
-                    write_file(self.dir, self.path, text.as_bytes());
-                }
+            if (self.fresh || out != self.had)
+                && let Ok(text) = mod_api::serde_json::to_string_pretty(&out)
+            {
+                write_file(self.dir, self.path, text.as_bytes());
             }
         }
     }

@@ -212,7 +212,7 @@ pub(crate) fn lid_step(was: f32, target: f32, then: f64, now: f64) -> f32 {
 
 /// SkyChestTESR: the lid (`ae2:hz_<chest>_lid`) swings open about its back edge, eased as vanilla's chest lid.
 pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let open = nbt_i64(&event.entity.nbt(), "open") != 0;
+    let open = nbt_i64(event.entity.nbt(), "open") != 0;
     let now = event.draw.game_time() as f64 + f64::from(event.draw.partial());
     let lid = {
         let mut g = LIDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -246,7 +246,7 @@ pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
 
 /// SkyStoneTankBlockEntityRenderer: the fluid's still texture in a box inside the glass, from the floor up to its fill.
 pub(crate) fn tank_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some((fluid, amount)) = tank_fluid(&event.entity.nbt()) else { return };
+    let Some((fluid, amount)) = tank_fluid(event.entity.nbt()) else { return };
     let (lo, hi) = (0.0635_f32, 0.9365_f32);
     let fill = lo + (hi - lo) * (amount as f32 / TANK_MB as f32).clamp(0.0, 1.0);
     let draw = &mut *event.draw;

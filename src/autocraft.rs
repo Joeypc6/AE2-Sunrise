@@ -981,10 +981,10 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         send_screens(host, level, dim);
     }
     for (d, p) in with_state(|s| std::mem::take(&mut s.syncs)) {
-        if d == dim {
-            if let Some(be) = host.block_entity(level, p) {
-                let _ = be.sync(host);
-            }
+        if d == dim
+            && let Some(be) = host.block_entity(level, p)
+        {
+            let _ = be.sync(host);
         }
     }
     // CraftingServiceStorage: the keys any CPU waits for.

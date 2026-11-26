@@ -672,26 +672,26 @@ impl BlockEntityPart for Device {
 
     fn block_entity_update_tag(&self, event: &mut BlockEntityUpdateTagEvent<'_>) -> Option<Compound> {
         if event.entity.nbt().contains_key(&java("cable")) {
-            return Some(crate::bus::update_tag(&event.entity.nbt()));
+            return Some(crate::bus::update_tag(event.entity.nbt()));
         }
         // [tools] A paint block's splotches.
         if crate::paint::is_paint(event.entity.id()) {
-            return crate::paint::update_tag(&event.entity.nbt());
+            return crate::paint::update_tag(event.entity.nbt());
         }
         // A sky stone chest's lid, the sky stone tank's fluid.
         let id = event.entity.id();
         // [blocks] The crank's turns; the spatial anchor's overlay.
         if id == crate::misc_blocks::CRANK {
-            return Some(crate::misc_blocks::update_tag(&event.entity.nbt()));
+            return Some(crate::misc_blocks::update_tag(event.entity.nbt()));
         }
         if id == crate::anchor::ANCHOR {
-            return Some(crate::anchor::update_tag(&event.entity.nbt()));
+            return Some(crate::anchor::update_tag(event.entity.nbt()));
         }
         if crate::sky_chest::is_sky_chest(id) || id == crate::sky_chest::TANK {
-            return crate::sky_chest::update_tag(&event.entity.nbt());
+            return crate::sky_chest::update_tag(event.entity.nbt());
         }
         // polish: the charger's item, the assembler's craft (their renderers).
-        if let Some(tag) = crate::effects::update_tag(id, &event.entity.nbt()) {
+        if let Some(tag) = crate::effects::update_tag(id, event.entity.nbt()) {
             return Some(tag);
         }
         // The drive's cells' looks (DriveBlockEntity.writeToStream): what its renderer draws.

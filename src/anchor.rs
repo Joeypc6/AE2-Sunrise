@@ -454,7 +454,7 @@ static SHOWN: Mutex<Option<HashMap<Pos, (Vec<[i32; 2]>, i64)>>> = Mutex::new(Non
 pub(crate) fn submit(event: &mut BlockEntitySubmitEvent<'_>) {
     let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let shown = g.get_or_insert_with(HashMap::new);
-    if nbt_i64(&event.entity.nbt(), "overlay") == 0 {
+    if nbt_i64(event.entity.nbt(), "overlay") == 0 {
         shown.remove(&event.pos);
         return;
     }

@@ -1302,7 +1302,7 @@ fn note_draw_failure(id: &str, why: &str) {
 
 /// CableBusRenderer: the cable with its arms, each part's own model on its side, the facades as plates.
 pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let d = drawn_of(&event.entity.nbt());
+    let d = drawn_of(event.entity.nbt());
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(event.pos, d.clone());
     // [blocks] The client's climbing reads it too.
     crate::misc_blocks::note_cell(event.pos, &d.cell.parts);
@@ -1371,7 +1371,7 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         draw.pop();
     }
     // [blocks] The monitors' screens.
-    crate::monitors::submit(host, draw, &event.entity.nbt(), &d.cell.parts, &looks);
+    crate::monitors::submit(host, draw, event.entity.nbt(), &d.cell.parts, &looks);
     for s in 0..6 {
         let Some(f) = &d.cell.facades[s] else { continue };
         let Some(k) = block_key(host, f) else { continue };

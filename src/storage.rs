@@ -1521,8 +1521,8 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     });
     for p in syncs {
         if let Some(be) = host.block_entity(level, p) {
-                let _ = be.sync(host);
-            }
+            let _ = be.sync(host);
+        }
     }
     stream(host, level, tick);
 }
