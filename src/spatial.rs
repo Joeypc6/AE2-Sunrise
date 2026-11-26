@@ -88,11 +88,12 @@ pub(crate) fn last_plot(host: &dyn ServerHost) -> i32 {
     std::fs::read_to_string(dir.join("data").join("ae2_spatial_plots.txt")).ok().and_then(|s| s.trim().parse::<i32>().ok()).unwrap_or(0)
 }
 
-/// One block of a volume, as read before the swap.
+/// One block of a volume, as read before the swap: its state, and its block entity's data and type.
 #[derive(Clone)]
 struct Taken {
     state: BlockState,
     data: Option<Compound>,
+    kind: Option<String>,
 }
 
 /// The positions of the box at `lo` of `size`, in the order a volume's blocks are kept.
@@ -106,8 +107,10 @@ fn read_volume(host: &dyn Host, level: LevelRef, lo: Pos, size: [i32; 3]) -> Opt
     volume(lo, size)
         .map(|at| {
             let state = level.block_state(host, at)?;
-            let data = host.block_entity(level, at).and_then(|be| be.data(host));
-            Some(Taken { state, data })
+            let be = host.block_entity(level, at);
+            let data = be.and_then(|be| be.data(host));
+            let kind = be.and_then(|be| be.kind(host)).and_then(|k| k.id(host).map(str::to_owned));
+            Some(Taken { state, data, kind })
         })
         .collect()
 }
@@ -136,14 +139,126 @@ fn moved_data(lo: Pos, size: [i32; 3], blocks: &[Taken]) -> Vec<(Pos, Compound)>
     volume(lo, size).zip(blocks).filter_map(|(at, t)| Some((at, t.data.clone()?))).collect()
 }
 
-/// Puts moved block entity data in place. Only in the level in place: Sunrise refuses a block entity write in a
-/// parked level (`BlockEntityRef::replace_data`).
+/// Puts moved block entity data in place, in the level in place (the source's): `BlockEntityRef::replace_data`
+/// refuses a parked level, so the plot's side goes through [`place_data`].
 fn write_data(host: &mut dyn ServerHost, level: LevelRef, data: &[(Pos, Compound)]) {
     for (at, d) in data {
         if let Some(be) = host.block_entity(level, *at) {
             let _ = be.replace_data(host, d.clone());
         }
     }
+}
+
+/// A position's place in [`volume`]'s order, for a position inside the box at the origin of `size`.
+fn volume_index(rel: Pos, size: [i32; 3]) -> Option<usize> {
+    (0..3).all(|i| rel[i] >= 0 && rel[i] < size[i]).then(|| ((rel[0] * size[1] + rel[1]) * size[2] + rel[2]) as usize)
+}
+
+/// A position and the 26 around it: what a placed block's shape pass can change (its own state, its neighbours'
+/// through updateShapeAtEdge and updateNeighbourShapes, the diagonals through updateIndirectNeighbourShapes).
+fn neighbourhood(p: Pos) -> impl Iterator<Item = Pos> {
+    (-1..=1).flat_map(move |x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| [p[0] + x, p[1] + y, p[2] + z])))
+}
+
+/// A state as `/setblock` writes it (`minecraft:chest[facing=north,type=single]`) as NbtUtils.writeBlockState
+/// writes it: `Name`, and `Properties` when it has any.
+fn state_tag(state: &str) -> Compound {
+    let (name, rest) = state.split_once('[').unwrap_or((state, ""));
+    let mut tag = Compound::new();
+    tag.insert(java("Name"), Tag::String(java(name)));
+    let mut props = Compound::new();
+    for (k, v) in rest.trim_end_matches(']').split(',').filter_map(|kv| kv.split_once('=')) {
+        props.insert(java(k), Tag::String(java(v)));
+    }
+    if !props.is_empty() {
+        tag.insert(java("Properties"), Tag::Compound(props));
+    }
+    tag
+}
+
+/// A block entity carried into the plot: its place in the box, its state as `/setblock` writes it, its type id and
+/// its data.
+struct Carried {
+    rel: Pos,
+    state: String,
+    kind: String,
+    data: Compound,
+}
+
+/// The structure template (StructureTemplate.save's layout) that carries the volume's block entities into the plot:
+/// the box's `size`, one palette of the states used, and only the blocks with a block entity, each with its data and
+/// type id as `nbt`. The other blocks are not in it, so the placement leaves them as the swap wrote them. It has no
+/// entities: a template's entities are spawned with new UUIDs, where Java's teleportEntity keeps them.
+fn plot_template(size: [i32; 3], data_version: i32, carried: &[Carried]) -> Compound {
+    let ints = |v: &[i32]| Tag::List(v.iter().map(|i| Tag::Int(*i)).collect());
+    let mut palette: Vec<&str> = Vec::new();
+    let mut blocks = Vec::new();
+    for c in carried {
+        let state = match palette.iter().position(|s| *s == c.state) {
+            Some(i) => i,
+            None => {
+                palette.push(&c.state);
+                palette.len() - 1
+            }
+        };
+        let mut nbt = c.data.clone();
+        nbt.insert(java("id"), Tag::String(java(&c.kind)));
+        let mut block = Compound::new();
+        block.insert(java("pos"), ints(&c.rel));
+        block.insert(java("state"), Tag::Int(state as i32));
+        block.insert(java("nbt"), Tag::Compound(nbt));
+        blocks.push(Tag::Compound(block));
+    }
+    let mut root = Compound::new();
+    root.insert(java("DataVersion"), Tag::Int(data_version));
+    root.insert(java("size"), ints(&size));
+    root.insert(java("palette"), Tag::List(palette.iter().map(|s| Tag::Compound(state_tag(s))).collect()));
+    root.insert(java("blocks"), Tag::List(blocks));
+    root.insert(java("entities"), Tag::List(Vec::new()));
+    root
+}
+
+/// A structure file's bytes (NbtIo.write: the root compound named "") from the nameless network root that
+/// `Tag::to_network_bytes` writes: the same tag id and payload, with an empty name between them.
+fn structure_file(network: &[u8]) -> Option<Vec<u8>> {
+    let (&id, payload) = network.split_first()?;
+    (id == 10).then(|| [&[10, 0, 0][..], payload].concat())
+}
+
+/// CachedPlane.addBlockEntity's completeMove for the plot, in the parked spatial level, in this same call: the
+/// volume's block entities (`blocks`) placed with their data as a structure template at the plot's origin `o`
+/// (`LevelRef::place_template` writes a parked level). Template placement rewrites those blocks and runs vanilla's
+/// shape and waterlogging pass on them, so every state near them is then put back to what the swap wrote: the
+/// states stay exactly as CachedPlane copies them. False, with no block entity data placed, if it was refused.
+fn place_data(host: &mut dyn ServerHost, store: LevelRef, o: Pos, size: [i32; 3], blocks: &[Taken], unframe: Option<(BlockState, BlockState)>) -> bool {
+    let mut carried = Vec::new();
+    for (rel, t) in volume([0, 0, 0], size).zip(blocks) {
+        let Some(data) = &t.data else { continue };
+        // Nothing may be lost: a block entity that can't be named stops the transition.
+        let (Some(state), Some(kind)) = (host.block_state_string(t.state), t.kind.clone()) else { return false };
+        carried.push(Carried { rel, state, kind, data: data.clone() });
+    }
+    if carried.is_empty() {
+        return true;
+    }
+    let root = plot_template(size, host.server_data_version(), &carried);
+    let Some(bytes) = Tag::Compound(root).to_network_bytes().ok().and_then(|b| structure_file(&b)) else { return false };
+    if let Err(e) = store.place_template(host, &StructureTemplateSource::nbt(bytes), o, o, StructureRotation::None, StructureMirror::None) {
+        crate::util::debug(&format!("spatial: the plot at {o:?} refused the block entities: {e:?}"));
+        return false;
+    }
+    let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS | BlockUpdateFlags::SUPPRESS_DROPS | BlockUpdateFlags::KNOWN_SHAPE;
+    let mut near: Vec<(usize, Pos)> = carried.iter().flat_map(|c| neighbourhood(c.rel)).filter_map(|r| Some((volume_index(r, size)?, r))).collect();
+    near.sort_unstable();
+    near.dedup();
+    for (i, rel) in near {
+        let at = [o[0] + rel[0], o[1] + rel[1], o[2] + rel[2]];
+        let want = unframe.map_or(blocks[i].state, |(frame, air)| unframed(blocks[i].state, frame, air));
+        if store.block_state(&*host, at).is_some_and(|s| s != want) {
+            let _ = store.set_block(host, at, want, flags);
+        }
+    }
+    true
 }
 
 /// SpatialStorageHelper.transverseEdges: the positions Java visits on the faces of the box from `min` to `max`, in
@@ -245,17 +360,16 @@ fn power_needed(lo: Pos, hi: Pos, pylons: usize) -> f64 {
     (x * y * z * cfg.spatial_power_multiplier).powf(1.0 + (cfg.spatial_power_exponent - 1.0) * (1.0 - efficiency)).floor()
 }
 
-/// What is left of a transition for the spatial level's own tick: the moved block entities' data in the plot, and
-/// the plot's entities sent to the volume. Sunrise writes a parked level's blocks but not its block entities' data,
-/// and can neither list nor move a parked level's entities (players aside), so these wait for that level to be in
-/// place: later in the same server tick, as the spatial level opens after the source's (levels tick in their
-/// creation order).
+/// What is left of a transition for the spatial level's own tick: the plot's entities sent to the volume. Sunrise
+/// can neither list nor move a parked level's entities, players aside (sunrise#6121: `visit_entities_in` and
+/// `teleport_to_level` for a parked server level), so this waits for that level to be in place: later in the same
+/// server tick, as the spatial level opens after the vanilla ones (levels tick in their creation order); the next
+/// tick for a mod level opened after it.
 struct PlotSide {
     src: &'static str,
     lo: Pos,
     size: [i32; 3],
     plot: i32,
-    data: Vec<(Pos, Compound)>,
     /// The UUIDs of what went from the volume to the plot (a moved entity is a new handle there): never sent back.
     came: Vec<u128>,
 }
@@ -363,10 +477,10 @@ fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos
 }
 
 /// SpatialStorageHelper.swapRegions, in the source level's tick, in Java's order: the plot's shell made matrix frame,
-/// both volumes read, their blocks swapped (the plot's in the parked spatial level), the plot's block entities' data
-/// put in the volume, and the volume's entities sent to the plot. The rest (the volume's block entities' data in the
-/// plot, the plot's entities to the volume) follows in the spatial level's tick of the same server tick
-/// ([`PlotSide`]). False, with nothing swapped, if a volume can't be read whole or the plot refuses a block.
+/// both volumes read, their blocks swapped and their block entities' data moved both ways (the plot's side in the
+/// parked spatial level), and the volume's entities sent to the plot. Only the plot's entities going to the volume
+/// follow, in the spatial level's tick ([`PlotSide`]). False, with the volume untouched, if a volume can't be read
+/// whole or the plot refuses a block or the block entities.
 fn swap(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo: Pos, size: [i32; 3], plot: i32) -> bool {
     let Some(store) = host.level(DIMENSION) else { return false };
     let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else { return false };
@@ -379,29 +493,28 @@ fn swap(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo: Pos, 
     let (Some(b), Some(a)) = (read_volume(&*host, store, o, size), read_volume(&*host, level, lo, size)) else { return false };
     // CachedPlane.swap: the block states both ways, the matrix frame (a new plot is solid frame) moving as air.
     let unframe = Some((frame, air));
-    if !write_states(host, store, o, size, &a, unframe) {
+    // The plot's side first, blocks and block entities, so a refusal leaves the volume as it was.
+    if !write_states(host, store, o, size, &a, unframe) || !place_data(host, store, o, size, &a, unframe) {
         // Nothing may be lost: the plot is put back as it was.
         write_states(host, store, o, size, &b, None);
+        place_data(host, store, o, size, &b, None);
         return false;
     }
     if !write_states(host, level, lo, size, &b, unframe) {
         crate::util::debug(&format!("spatial: a block of the volume at {lo:?} in {dim} refused its write"));
     }
-    // The block entities: the volume's to the plot (in its level's tick), the plot's to the volume now.
-    let to_plot = moved_data(o, size, &a);
     write_data(host, level, &moved_data(lo, size, &b));
     // The volume's entities to the plot (Java sends the plot's first; they can only go in the spatial level's tick).
     let ents = entities_inside(&*host, level, lo, size);
     let came: Vec<u128> = ents.iter().filter_map(|(e, _)| e.uuid(host)).collect();
     send(host, ents, DIMENSION, lo, o, size);
-    PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()).push(PlotSide { src: dim, lo, size, plot, data: to_plot, came });
+    PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()).push(PlotSide { src: dim, lo, size, plot, came });
     true
 }
 
-/// The plot's half of a transition, in the spatial level's tick: the volume's block entities' data put in the plot,
-/// and the plot's own entities (not those that just came) sent to the volume.
+/// The rest of a transition, in the spatial level's tick: the plot's own entities (not those that just came) sent to
+/// the volume.
 fn finish_in_plot(host: &mut dyn ServerHost, level: LevelRef, side: PlotSide) {
-    write_data(host, level, &side.data);
     let o = plot_origin(side.plot);
     let mut back = Vec::new();
     for (e, p) in entities_inside(&*host, level, o, side.size) {
@@ -450,6 +563,78 @@ mod tests {
             assert!(e.contains(&p), "{p:?}");
         }
         assert!(!e.contains(&[1, 65, 1]));
+    }
+
+    #[test]
+    fn volume_index_matches_volume_order() {
+        let size = [3, 2, 4];
+        for (i, p) in volume([0, 0, 0], size).enumerate() {
+            assert_eq!(volume_index(p, size), Some(i), "{p:?}");
+        }
+        assert_eq!(volume_index([-1, 0, 0], size), None);
+        assert_eq!(volume_index([0, 2, 0], size), None);
+        assert_eq!(neighbourhood([5, 5, 5]).count(), 27);
+    }
+
+    #[test]
+    fn state_tag_as_write_block_state() {
+        let t = state_tag("minecraft:furnace[facing=north,lit=true]");
+        assert_eq!(t.get(&java("Name")), Some(&Tag::String(java("minecraft:furnace"))));
+        let Some(Tag::Compound(p)) = t.get(&java("Properties")) else { panic!("no Properties") };
+        assert_eq!(p.get(&java("facing")), Some(&Tag::String(java("north"))));
+        assert_eq!(p.get(&java("lit")), Some(&Tag::String(java("true"))));
+        assert_eq!(p.len(), 2);
+        // A block with no properties has no Properties.
+        let t = state_tag("ae2:drive");
+        assert_eq!(t.get(&java("Name")), Some(&Tag::String(java("ae2:drive"))));
+        assert!(t.get(&java("Properties")).is_none());
+    }
+
+    #[test]
+    fn plot_template_carries_only_block_entities() {
+        let mut items = Compound::new();
+        items.insert(java("Items"), Tag::List(Vec::new()));
+        let chest = "minecraft:chest[facing=north,type=single,waterlogged=false]";
+        let carried = [
+            Carried { rel: [0, 0, 1], state: chest.into(), kind: "minecraft:chest".into(), data: items.clone() },
+            Carried { rel: [2, 1, 0], state: "minecraft:furnace[facing=east,lit=true]".into(), kind: "minecraft:furnace".into(), data: Compound::new() },
+            Carried { rel: [1, 0, 0], state: chest.into(), kind: "minecraft:chest".into(), data: items },
+        ];
+        let root = plot_template([3, 2, 2], 4671, &carried);
+        let ints = |v: &[i32]| Tag::List(v.iter().map(|i| Tag::Int(*i)).collect());
+        assert_eq!(root.get(&java("size")), Some(&ints(&[3, 2, 2])));
+        assert_eq!(root.get(&java("DataVersion")), Some(&Tag::Int(4671)));
+        assert_eq!(root.get(&java("entities")), Some(&Tag::List(Vec::new())));
+        // One palette entry per state, in first-use order.
+        let Some(Tag::List(palette)) = root.get(&java("palette")) else { panic!("no palette") };
+        assert_eq!(palette.len(), 2);
+        assert_eq!(palette[0], Tag::Compound(state_tag(chest)));
+        let Some(Tag::List(blocks)) = root.get(&java("blocks")) else { panic!("no blocks") };
+        assert_eq!(blocks.len(), 3, "only the block entities' blocks");
+        let block = |i: usize| match &blocks[i] {
+            Tag::Compound(c) => c.clone(),
+            _ => panic!("block {i} is not a compound"),
+        };
+        assert_eq!(block(0).get(&java("pos")), Some(&ints(&[0, 0, 1])));
+        assert_eq!(block(0).get(&java("state")), Some(&Tag::Int(0)));
+        assert_eq!(block(1).get(&java("state")), Some(&Tag::Int(1)));
+        assert_eq!(block(2).get(&java("state")), Some(&Tag::Int(0)));
+        // The data keeps its keys and gains the type id the loader needs.
+        let (b0, b1) = (block(0), block(1));
+        let Some(Tag::Compound(nbt)) = b0.get(&java("nbt")) else { panic!("no nbt") };
+        assert_eq!(nbt.get(&java("id")), Some(&Tag::String(java("minecraft:chest"))));
+        assert_eq!(nbt.get(&java("Items")), Some(&Tag::List(Vec::new())));
+        let Some(Tag::Compound(nbt)) = b1.get(&java("nbt")) else { panic!("no nbt") };
+        assert_eq!(nbt.get(&java("id")), Some(&Tag::String(java("minecraft:furnace"))));
+    }
+
+    #[test]
+    fn structure_file_names_the_root() {
+        // A network root compound holding one byte tag "a" = 5.
+        let network = [10, 1, 0, 1, b'a', 5, 0];
+        assert_eq!(structure_file(&network), Some(vec![10, 0, 0, 1, 0, 1, b'a', 5, 0]));
+        assert_eq!(structure_file(&[8, 0, 0]), None, "not a compound");
+        assert_eq!(structure_file(&[]), None);
     }
 
     #[test]
