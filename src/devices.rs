@@ -346,7 +346,7 @@ fn predict_claims(host: &dyn Host, click: &BlockClick<'_>) -> bool {
     match block.as_str() {
         b if crate::parts::is_p2p(b) => held.is_some_and(|s| crate::parts::p2p_takes(host, s, b)),
         crate::dev_tools::ITEM_GEN | crate::dev_tools::PHANTOM_NODE | crate::dev_tools::CUBE_GEN => true,
-        "ae2:charger" => crate::world::charger_takes(host, level, click),
+        "ae2:charger" => crate::world::charger_takes(host, click),
         "ae2:controller" => click.hand == Hand::Main,
         // SkyStoneTankBlock.use: a fluid container fills from it or empties into it.
         crate::sky_chest::TANK => held.is_some_and(|s| crate::cells::sid(s).ends_with("bucket")),

@@ -269,48 +269,39 @@ impl ResourceHandler<ItemResource> for ChargerItems {
     }
 }
 
-/// ChargerBlock.useItemOn / useWithoutItem: what's in it comes out to the player; else one of the held item goes in.
+/// ChargerBlock.onActivated: every click not sneaking is the charger's (an item it can't charge does nothing; a block
+/// is placed against it only while sneaking). ChargerBlockEntity.activate: what it holds drops in front of it
+/// (Platform.spawnDrops at worldPosition.relative(getFront())); an empty charger takes one of the held item when it
+/// charges it (a charger recipe's ingredient or a powered item).
 pub(crate) fn charger_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let level = here(&*host)?;
     // ChargerBlock.onActivated: PASS while sneaking (isInAlternateUseMode).
     if sneaking(&*host, click.player) {
         return None;
     }
-    let be = host.block_entity(level, click.pos)?;
-    let inside = be.item_slot(&*host, 0).ok().flatten();
-    let player = host.player(click.player)?;
-    let e = player.entity();
-    if let Some(stack) = inside {
+    let Some(be) = host.block_entity(level, click.pos) else { return Some(InteractionResult::SuccessServer) };
+    if let Some(stack) = be.item_slot(&*host, 0).ok().flatten() {
         let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, None).map_err(|_| ()));
-        let at = e.position(&*host).unwrap_or([f64::from(click.pos[0]) + 0.5, f64::from(click.pos[1]) + 1.0, f64::from(click.pos[2]) + 0.5]);
-        if click.stack.is_none() {
-            let _ = LivingRef::new(e).set_hand_item(host, click.hand, Some(stack));
-        } else {
-            let _ = level.spawn_item(host, at[0], at[1], at[2], stack, 0);
-        }
+        let front = facing_dir(level.block_property(&*host, click.pos, "facing").map(str::to_owned).as_deref());
+        let at = add(click.pos, front);
+        let _ = level.spawn_item(host, f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5, stack, 10);
         return Some(InteractionResult::SuccessServer);
     }
-    let held = click.stack?.clone();
-    debug(&format!("charger: use with {} (chargeable {})", sid(&held), chargeable(&*host, sid(&held))));
-    if !chargeable(&*host, sid(&held)) {
-        return None;
-    }
-    let one = with_count(&held, 1);
-    let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, one.clone()).map_err(|_| ()));
-    if !player.is_creative(&*host).unwrap_or(false) {
-        let _ = LivingRef::new(e).set_hand_item(host, click.hand, with_count(&held, held.count() - 1));
+    if let Some(held) = click.stack.filter(|s| s.count() > 0).cloned()
+        && chargeable(&*host, sid(&held))
+    {
+        let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, with_count(&held, 1)).map_err(|_| ()));
+        // Inventory.removeItem(selected, 1): taken in creative too.
+        if let Some(player) = host.player(click.player) {
+            let _ = LivingRef::new(player.entity()).set_hand_item(host, click.hand, with_count(&held, held.count() - 1));
+        }
     }
     Some(InteractionResult::SuccessServer)
 }
 
-/// Whether `charger_use` takes a click (read on either side, the client's prediction): not sneaking, and the
-/// charger gives back what it holds or takes what it charges.
-pub(crate) fn charger_takes(host: &dyn Host, level: LevelRef, click: &BlockClick<'_>) -> bool {
-    if sneaking(host, click.player) {
-        return false;
-    }
-    let inside = host.block_entity(level, click.pos).and_then(|b| b.item_slot(host, 0).ok().flatten());
-    inside.is_some() || click.stack.is_some_and(|s| chargeable(host, sid(s)))
+/// Whether `charger_use` takes a click (read on either side, the client's prediction): every click not sneaking.
+pub(crate) fn charger_takes(host: &dyn Host, click: &BlockClick<'_>) -> bool {
+    !sneaking(host, click.player)
 }
 
 /// ChargerBlockEntity.doWork, every 10 ticks (TickRates.Charger): a powered item charges from the buffer, then the
@@ -639,8 +630,7 @@ impl BlockPart for ChargerBlock {
             HostSide::Server(h) => h,
             HostSide::Client(h) => return Some(crate::devices::predict_use(&*h, event.click)),
         };
-        // An item the charger doesn't take goes on to its own use (ChargerBlock.useItemOn's PASS): a crank or any block
-        // is placed against the charger, as in AE2. Without an answer the beacon template's default would end the click.
+        // Sneaking passes to the held item (a crank or block is placed against it); never the beacon template's use.
         Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
