@@ -690,6 +690,11 @@ pub(crate) fn note_cube(host: &dyn ServerHost, dim: &str, pos: Pos, present: boo
     });
 }
 
+/// The heights of the mysterious cubes known in a chunk of a level (CompassRegion's sections, `/ae2 compass`).
+pub(crate) fn cubes_in_chunk(host: &dyn ServerHost, dim: &str, chunk: [i32; 2]) -> Vec<i32> {
+    with_cubes(host, |c| c.at.get(dim).map(|s| s.iter().filter(|p| [p[0] >> 4, p[2] >> 4] == chunk).map(|p| p[1]).collect()).unwrap_or_default())
+}
+
 /// Mysterious cubes placed or gone (`block_changed` has no server host), noted at the level's tick end.
 static CUBE_CHANGES: Mutex<Vec<(&'static str, Pos, bool)>> = Mutex::new(Vec::new());
 

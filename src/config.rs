@@ -28,6 +28,9 @@ pub(crate) struct AeConfig {
     pub(crate) spatial_power_multiplier: f64,
     pub(crate) spatial_power_exponent: f64,
     pub(crate) spatial_anchor_random_ticks: bool,
+    /// AEConfig.isDebugToolsEnabled (`general.unsupportedDeveloperTools`): the developer tools in the creative tab and
+    /// the test commands (`dev_tools`).
+    pub(crate) debug_tools: bool,
     pub(crate) charger_charge_rate: f64,
     pub(crate) wireless_terminal_battery: i32,
     pub(crate) charged_staff_battery: i32,
@@ -88,6 +91,7 @@ impl Default for AeConfig {
             spatial_power_multiplier: 1250.0,
             spatial_power_exponent: 1.35,
             spatial_anchor_random_ticks: true,
+            debug_tools: false,
             charger_charge_rate: 1.0,
             wireless_terminal_battery: 1_600_000,
             charged_staff_battery: 8000,
@@ -304,8 +308,8 @@ pub(crate) fn load(host: &dyn Host) {
     let mut common = Reader::open(dir, COMMON_PATH);
     let mut client = Reader::open(dir, CLIENT_PATH);
 
-    // In the file as in AE2, with nothing to do in this port.
-    common.boolean("general", "unsupportedDeveloperTools", false, "");
+    // Platform.isDevelopmentEnvironment() is false outside AE2's own development runs.
+    let debug_tools = common.boolean("general", "unsupportedDeveloperTools", false, "");
     let spatial_anchor_random_ticks = common.boolean("general", "spatialAnchorEnableRandomTicks", true, "Whether Spatial Anchors should force random chunk ticks and entity spawning.");
     common.boolean("facades", "allowBlockEntities", false, "Unsupported: Allows whitelisting block entities as facades. Could work, have render issues, or corrupt your world. USE AT YOUR OWN RISK.");
     common.int("craftingCPU", "craftingCalculationTimePerTick", 5);
@@ -349,6 +353,7 @@ pub(crate) fn load(host: &dyn Host) {
         spatial_power_multiplier: common.double("spatialio", "spatialPowerMultiplier", 1250.0),
         spatial_power_exponent: common.double("spatialio", "spatialPowerExponent", 1.35),
         spatial_anchor_random_ticks,
+        debug_tools,
         charger_charge_rate: common.double_in("battery", "chargerChargeRate", 1.0, 0.1, 10.0, "The chargers charging rate factor, which is applied to the charged items charge rate. 2 means it charges everything twice as fast. 0.5 half as fast."),
         wireless_terminal_battery: common.int_in("battery", "wirelessTerminal", 1_600_000, 0, i32::MAX, ""),
         charged_staff_battery: common.int_in("battery", "chargedStaff", 8000, 0, i32::MAX, ""),

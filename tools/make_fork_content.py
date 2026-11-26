@@ -151,6 +151,41 @@ def dump_json(obj):
     return (json.dumps(obj, indent=2) + "\n").encode()
 
 
+# AE2's unsupported developer tools (appeng.debug; AEBlocks / AEItems "DEBUG"): always registered; the creative tab
+# (and so JEI) lists them only with `unsupportedDeveloperTools` on (src/dev_tools.rs adds them to the tab). Blocks:
+# metalProps on AE2's own block entity (a barrel template, as the energy acceptor); items: a plain item.
+DEBUG_BLOCKS = ("debug_item_gen", "debug_chunk_loader", "debug_phantom_node", "debug_cube_gen", "debug_energy_gen")
+DEBUG_ITEMS = ("debug_eraser", "debug_meteorite_placer", "debug_card", "debug_replicator_card")
+
+
+def debug_tools(out):
+    """The developer tools' declarations, blockstates, item definitions and loot (AE2's generated files, in 26.3's
+    forms; the content already has their models and AE2's lang)."""
+    def item_def(model):
+        return dump_json({"model": {"type": "minecraft:model", "model": model}})
+    for name in DEBUG_BLOCKS:
+        out[f"data/{ID}/sunrise/block/{name}.json"] = json.dumps({
+            "template": "minecraft:barrel",
+            "properties": {"hardness": 2.2, "sounds": "minecraft:iron_block", "explosion_resistance": 11.0},
+            "components": {"!minecraft:cooking_fuel": {}},
+        }, indent=2).encode()
+        out[f"assets/{ID}/blockstates/{name}.json"] = dump_json({"variants": {"": {"model": f"{ID}:block/{name}"}}})
+        out[f"assets/{ID}/items/{name}.json"] = item_def(f"{ID}:block/{name}")
+        out[f"data/{ID}/loot_table/blocks/{name}.json"] = dump_json({"type": "minecraft:block", "pools": [{
+            "bonus_rolls": 0, "entries": [{"type": "minecraft:item", "name": f"{ID}:{name}"}], "rolls": 1,
+            "condition": {"type": "minecraft:survives_explosion"}}]})
+    for name in DEBUG_ITEMS:
+        out[f"data/{ID}/sunrise/item/{name}.json"] = json.dumps({"template": "minecraft:paper"}, indent=2).encode()
+        out[f"assets/{ID}/items/{name}.json"] = item_def(f"{ID}:item/{name}")
+    # Mined with a pickaxe, as AE2's `mineable/pickaxe` tag lists them.
+    tag = "data/minecraft/tags/block/mineable/pickaxe.json"
+    if tag in out:
+        t = json.loads(out[tag])
+        t["values"] += [f"{ID}:{n}" for n in DEBUG_BLOCKS if f"{ID}:{n}" not in t["values"]]
+        out[tag] = dump_json(t)
+    return [(n, "minecraft:barrel") for n in DEBUG_BLOCKS]
+
+
 def main(source):
     files = {}
     for tree in ("assets", "data"):
@@ -236,6 +271,8 @@ def main(source):
         for n in names:
             full = os.path.join(dirpath, n)
             out[sunrise_path(os.path.relpath(full, over).replace(os.sep, "/"))] = open(full, "rb").read()
+    # The developer tools (their textures are in tools/overrides/).
+    be_blocks += debug_tools(out)
     # W1: Java's single `ae2:cable_bus` (tools/overrides/.../block/cable_bus.json) is mined with a pickaxe, as Java's
     # mineable/pickaxe lists it.
     pick = f"data/minecraft/tags/block/mineable/pickaxe.json"

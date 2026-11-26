@@ -85,6 +85,9 @@ mod ext_cache; // fixA: the storage bus's cached container
 mod xlink; // fixA: quantum bridges across levels
 mod anchor;
 mod tiny_tnt;
+// F15: AE2's developer tools and test commands.
+mod dev_tools;
+mod testworld;
 // polish: visuals and sounds, commands, advancements, JEI extras.
 mod effects;
 mod commands;
@@ -188,6 +191,10 @@ impl Mod {
     /// five view cells, the crafting terminal's grid (slot 10, its result, is no slot: the server crafts on a click).
     /// Hoppers reach none of them.
     fn container_of(block: &str) -> Option<ModContainer> {
+        // F15: the item generator's endless slots.
+        if let Some(c) = dev_tools::container_of(block) {
+            return Some(c);
+        }
         // The inscriber, IO port and condenser (`machines`).
         if let Some(c) = machines::container_of(block) {
             return Some(c);
@@ -433,6 +440,15 @@ impl Hooks for Mod {
         effects::register(r); // polish
         rules::register(r); // polish
         cell_icons::register(r); // polish
+        dev_tools::register(r); // F15
+    }
+
+    /// F15: the developer tools in AE2's tab while `unsupportedDeveloperTools` is on (both sides build it).
+    fn build_creative_mode_tab_contents(&self, host: HostSide, event: &mut BuildCreativeModeTabContentsEvent<'_>) {
+        match host {
+            HostSide::Server(h) => dev_tools::creative_tab(&*h, event),
+            HostSide::Client(h) => dev_tools::creative_tab(&*h, event),
+        }
     }
 
     /// The storage cells' tooltip icons (cell_icons.rs, StorageCellTooltipComponent).
@@ -477,6 +493,7 @@ impl Hooks for Mod {
             anchor::level_tick(host, event.level);
             tiny_tnt::level_tick(host, event.level);
             advancements::level_tick(host, event.level); // polish
+            dev_tools::level_tick(host, event.level); // F15
             if let Some(t) = timer {
                 commands::tick_timed(t.elapsed().as_nanos() as u64);
             }
@@ -495,8 +512,11 @@ impl Hooks for Mod {
 
     // ---- polish: AE2's commands (`/ae2`, `/ae2debug`) and the chunk logger.
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+    fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        // F15: the test commands follow `unsupportedDeveloperTools`, which the files may not have been read for yet.
+        config::load(&*host);
         commands::register(event);
+        testworld::register_commands(event); // F15: `/ae2 compass`, `/ae2 setuptestworld`
         event.commands.push(commands_menu::command());
         // ETA (agent eta): `/ae2debug eta`.
         ae2debug::register(event);
@@ -538,6 +558,7 @@ impl Hooks for Mod {
             // [tools] The meteorite compass's mysterious cubes.
             handtools::block_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
             anchor::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
+            dev_tools::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new); // F15
             if bus::is_cell_block(&old) && !bus::is_cell_block(&new) {
                 misc_blocks::note_cell([event.pos.x, event.pos.y, event.pos.z], &Default::default());
             }
@@ -671,6 +692,7 @@ impl Hooks for Mod {
         anchor::forget_all();
         tiny_tnt::forget_all();
         advancements::forget_all(); // polish
+        dev_tools::forget_all(); // F15
     }
 
     /// An annihilation plane placed: its item's enchantments onto it.

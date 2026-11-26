@@ -73,6 +73,10 @@ pub(crate) fn register(event: &mut RegisterCommandsEvent<'_>) {
         "ae2 spatial givecell <plot:integer>",
         "ae2 testmeteorites [radius:integer]",
     ] {
+        // F15: Commands.TEST_METEORITES is a test command (`test`: only with `unsupportedDeveloperTools` on).
+        if usage.starts_with("ae2 testmeteorites") && !crate::dev_tools::enabled() {
+            continue;
+        }
         event.commands.push(Command::op(usage, 4).executes(|host, source, c| run(host, source, c).then_some(1).ok_or_else(|| Box::new(Text::literal("")))));
     }
     for usage in [
@@ -175,7 +179,12 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["reloadconfig"] => {
             let was = crate::grid::channel_factor();
+            let tools = crate::dev_tools::enabled();
             crate::config::load(&*host);
+            // F15: the test commands appear or go with `unsupportedDeveloperTools` (AECommand's `requires`).
+            if crate::dev_tools::enabled() != tools {
+                host.commands().refresh_commands();
+            }
             if crate::grid::channel_factor() != was {
                 crate::net::mark_all_dirty();
             }

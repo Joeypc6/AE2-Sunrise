@@ -640,9 +640,17 @@ fn choose(b: &dyn Biomes, spawn: &str, here: &mut dyn FnMut([i32; 3]) -> Option<
     let ocean = b.in_tag(spawn, "c:ocean");
     let crater = crater_type(b, spawn, pos, ocean, random);
     let pure = random.next_float() > 0.9;
-    // FalloutMode.fromBiome: SAND (desert, beach), then TERRACOTTA (mesa), then ICE_SNOW (snowy, icy).
-    let t = |tag: &str| b.in_tag(spawn, tag);
-    let fallout = if t("c:desert") || t("c:beach") {
+    let fallout = fallout_of(b, spawn);
+    // FalloutCopy's block, from `level.getBiome(meteorPos)`.
+    let here = here(pos).unwrap_or_else(|| spawn.to_owned());
+    let copied = copied_of(b, &here);
+    Settings { pos, radius, crater, fallout, pure, lake, copied }
+}
+
+/// FalloutMode.fromBiome: SAND (desert, beach), then TERRACOTTA (mesa), then ICE_SNOW (snowy, icy).
+fn fallout_of(b: &dyn Biomes, biome: &str) -> Fallout {
+    let t = |tag: &str| b.in_tag(biome, tag);
+    if t("c:desert") || t("c:beach") {
         Fallout::Sand
     } else if t("c:mesa") {
         Fallout::Terracotta
@@ -650,11 +658,13 @@ fn choose(b: &dyn Biomes, spawn: &str, here: &mut dyn FnMut([i32; 3]) -> Option<
         Fallout::IceSnow
     } else {
         Fallout::Default
-    };
-    // FalloutCopy's block, from `level.getBiome(meteorPos)`.
-    let here = here(pos).unwrap_or_else(|| spawn.to_owned());
-    let h = |tag: &str| b.in_tag(&here, tag);
-    let copied = if h("c:mesa") {
+    }
+}
+
+/// FalloutCopy's block for the biome the meteor is in.
+fn copied_of(b: &dyn Biomes, biome: &str) -> &'static str {
+    let h = |tag: &str| b.in_tag(biome, tag);
+    if h("c:mesa") {
         COPIED[1]
     } else if h("c:icy") {
         COPIED[2]
@@ -664,8 +674,53 @@ fn choose(b: &dyn Biomes, spawn: &str, here: &mut dyn FnMut([i32; 3]) -> Option<
         COPIED[4]
     } else {
         COPIED[0]
+    }
+}
+
+/// CraterType.values(), in its order (the meteorite placer's `mode`).
+pub(crate) const CRATERS: [(Crater, &str); 7] = [
+    (Crater::None, "NONE"),
+    (Crater::Normal, "NORMAL"),
+    (Crater::Lava, "LAVA"),
+    (Crater::Obsidian, "OBSIDIAN"),
+    (Crater::Water, "WATER"),
+    (Crater::Snow, "SNOW"),
+    (Crater::Ice, "ICE"),
+];
+
+/// MeteoriteSpawner.trySpawnMeteoriteAtSuitableHeight: from `start`, down a step (`min(5, ceil(radius) + 1)`) at a time
+/// while above `10 + step`, the first suitable height (its areSurroundingsSuitable counts blocks of a fixed box, so the
+/// first step is always suitable). None: too low.
+pub(crate) fn spawn_height(start_y: i32, radius: f32) -> Option<i32> {
+    let step = 5.min(radius.ceil() as i32 + 1);
+    let y = start_y - step;
+    (y > 10 + step).then_some(y)
+}
+
+/// MeteoritePlacerItem.onItemUseFirst: a meteorite of `radius`, `crater` and `pure` at the suitable height under
+/// `pos`, its fallout and copied block from the biome there and no crater lake, placed at once by the server in the
+/// box around `pos` (`range` across, 10 up and down). The y it went to and the range, or None for an unsuitable
+/// location.
+pub(crate) fn place_debug(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, radius: f32, crater: Crater, pure: bool, seed: i64) -> Option<(i32, i32)> {
+    let y = spawn_height(pos[1], radius)?;
+    let at = [pos[0], y, pos[2]];
+    let biome = level.biome_at(&*host, at).unwrap_or_default();
+    let (fallout, copied) = {
+        let b = HostBiomes(&*host, level);
+        (fallout_of(&b, &biome), copied_of(&b, &biome))
     };
-    Settings { pos, radius, crater, fallout, pure, lake, copied }
+    let m = Settings { pos: at, radius, crater, fallout, pure, lake: false, copied };
+    // Since we don't know yet if the meteorite will be underground or not, we have to assume maximum size.
+    let range = ((radius * 2.0 + 5.0) * 5.0).ceil() as i32;
+    let bounds = [pos[0] - range, pos[1] - 10, pos[2] - range, pos[0] + range, pos[1] + 10, pos[2] + range];
+    let blocks = {
+        let h: &dyn Host = &*host;
+        let get = |id: &str| h.block_state_id(id);
+        let up = |id: &str| h.block_state_id(&format!("{id}[facing=up]"));
+        States::new(&m, &get, &up)?
+    };
+    Placer::new(&mut ByServer { host, level, random: Random::new(seed) }, blocks, &m, bounds).place();
+    Some((y, range))
 }
 
 // ---- The older path: the server's half
