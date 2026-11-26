@@ -1279,7 +1279,7 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
         set(host, p, "state", state, 2);
     }
     for (p, stage) in cells {
-        set(host, p, "stage", &stage.to_string(), 2);
+        set(host, p, "fullness", &stage.to_string(), 2);
     }
     // Cable arms as their neighbours are (a part joins only through its back; blocks set by commands skip shapes).
     for (p, name) in &looks.blocks {

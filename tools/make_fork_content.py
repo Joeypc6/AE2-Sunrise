@@ -151,6 +151,36 @@ def dump_json(obj):
     return (json.dumps(obj, indent=2) + "\n").encode()
 
 
+# Java's EnergyCellBlock (glassProps: MapColor.NONE, glass sounds; `fullness` 0..4), CreativeEnergyCellBlock (glassProps,
+# no state) and EnergyAcceptorBlock (metalProps, no state) have no container and no orientation: a plain full block
+# template, not the barrel's `facing`/`open` and its menu. AE2's block entity type is still theirs (BE_BLOCKS).
+ENERGY_BLOCKS = {
+    "energy_cell": ("minecraft:glass", True),
+    "dense_energy_cell": ("minecraft:glass", True),
+    "creative_energy_cell": ("minecraft:glass", False),
+    "energy_acceptor": ("minecraft:iron_block", False),
+}
+ENERGY_TEMPLATE = "minecraft:iron_block"
+
+
+def energy_block(name, decl):
+    """`name`'s declaration and blockstate as Java's (the content's are barrel-templated, with `stage`)."""
+    sounds, fullness = ENERGY_BLOCKS[name]
+    decl = {
+        "template": ENERGY_TEMPLATE,
+        "properties": {"hardness": 2.2, "sounds": sounds, "explosion_resistance": 11.0, "requires_tool": False},
+    }
+    if sounds == "minecraft:glass":
+        decl["properties"]["map_color"] = 0
+    if fullness:
+        decl["state_properties"] = {"fullness": {"type": "enum", "values": [str(i) for i in range(5)]}}
+        decl["default_state"] = {"fullness": "0"}
+        variants = {f"fullness={i}": {"model": f"{ID}:block/{name}_{i}"} for i in range(5)}
+    else:
+        variants = {"": {"model": f"{ID}:block/{name}"}}
+    return decl, dump_json({"variants": variants})
+
+
 # AE2's unsupported developer tools (appeng.debug; AEBlocks / AEItems "DEBUG"): always registered; the creative tab
 # (and so JEI) lists them only with `unsupportedDeveloperTools` on (src/dev_tools.rs adds them to the tab). Blocks:
 # metalProps on AE2's own block entity (a barrel template, as the energy acceptor); items: a plain item.
@@ -198,6 +228,7 @@ def main(source):
                     files[rel] = f.read()
     out = {}
     be_blocks = []
+    energy_states = {}
     for rel, data in files.items():
         if rel.startswith(f"data/{ID}/ae2guide/"):
             rel = rel.replace(f"data/{ID}/ae2guide/", f"assets/{ID}/ae2guide/", 1)
@@ -251,12 +282,17 @@ def main(source):
                 # `place_cable`). The old block stays, item-less and hidden, for worlds saved before (bus.rs migration).
                 decl["item"] = False
                 out[f"data/{ID}/sunrise/item/{os.path.basename(rel)}"] = dump_json({"template": "minecraft:paper"})
-            if decl.get("template") in BE_TEMPLATES:
+            if name in ENERGY_BLOCKS:
+                decl, energy_states[name] = energy_block(name, decl)
+                be_blocks.append((name, decl["template"]))
+            elif decl.get("template") in BE_TEMPLATES:
                 be_blocks.append((os.path.basename(rel)[:-5], decl["template"]))
             data = json.dumps(decl, indent=2).encode()
         if rel.startswith(f"assets/{ID}/items/") and CELL_ITEM(os.path.basename(rel)):
             data = cell_tint(data)
         out[rel] = data
+    for name, states in energy_states.items():
+        out[f"assets/{ID}/blockstates/{name}.json"] = states
     lang = f"assets/{ID}/lang/en_us.json"
     if lang in out:
         table = json.loads(out[lang].decode("utf-8", "replace"))
@@ -313,7 +349,8 @@ def main(source):
     lines = [
         "// Written by tools/make_fork_content.py from the content's block declarations: don't edit.",
         "",
-        "/// Every AE2 block whose template has a vanilla block entity, and that template.",
+        "/// Every AE2 block with a block entity type of its own (a template with a vanilla block entity, or an energy",
+        "/// block's plain one), and that template.",
         "pub(crate) const BE_BLOCKS: &[(&str, &str)] = &[",
     ]
     lines += [f"    ({json.dumps(n)}, {json.dumps(t)})," for n, t in be_blocks]

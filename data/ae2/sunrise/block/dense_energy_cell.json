@@ -1,12 +1,14 @@
 {
-  "template": "minecraft:barrel",
+  "template": "minecraft:iron_block",
   "properties": {
     "hardness": 2.2,
-    "sounds": "minecraft:iron_block",
-    "explosion_resistance": 11.0
+    "sounds": "minecraft:glass",
+    "explosion_resistance": 11.0,
+    "requires_tool": false,
+    "map_color": 0
   },
   "state_properties": {
-    "stage": {
+    "fullness": {
       "type": "enum",
       "values": [
         "0",
@@ -18,9 +20,6 @@
     }
   },
   "default_state": {
-    "stage": "0"
-  },
-  "components": {
-    "!minecraft:cooking_fuel": {}
+    "fullness": "0"
   }
 }
