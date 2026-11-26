@@ -148,5 +148,15 @@
   },
   "components": {
     "minecraft:max_stack_size": 64
+  },
+  "state_light": {
+    "properties": [
+      "powered"
+    ],
+    "values": {
+      "false": 0,
+      "true": 15
+    },
+    "default": 0
   }
 }

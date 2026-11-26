@@ -505,6 +505,10 @@ impl Hooks for Mod {
     fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
         commands::chunk_logged(event.dimension, event.chunk, true);
         meteor::chunk_loaded(&*host, event.dimension, event.chunk); // fixA: older meteorites for the compass
+        // W1: a chunk saved before the single cable bus: its old cable blocks are converted (`bus::migrate`).
+        if !event.new {
+            bus::note_chunk(event.dimension, event.chunk);
+        }
     }
 
     /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.

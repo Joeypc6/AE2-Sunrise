@@ -29,6 +29,8 @@ pub(crate) fn kinds() -> BTreeMap<&'static str, Vec<String>> {
     for (block, _) in BE_BLOCKS {
         out.entry(kind_of(block)).or_default().push(format!("ae2:{block}"));
     }
+    // W1: Java's cable bus (a glass template, so not in BE_BLOCKS) is the cable bus type's own block.
+    out.entry("cable_bus").or_default().push(crate::bus::CABLE_BUS.to_owned());
     out
 }
 
@@ -136,6 +138,11 @@ pub(crate) fn register(r: &mut dyn Registrar) {
         let k = r.item_key(id);
         r.item_part(k, BusPlace);
     }
+    // W1: the cables place a cable bus (PartItem.useOn).
+    for id in crate::bus::cable_items() {
+        let k = r.item_key(&id);
+        r.item_part(k, CablePlace);
+    }
     r.menu_part(crate::bus::MENU, Menus);
     for w in ["ae2:certus_quartz_wrench", "ae2:nether_quartz_wrench"] {
         let k = r.item_key(w);
@@ -197,6 +204,18 @@ impl ItemPart for BusPlace {
         // Server-only, as before the hook fired on both sides.
         let HostSide::Server(host) = side else { return None };
         crate::bus::place(host, event.stack, event.click)
+    }
+}
+
+/// W1: a cable item used on a block (ColoredPartItem, PartItem.useOn): a cable bus with that cable (`bus::place_cable`).
+pub(crate) struct CablePlace;
+
+#[mod_api::sunrise_part]
+impl ItemPart for CablePlace {
+    fn use_on(&self, side: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
+        // Server-only: the client predicts nothing, the cable bus reaches it as a block change.
+        let HostSide::Server(host) = side else { return None };
+        crate::bus::place_cable(host, event.stack, event.player, event.hand, event.pos, event.face)
     }
 }
 
@@ -434,6 +453,22 @@ impl BlockPart for Device {
         }
     }
 
+    /// W1: CableBusContainer.getCollisionShape for an item entity (`forItemEntity`: Java's thinner facades).
+    fn collision_shape(&self, context: &dyn LoopContext, event: &mut CollisionShapeEvent<'_>) {
+        let client = context.side() == LoopSide::Client;
+        if let Some(shape) = crate::bus::item_collision(client, [event.pos.x, event.pos.y, event.pos.z], event.state, event.query) {
+            *event.shape = Some(shape);
+        }
+    }
+
+    /// W1: CableBusBlock.getCloneItemStack: the aimed part, facade or cable.
+    fn clone_item_stack(&self, host: &dyn Host, event: &mut CloneItemStackEvent<'_>) -> Option<ItemStack> {
+        if !crate::bus::is_cell_block(event.block) {
+            return None;
+        }
+        crate::bus::picked_stack(host, [event.pos.x, event.pos.y, event.pos.z], event.player.uuid())
+    }
+
     fn is_signal_source(&self, level: &dyn LevelHost, event: &mut IsSignalSourceEvent) {
         if level.state_block(event.state).is_some_and(|b| crate::parts::is_signal_block(&b) || crate::bus::is_cell_block(&b) || b == crate::misc_blocks::LIGHT_DETECTOR) {
             event.source = true;
@@ -636,6 +671,11 @@ impl BlockEntityPart for Device {
     }
 
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
+        // W1: a cable bus with no part has nothing to tick (its looks, shapes and light follow events, `bus::refresh`):
+        // read in place, before any field is copied.
+        if event.subject.with_view(|v| v.nbt().contains_key(&java("cable")) && crate::bus::idle(v.nbt())) == Some(true) {
+            return;
+        }
         // The entity's fields as they are, worked on as before and written back where they changed.
         let Some((pos, handle, before)) = event.subject.with_view(|v| (v.position(), v.handle(), tick_fields(&v))) else { return };
         let mut fields = before.clone();
@@ -668,6 +708,20 @@ impl BlockEntityPart for Device {
         if saved {
             let _ = handle.set_changed(event.subject.host());
         }
+    }
+
+    /// W1: a block saved before the single cable bus (a twin, a lit panel or paint) is converted (`bus::migrate`).
+    fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
+        let Some((level, pos, state)) = event.subject.with_view(|v| (v.level(), v.position(), v.state())) else { return };
+        if let Some(block) = event.subject.host().state_block(state).map(|b| b.to_string()) {
+            crate::bus::note_loaded(level, pos, &block);
+        }
+    }
+
+    /// W1: a cable bus's data on the client: its cable meshed with the chunk, what the outline and Jade read.
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        let Some((pos, nbt)) = event.subject.with_view(|v| v.nbt().contains_key(&java("cable")).then(|| (v.position(), v.nbt().clone()))).flatten() else { return };
+        crate::bus::data_received(event.subject.host(), pos, &nbt);
     }
 
     fn block_entity_update_tag(&self, event: &mut BlockEntityUpdateTagEvent<'_>) -> Option<Compound> {

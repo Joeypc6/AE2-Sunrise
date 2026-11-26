@@ -196,8 +196,26 @@ def main(source):
                 decl.setdefault("properties", {}).update({"light": 0, "sounds": "minecraft:shulker_box", "explosion_resistance": 2.0})
                 decl.setdefault("state_properties", {})["facing"] = {"type": "enum", "values": ["down", "up", "north", "south", "west", "east"]}
                 decl.setdefault("default_state", {})["facing"] = "up"
+            name = os.path.basename(rel)[:-5]
+            # W1: the cable bus's shape and light twins of worlds saved before the single `ae2:cable_bus` are only
+            # converted (bus.rs `migrate`): no shapes of their own (they stand for a tick at most), no item.
+            if name.startswith(("hz_fcb", "hz_fcl")):
+                decl.pop("shapes", None)
+            # W2: paint's light is its state, as PaintSplotchesBlock.LIGHT_LEVEL (0, 12 for one lumen splotch, 15 for
+            # two or more), not the `hz_paint_lit*` twins (converted by bus.rs `migrate`).
+            if name == "paint":
+                decl.setdefault("state_properties", {})["light_level"] = {"type": "enum", "values": ["0", "1", "2"]}
+                decl.setdefault("default_state", {})["light_level"] = "0"
+                decl["state_light"] = {"properties": ["light_level"], "values": {"0": 0, "1": 12, "2": 15}, "default": 0}
+            # W2: an illuminated panel's own block lights while powered (AbstractPanelPart: 15), not by a lit twin.
+            if name in ("monitor", "semi_dark_monitor", "dark_monitor"):
+                decl["state_light"] = {"properties": ["powered"], "values": {"false": 0, "true": 15}, "default": 0}
             if make_cables.is_cable_block(os.path.basename(rel)[:-5]):
                 make_cables.add_core_state(decl)
+                # W1: a cable is an item, as Java's ColoredPartItem (no block): it places `ae2:cable_bus` (bus.rs
+                # `place_cable`). The old block stays, item-less and hidden, for worlds saved before (bus.rs migration).
+                decl["item"] = False
+                out[f"data/{ID}/sunrise/item/{os.path.basename(rel)}"] = dump_json({"template": "minecraft:paper"})
             if decl.get("template") in BE_TEMPLATES:
                 be_blocks.append((os.path.basename(rel)[:-5], decl["template"]))
             data = json.dumps(decl, indent=2).encode()
@@ -218,6 +236,14 @@ def main(source):
         for n in names:
             full = os.path.join(dirpath, n)
             out[sunrise_path(os.path.relpath(full, over).replace(os.sep, "/"))] = open(full, "rb").read()
+    # W1: Java's single `ae2:cable_bus` (tools/overrides/.../block/cable_bus.json) is mined with a pickaxe, as Java's
+    # mineable/pickaxe lists it.
+    pick = f"data/minecraft/tags/block/mineable/pickaxe.json"
+    if pick in out:
+        tag = json.loads(out[pick])
+        if f"{ID}:cable_bus" not in tag["values"]:
+            tag["values"] = sorted(tag["values"] + [f"{ID}:cable_bus"])
+        out[pick] = dump_json(tag)
     # fixG: the back-lying parts' front-mounted states.
     for name in FRONT_MOUNTED:
         bs, decl = f"assets/{ID}/blockstates/{name}.json", f"data/{ID}/sunrise/block/{name}.json"
