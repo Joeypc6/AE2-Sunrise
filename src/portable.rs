@@ -29,7 +29,8 @@ pub(crate) fn portable_type(item: &str) -> Option<CellType> {
         None => (name.strip_prefix("portable_fluid_cell_")?, true),
     };
     let tier = StorageTier::ALL.into_iter().find(|t| t.name_prefix == size)?;
-    Some(if fluid { CellType::fluid_cell(tier) } else { CellType::item_cell(tier) })
+    // AEItems.makePortableItemCell / makePortableFluidCell: fewer item types at the larger sizes, 18 fluid types.
+    Some(if fluid { CellType::fluid_cell(tier) } else { CellType::portable_item_cell(tier) })
 }
 
 /// How much of a key one AE moves (AEKeyType.transferFactor): fluids by the bucket.
@@ -361,6 +362,10 @@ mod tests {
         assert_eq!(portable_type("ae2:portable_fluid_cell_256k").map(|t| t.key_type), Some(KeyType::Fluids));
         assert!(portable_type("ae2:item_storage_cell_1k").is_none());
         assert!(portable_type("ae2:portable_item_cell_2k").is_none());
+        // 63 - tier.index() * 9 item types, as Java's AEItems.
+        let types: Vec<i32> = ["1k", "4k", "16k", "64k", "256k"].iter().filter_map(|s| portable_type(&format!("ae2:portable_item_cell_{s}"))).map(|t| t.total_types).collect();
+        assert_eq!(types, vec![54, 45, 36, 27, 18]);
+        assert_eq!(portable_type("ae2:portable_fluid_cell_1k").map(|t| t.total_types), Some(18));
     }
 
     #[test]
