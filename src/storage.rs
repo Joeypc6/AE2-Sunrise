@@ -750,7 +750,6 @@ pub(crate) fn pay_moved(dim: &'static str, pos: Pos, key: &AeKey, moved: i64) {
 /// A powered insert into `scope`'s storage: how much went in.
 pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
     crate::parts::note_max_stack(&*host, key);
-    crate::planes::note_key(&*host, key);
     let dim = host.dimension();
     let at = scope_pos(scope);
     with_storage(host, scope, own, |st| {
@@ -780,7 +779,6 @@ pub(crate) fn extract(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key
 /// How much of `key` `scope` would take (`insert`) or give (`!insert`), power aside.
 pub(crate) fn simulate(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64, insert: bool) -> i64 {
     crate::parts::note_max_stack(&*host, key);
-    crate::planes::note_key(&*host, key);
     with_storage(host, scope, own, |st| if insert { st.insert(key, amount, Actionable::Simulate) } else { st.extract(key, amount, Actionable::Simulate) }).unwrap_or(0)
 }
 

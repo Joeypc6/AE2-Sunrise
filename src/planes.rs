@@ -135,6 +135,47 @@ pub(crate) fn enchantments_of(nbt: &Compound) -> Vec<(String, i32)> {
         .collect()
 }
 
+/// What FluidPickupStrategy.tryPickup answers.
+enum Pickup {
+    PickedUp,
+    CantStore,
+    CantPickup,
+}
+
+/// FluidPickupStrategy.tryPickup: `BucketPickup.pickupBlock` at `t` (`level_pickup_fluid`), kept only when the network
+/// takes a block's worth of what came out (`AEFluidKey.AMOUNT_BLOCK`); a fluid in
+/// `ae2:blacklisted/annihilation_plane` is left. The pickup sound and game event follow the pickup.
+fn pickup_fluid(host: &mut dyn ServerHost, level: LevelRef, t: Pos, scope: Scope) -> Pickup {
+    let blacklisted = |host: &mut dyn ServerHost, stack: &FluidStack| {
+        let tags = host.tags();
+        match (stack.key(), Identifier::parse("ae2:blacklisted/annihilation_plane").ok().and_then(|id| tags.key(&id))) {
+            (Some(k), Some(tag)) => tags.fluid_in_tag(k, tag.typed::<FluidKey>()) == Some(true),
+            _ => false,
+        }
+    };
+    let picked = host.transaction(|host, tx| {
+        let Ok(Some(stack)) = level.pickup_fluid(host, t, None, tx) else { return Err(Pickup::CantPickup) };
+        if blacklisted(host, &stack) {
+            return Err(Pickup::CantPickup);
+        }
+        let Some(id) = stack.key().and_then(|k| k.id(&*host).map(str::to_owned)) else { return Err(Pickup::CantPickup) };
+        let key = crate::core::AeKey::fluid(&id, "");
+        let n = i64::from(stack.amount);
+        if crate::storage::simulate(host, scope, None, &key, n, true) < n {
+            return Err(Pickup::CantStore);
+        }
+        Ok((key, n))
+    });
+    match picked {
+        Ok((key, n)) => {
+            crate::storage::insert(host, scope, None, &key, n);
+            Pickup::PickedUp
+        }
+        Err(TransactionError::Aborted(p)) => p,
+        Err(_) => Pickup::CantPickup,
+    }
+}
+
 /// Blocks a plane never breaks (unbreakable ones, and `ae2:blacklisted/annihilation_plane`).
 fn unbreakable(host: &dyn Host, block: &str) -> bool {
     if matches!(
@@ -208,19 +249,12 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
         }
     }
     let name = crate::net::block_id(&*host, level, t);
-    // FluidPickupStrategy: a source, a bucket's worth, when the network has room for it.
-    if matches!(name.as_str(), "minecraft:water" | "minecraft:lava") {
-        if level.block_property(&*host, t, "level").map(str::to_owned).as_deref() == Some("0") {
-            let key = crate::core::AeKey::fluid(&name, "");
-            if crate::storage::simulate(host, scope, None, &key, 1000, true) == 1000
-                && let Some(air) = host.block_state_id("minecraft:air")
-                && matches!(level.set_block(host, t, air, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS), Ok(true))
-            {
-                crate::storage::insert(host, scope, None, &key, 1000);
-                return true;
-            }
-        }
-        return worked;
+    // FluidPickupStrategy.tryPickup: a fluid source (a waterlogged block's water, a bubble column's, a mod's) taken
+    // as a bucket takes it, when the network has room for a block's worth; with no room, nothing is broken either.
+    match pickup_fluid(host, level, t, scope) {
+        Pickup::PickedUp => return true,
+        Pickup::CantStore => return worked,
+        Pickup::CantPickup => {}
     }
     if unbreakable(&*host, &name) || crate::bus::is_cell_block(&name) && is_hosted(pos) && real(pos) == t {
         return worked;
@@ -279,22 +313,6 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
 // front of it (or throws them out, with Place Block off) and places fluids there, by its config (a storage bus's:
 // filter, fuzzy and inverter cards).
 
-/// Whether a fluid id is also a block, noted per key before a mount.
-static IS_BLOCK: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
-
-/// Notes whether `key` names a block (asked before each insert, with the host the storage itself doesn't get).
-pub(crate) fn note_key(host: &dyn Host, key: &crate::core::AeKey) {
-    let mut m = IS_BLOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if !m.contains_key(key.id()) {
-        let block = !key.id().ends_with(":air") && host.block_state_id(key.id()).is_some();
-        m.insert(key.id().to_owned(), block);
-    }
-}
-
-fn is_block(id: &str) -> bool {
-    IS_BLOCK.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied().unwrap_or(false)
-}
-
 /// A formation plane mounted for one storage call: what it would place or throw, done when it's closed.
 pub(crate) struct Formation {
     pos: Pos,
@@ -303,8 +321,6 @@ pub(crate) struct Formation {
     open: bool,
     /// Items whose use on the block in front placed nothing, while that block stays as it is.
     refused: std::collections::HashSet<crate::core::AeKey>,
-    /// A bucket's worth can go there: open, or a flowing fluid.
-    fluid_open: bool,
     filter: crate::parts::BusFilter,
     /// Fewer than `formationPlaneEntityLimit` items lie in front.
     can_throw: bool,
@@ -322,8 +338,9 @@ impl MeStorage for Formation {
             return 0;
         }
         if what.key_type() == crate::core::KeyType::Fluids {
-            // FluidPlacementStrategy: a whole bucket a block, never thrown.
-            if !self.fluid_open || self.drop_items || amount < 1000 || self.placed.is_some() || self.used.is_some() || !is_block(what.id()) {
+            // FluidPlacementStrategy.placeInWorld: a whole bucket a block, never thrown, no fluid with components, none
+            // it failed to place while the block in front stays.
+            if self.drop_items || amount < 1000 || !what.components().is_empty() || self.placed.is_some() || self.used.is_some() || self.refused.contains(what) {
                 return 0;
             }
             if mode == Actionable::Modulate {
@@ -380,18 +397,14 @@ pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devi
         let (filter, priority) = crate::parts::filter_of(dim, *pos).unwrap_or_default();
         let f = facing_dir(crate::bus::prop(&*host, level, *pos, "facing").as_deref());
         let target = add(real(*pos), f);
-        let name = crate::net::block_id(&*host, level, target);
         let open = level.block_state(&*host, target).and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
-        let fluid = matches!(name.as_str(), "minecraft:water" | "minecraft:lava");
-        let flowing = fluid && level.block_property(&*host, target, "level").map(str::to_owned).as_deref() != Some("0");
         // countEntitesAround: every entity in the block's box grown by 8.
         let lo = [f64::from(target[0]) - 8.0, f64::from(target[1]) - 8.0, f64::from(target[2]) - 8.0];
         let around = level.entities_in_owned(&*host, lo, [lo[0] + 17.0, lo[1] + 17.0, lo[2] + 17.0]).unwrap_or_default().len();
         let can_throw = (around as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
         let refused = refused_at(&*host, level, dim, *pos, target);
-        let fluid_open = (open && !fluid) || flowing;
         let drop_items = crate::bus::nbt_at(&*host, level, *pos).is_some_and(|n| nbt_i64(&n, "drop_items") != 0);
-        out.push((priority, Formation { pos: *pos, target, open, refused, fluid_open, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new() }));
+        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new() }));
     }
     out
 }
@@ -412,6 +425,16 @@ fn refused_at(host: &dyn Host, level: LevelRef, dim: &'static str, pos: Pos, tar
         }
         None => Default::default(),
     }
+}
+
+/// The plane at `pos` refuses `key` while the block in front is `at`.
+fn refuse(dim: &'static str, pos: Pos, at: Option<BlockState>, key: &crate::core::AeKey) {
+    let mut m = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    let e = m.entry((dim, pos)).or_insert_with(|| (at, Default::default()));
+    if e.0 != at {
+        *e = (at, Default::default());
+    }
+    e.1.insert(key.clone());
 }
 
 /// AE2's `FakePlayer.DEFAULT_UUID` (60C173A5-E1E6-4B87-85B1-272CE424521D) with its `[AE2]` profile: the plane's
@@ -450,16 +473,21 @@ fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, at: Pos, step: Pos, 
 /// A closed formation plane: the block (or fluid) it took goes in front, the items it took are thrown out.
 pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
     let Some(level) = here(&*host) else { return };
-    // polish: water boils away in the Nether, with a fizz (FluidPlacement), and is used up.
-    if let Some(key) = &f.placed
-        && key.id() == "minecraft:water"
-        && crate::effects::boils_water(host.dimension())
-    {
-        crate::effects::fizz(host, f.target);
-    } else if let Some(key) = &f.placed
-        && let Some(state) = host.block_state_id(key.id())
-    {
-        let _ = level.set_block(host, f.target, state, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
+    // FluidPlacementStrategy: BucketItem.emptyContents (`level_place_fluid`): the source into air or a block it
+    // replaces, into a block that takes it (waterlogging), or hissing away where water evaporates. Not where the same
+    // fluid's source already is (canPlace). A fluid it can't place goes back and is refused while the block stays.
+    if let Some(key) = &f.placed {
+        let before = level.block_state(&*host, f.target);
+        let same = host.fluid_key(key.id()).is_some_and(|k| {
+            let states = host.block_states();
+            before.and_then(|st| st.fluid_state(&states)).is_some_and(|fs| fs.fluid == k && host.fluid_states().legacy_block(fs) == before)
+        });
+        let placed = !same
+            && host.fluid_key(key.id()).is_some_and(|k| matches!(host.transaction(|host, tx| level.place_fluid(host, f.target, k, None, false, tx).map_err(|_| ())), Ok(true)));
+        if !placed {
+            refuse(host.dimension(), f.pos, before, key);
+            give_back(host.dimension(), f.pos, key.clone(), 1000);
+        }
     }
     if let Some(key) = &f.used
         && let Some(stack) = crate::cells::stack_of(&*host, key, 1)
@@ -469,14 +497,8 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
         let before = level.block_state(&*host, f.target);
         if !use_on_front(host, level, at, step, f.target, stack) {
             // Nothing was placed: refused while that block stays, and the item goes back to the network.
-            let dim = host.dimension();
-            {
-                let mut m = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
-                let e = m.entry((dim, f.pos)).or_insert_with(|| (before, Default::default()));
-                e.0 = before;
-                e.1.insert(key.clone());
-            }
-            give_back(dim, f.pos, key.clone());
+            refuse(host.dimension(), f.pos, before, key);
+            give_back(host.dimension(), f.pos, key.clone(), 1);
         }
     }
     // ItemPlacementStrategy.spawnItemEntity: from the plane's own block, just past its face along its facing (0.525 and
@@ -504,29 +526,34 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
 
 /// Items a plane took for a use that placed nothing, put back into its network at its next tick (not while the
 /// storage call that took them is still closing).
-static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<(&'static str, Pos, crate::core::AeKey)>>> = std::sync::LazyLock::new(Default::default);
+static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<(&'static str, Pos, crate::core::AeKey, i64)>>> = std::sync::LazyLock::new(Default::default);
 
-fn give_back(dim: &'static str, pos: Pos, key: crate::core::AeKey) {
-    GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, key));
+fn give_back(dim: &'static str, pos: Pos, key: crate::core::AeKey, amount: i64) {
+    GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, key, amount));
 }
 
-/// The formation plane's tick: what it took back into its network (Java's useOn answered 0 and never took it); what
-/// doesn't fit is dropped at the plane.
+/// The formation plane's tick: what it took back into its network (Java's placeInWorld answered 0 and never took it);
+/// an item that doesn't fit is dropped at the plane, a fluid that doesn't fit is kept for the next tick.
 pub(crate) fn formation_tick(host: &mut dyn ServerHost, pos: Pos) {
     let dim = host.dimension();
-    let mine: Vec<crate::core::AeKey> = {
+    let mine: Vec<(crate::core::AeKey, i64)> = {
         let mut q = GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner());
         if q.is_empty() {
             return;
         }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|(d, p, _)| *d == dim && *p == pos);
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|(d, p, _, _)| *d == dim && *p == pos);
         *q = rest;
-        mine.into_iter().map(|(_, _, k)| k).collect()
+        mine.into_iter().map(|(_, _, k, n)| (k, n)).collect()
     };
-    for key in mine {
-        if crate::storage::insert(host, Scope::Grid(pos), None, &key, 1) < 1
-            && let Some(level) = here(&*host)
-            && let Some(stack) = crate::cells::stack_of(&*host, &key, 1)
+    for (key, n) in mine {
+        let left = n - crate::storage::insert(host, Scope::Grid(pos), None, &key, n);
+        if left <= 0 {
+            continue;
+        }
+        if key.key_type() == crate::core::KeyType::Fluids {
+            give_back(dim, pos, key, left);
+        } else if let Some(level) = here(&*host)
+            && let Some(stack) = crate::cells::stack_of(&*host, &key, left as u32)
         {
             let at = real(pos);
             let _ = level.spawn_item(host, f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5, stack, 10);

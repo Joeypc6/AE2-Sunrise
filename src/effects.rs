@@ -210,10 +210,6 @@ pub(crate) fn entropy_used(host: &mut dyn ServerHost, pos: Pos, lit_fire: bool) 
     }
 }
 
-/// Whether water placed in level `dim` boils away (`DimensionType.ultraWarm`: the Nether).
-pub(crate) fn boils_water(dim: &str) -> bool {
-    dim == "minecraft:the_nether"
-}
 
 // ---- The client: particles (Block.animateTick) and the renderers
 
@@ -505,11 +501,5 @@ mod tests {
         assert_eq!(up4, [0.0, 1.0, 0.0]);
         // Facing up: the top points north.
         assert_eq!(orientation(Some("up"), 0).1, [0.0, 0.0, -1.0]);
-    }
-
-    #[test]
-    fn only_the_nether_boils_water() {
-        assert!(boils_water("minecraft:the_nether"));
-        assert!(!boils_water("minecraft:overworld"));
     }
 }
