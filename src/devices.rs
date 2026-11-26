@@ -481,6 +481,9 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
         if block == "ae2:annihilation_plane" {
             crate::planes::annihilation_tick(host, pos, fields);
         }
+        if block == "ae2:formation_plane" {
+            crate::planes::formation_tick(host, pos);
+        }
         if block == "ae2:growth_accelerator" {
             crate::world::accelerator_tick(host, pos, fields);
         }

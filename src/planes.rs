@@ -275,10 +275,11 @@ fn annihilate(host: &mut dyn ServerHost, pos: Pos, fields: &Fields) -> bool {
     true
 }
 
-// ---- The formation plane (FormationPlanePart): a storage the network puts into, which places blocks and fluids in
-// front of it and throws other items out, by its config (a storage bus's: filter, fuzzy and inverter cards).
+// ---- The formation plane (FormationPlanePart): a storage the network puts into, which uses items on the block in
+// front of it (or throws them out, with Place Block off) and places fluids there, by its config (a storage bus's:
+// filter, fuzzy and inverter cards).
 
-/// Whether an item id is also a block (an item that places as a block shares its id), noted per key before a mount.
+/// Whether a fluid id is also a block, noted per key before a mount.
 static IS_BLOCK: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
 
 /// Notes whether `key` names a block (asked before each insert, with the host the storage itself doesn't get).
@@ -298,8 +299,10 @@ fn is_block(id: &str) -> bool {
 pub(crate) struct Formation {
     pos: Pos,
     target: Pos,
-    /// The block in front can be replaced (air, plants, snow layers...).
+    /// The block in front can be replaced (`BlockState.canBeReplaced`: air, plants, snow layers...).
     open: bool,
+    /// Items whose use on the block in front placed nothing, while that block stays as it is.
+    refused: std::collections::HashSet<crate::core::AeKey>,
     /// A bucket's worth can go there: open, or a flowing fluid.
     fluid_open: bool,
     filter: crate::parts::BusFilter,
@@ -308,6 +311,8 @@ pub(crate) struct Formation {
     /// Settings.PLACE_BLOCK off: blocks are dropped as items.
     drop_items: bool,
     placed: Option<crate::core::AeKey>,
+    /// The item used on the block in front (Place Block on): one taken, used by the plane's fake player at close.
+    used: Option<crate::core::AeKey>,
     thrown: Vec<(crate::core::AeKey, i64)>,
 }
 
@@ -318,7 +323,7 @@ impl MeStorage for Formation {
         }
         if what.key_type() == crate::core::KeyType::Fluids {
             // FluidPlacementStrategy: a whole bucket a block, never thrown.
-            if !self.fluid_open || self.drop_items || amount < 1000 || self.placed.is_some() || !is_block(what.id()) {
+            if !self.fluid_open || self.drop_items || amount < 1000 || self.placed.is_some() || self.used.is_some() || !is_block(what.id()) {
                 return 0;
             }
             if mode == Actionable::Modulate {
@@ -326,25 +331,29 @@ impl MeStorage for Formation {
             }
             return 1000;
         }
+        // ItemPlacementStrategy.placeInWorld: nothing while the block in front can't be replaced.
         if !self.open {
             return 0;
         }
-        if self.drop_items || !is_block(what.id()) {
-            // ItemPlacementStrategy throws what isn't a block (and every item with Block Placement off): one stack a call, while few items lie there.
+        if self.drop_items {
+            // Place Block off: thrown, `min(amount, maxStackSize)` a call, while fewer than formationPlaneEntityLimit
+            // entities are within 8 blocks.
             if !self.can_throw || !self.thrown.is_empty() {
                 return 0;
             }
-            let n = amount.min(64);
+            let n = amount.min(crate::parts::max_stack_of(what));
             if mode == Actionable::Modulate {
                 self.thrown.push((what.clone(), n));
             }
             return n;
         }
-        if self.placed.is_some() {
+        // Place Block on: any item is used on the block in front (`item.useOn` by the plane's fake player), one a
+        // call; an item whose use placed nothing there is refused until that block changes (Java's useOn returns 0).
+        if self.used.is_some() || self.placed.is_some() || self.refused.contains(what) {
             return 0;
         }
         if mode == Actionable::Modulate {
-            self.placed = Some(what.clone());
+            self.used = Some(what.clone());
         }
         1
     }
@@ -372,34 +381,70 @@ pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devi
         let f = facing_dir(crate::bus::prop(&*host, level, *pos, "facing").as_deref());
         let target = add(real(*pos), f);
         let name = crate::net::block_id(&*host, level, target);
-        let open = replaceable(&name);
+        let open = level.block_state(&*host, target).and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
         let fluid = matches!(name.as_str(), "minecraft:water" | "minecraft:lava");
         let flowing = fluid && level.block_property(&*host, target, "level").map(str::to_owned).as_deref() != Some("0");
-        let lo = [f64::from(target[0]), f64::from(target[1]), f64::from(target[2])];
-        let lying = level
-            .entities_in_owned(&*host, lo, [lo[0] + 1.0, lo[1] + 1.0, lo[2] + 1.0])
-            .unwrap_or_default()
-            .iter()
-            .filter(|e| e.kind(&*host).is_some_and(crate::util::is_item_entity))
-            .count();
-        let can_throw = (lying as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
+        // countEntitesAround: every entity in the block's box grown by 8.
+        let lo = [f64::from(target[0]) - 8.0, f64::from(target[1]) - 8.0, f64::from(target[2]) - 8.0];
+        let around = level.entities_in_owned(&*host, lo, [lo[0] + 17.0, lo[1] + 17.0, lo[2] + 17.0]).unwrap_or_default().len();
+        let can_throw = (around as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
+        let refused = refused_at(&*host, level, dim, *pos, target);
         let fluid_open = (open && !fluid) || flowing;
         let drop_items = crate::bus::nbt_at(&*host, level, *pos).is_some_and(|n| nbt_i64(&n, "drop_items") != 0);
-        out.push((priority, Formation { pos: *pos, target, open, fluid_open, filter, can_throw, drop_items, placed: None, thrown: Vec::new() }));
+        out.push((priority, Formation { pos: *pos, target, open, refused, fluid_open, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new() }));
     }
     out
 }
 
-/// What `canBeReplaced` answers true for, by name.
-fn replaceable(name: &str) -> bool {
-    matches!(
-        name,
-        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | "minecraft:water" | "minecraft:lava" | "minecraft:short_grass"
-            | "minecraft:grass" | "minecraft:tall_grass" | "minecraft:fern" | "minecraft:large_fern" | "minecraft:dead_bush" | "minecraft:snow"
-            | "minecraft:vine" | "minecraft:glow_lichen" | "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:fire" | "minecraft:soul_fire"
-            | "minecraft:structure_void" | "minecraft:light" | "minecraft:crimson_roots" | "minecraft:warped_roots" | "minecraft:nether_sprouts"
-            | "minecraft:hanging_roots"
-    )
+/// The items each plane's use refused, with the block state in front they were refused at.
+type Refusals = std::collections::HashMap<(&'static str, Pos), (Option<BlockState>, std::collections::HashSet<crate::core::AeKey>)>;
+static REFUSED: std::sync::LazyLock<std::sync::Mutex<Refusals>> = std::sync::LazyLock::new(Default::default);
+
+/// What the plane at `pos` refuses while the block in front is the one it refused them at.
+fn refused_at(host: &dyn Host, level: LevelRef, dim: &'static str, pos: Pos, target: Pos) -> std::collections::HashSet<crate::core::AeKey> {
+    let now = level.block_state(host, target);
+    let mut m = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    match m.get(&(dim, pos)) {
+        Some((at, keys)) if *at == now => keys.clone(),
+        Some(_) => {
+            m.remove(&(dim, pos));
+            Default::default()
+        }
+        None => Default::default(),
+    }
+}
+
+/// AE2's `FakePlayer.DEFAULT_UUID` (60C173A5-E1E6-4B87-85B1-272CE424521D) with its `[AE2]` profile: the plane's
+/// fake player (Platform.getFakePlayer with no owner; the port keeps no owner for a plane).
+const FAKE_UUID: u128 = 0x60C1_73A5_E1E6_4B87_85B1_272C_E424_521D;
+
+/// ItemPlacementStrategy.placeInWorld with Place Block on: the plane's fake player, at the plane and turned as
+/// Platform.configurePlayer turns it, uses `stack` on the block in front as PlaneDirectionalPlaceContext describes the
+/// click: the hit at that block's bottom centre on the face towards the plane, the nearest look DOWN (pitch 90), the
+/// horizontal direction the plane's facing (NORTH for up and down). Whether the stack was used (it shrank or went).
+fn use_on_front(host: &mut dyn ServerHost, level: LevelRef, at: Pos, step: Pos, target: Pos, stack: ItemStack) -> bool {
+    let Some(fake) = host.fake_player(level, FAKE_UUID, "[AE2]") else { return false };
+    let yaw = match step {
+        [1, 0, 0] => -90.0,
+        [-1, 0, 0] => 90.0,
+        [0, 0, 1] => 0.0,
+        _ => 180.0,
+    };
+    // The eye where the fake's standing body (1.8 tall, its eye 1.62 up) stays clear of the block in front.
+    let (cx, cz) = (f64::from(at[0]) + 0.5, f64::from(at[2]) + 0.5);
+    let eye_y = match step[1] {
+        1 => f64::from(at[1]) + 0.8,
+        -1 => f64::from(at[1]) + 1.62,
+        _ => f64::from(at[1]) + 0.5 + 1.62,
+    };
+    let hit = BlockHit::new([f64::from(target[0]) + 0.5, f64::from(target[1]), f64::from(target[2]) + 0.5], [-step[0], -step[1], -step[2]], false);
+    let before = stack.clone();
+    let setup = PlayerActionSetup::new(Some(stack), [cx, eye_y, cz], yaw, 90.0, false);
+    match fake.perform_action_scoped(host, PlayerAction::UseOn { hand: Hand::Main, pos: target, hit }, setup) {
+        // `maxStorage - is.getCount()`: what is left in the hand afterwards is put away (setItemInHand EMPTY).
+        Ok(r) => r.held.is_none_or(|h| h != before),
+        Err(_) => false,
+    }
 }
 
 /// A closed formation plane: the block (or fluid) it took goes in front, the items it took are thrown out.
@@ -415,6 +460,24 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
         && let Some(state) = host.block_state_id(key.id())
     {
         let _ = level.set_block(host, f.target, state, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
+    }
+    if let Some(key) = &f.used
+        && let Some(stack) = crate::cells::stack_of(&*host, key, 1)
+    {
+        let at = real(f.pos);
+        let step = [f.target[0] - at[0], f.target[1] - at[1], f.target[2] - at[2]];
+        let before = level.block_state(&*host, f.target);
+        if !use_on_front(host, level, at, step, f.target, stack) {
+            // Nothing was placed: refused while that block stays, and the item goes back to the network.
+            let dim = host.dimension();
+            {
+                let mut m = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+                let e = m.entry((dim, f.pos)).or_insert_with(|| (before, Default::default()));
+                e.0 = before;
+                e.1.insert(key.clone());
+            }
+            give_back(dim, f.pos, key.clone());
+        }
     }
     // ItemPlacementStrategy.spawnItemEntity: from the plane's own block, just past its face along its facing (0.525 and
     // half the item's width), anywhere across it the item fits (RANDOM_OFFSET), on the floor of a sideways face (an up
@@ -436,5 +499,37 @@ pub(crate) fn close_formation(host: &mut dyn ServerHost, f: Formation) {
         let z = f64::from(at[2]) + 0.5 + oz;
         let motion = [f64::from(step[0]) * 0.1, f64::from(step[1]) * 0.1, f64::from(step[2]) * 0.1];
         let _ = level.spawn_item_with_motion(host, x, y, z, stack, motion, 0);
+    }
+}
+
+/// Items a plane took for a use that placed nothing, put back into its network at its next tick (not while the
+/// storage call that took them is still closing).
+static GIVE_BACK: std::sync::LazyLock<std::sync::Mutex<Vec<(&'static str, Pos, crate::core::AeKey)>>> = std::sync::LazyLock::new(Default::default);
+
+fn give_back(dim: &'static str, pos: Pos, key: crate::core::AeKey) {
+    GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, key));
+}
+
+/// The formation plane's tick: what it took back into its network (Java's useOn answered 0 and never took it); what
+/// doesn't fit is dropped at the plane.
+pub(crate) fn formation_tick(host: &mut dyn ServerHost, pos: Pos) {
+    let dim = host.dimension();
+    let mine: Vec<crate::core::AeKey> = {
+        let mut q = GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            return;
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|(d, p, _)| *d == dim && *p == pos);
+        *q = rest;
+        mine.into_iter().map(|(_, _, k)| k).collect()
+    };
+    for key in mine {
+        if crate::storage::insert(host, Scope::Grid(pos), None, &key, 1) < 1
+            && let Some(level) = here(&*host)
+            && let Some(stack) = crate::cells::stack_of(&*host, &key, 1)
+        {
+            let at = real(pos);
+            let _ = level.spawn_item(host, f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5, stack, 10);
+        }
     }
 }

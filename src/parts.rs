@@ -338,7 +338,7 @@ pub(crate) fn note_max_stack(host: &dyn Host, key: &AeKey) {
     }
 }
 
-fn max_stack_of(key: &AeKey) -> i64 {
+pub(crate) fn max_stack_of(key: &AeKey) -> i64 {
     if key.key_type() == KeyType::Fluids {
         return i64::MAX;
     }
