@@ -51,7 +51,9 @@ small option is to make large parallelized setups more viable.
 
 When in sided mode, the inscriber filters what goes where by which side you insert or extract from.
 
-![Inscriber GUI](../assets/diagrams/inscriber_gui.png) ![Inscriber Sides](../assets/diagrams/inscriber_sides.png)
+<Recipe id="ae2:inscriber/logic_processor" />
+
+![Inscriber Sides](../assets/diagrams/inscriber_sides.png)
 
 A. **Top Input** accessed via the top side of the inscriber (items can be both pushed to and pulled from this slot)
 
