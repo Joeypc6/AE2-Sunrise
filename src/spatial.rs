@@ -388,6 +388,7 @@ pub(crate) fn port_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields
         set_nbt_i64(&mut fields.nbt, "rs", i64::from(signal));
     }
     if signal && !was {
+        crate::util::debug(&format!("spatial: port {pos:?} rising edge"));
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((host.dimension(), pos, 0));
     }
 }
@@ -403,8 +404,12 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     for (pos, waited) in ports {
         // The plot's level and chunks first: the fork opens a mod level when it is first named, so a transition waits
         // (at most 5 s) for them, where Java's spatial level is always there.
-        if start(host, level, dim, pos) && waited < 100 {
-            PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, waited + 1));
+        if start(host, level, dim, pos) {
+            if waited < 100 {
+                PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, waited + 1));
+            } else {
+                crate::util::debug(&format!("spatial: port {pos:?}: the plot's level or chunks not ready after 5 s, given up"));
+            }
         }
     }
     if dim == DIMENSION {
@@ -418,32 +423,41 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
 /// A port's pulse: SpatialIOPortBlockEntity.transition and SpatialStorageCellItem.doSpatialTransition's checks, then
 /// the swap; with success, the power taken and the cell moved to the output slot. True: wait for the plot.
 fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos) -> bool {
+    // Each refusal names itself in the test log (round 4: a pulse did nothing and said nothing).
+    macro_rules! refuse {
+        ($($why:tt)*) => {{
+            crate::util::debug(&format!("spatial: port {pos:?} in {dim}: {}", format!($($why)*)));
+            return false;
+        }};
+    }
     let (_, _, active) = crate::net::device_state(dim, pos);
     if !active || dim == DIMENSION {
-        return false;
+        refuse!("not active ({active}) or in the spatial level");
     }
-    let Some(be) = host.block_entity(level, pos) else { return false };
-    let Ok(Some(mut cell)) = be.item_slot(&*host, 0) else { return false };
+    let Some(be) = host.block_entity(level, pos) else { refuse!("no block entity") };
+    let Ok(Some(mut cell)) = be.item_slot(&*host, 0) else { refuse!("no cell in the input slot") };
     if !matches!(be.item_slot(&*host, 1), Ok(None)) {
-        return false;
+        refuse!("the output slot is full");
     }
-    let Some(limit) = cell_limit(crate::cells::sid(&cell)) else { return false };
-    let Some((lo, hi, pylons)) = region(dim, pos) else { return false };
+    let Some(limit) = cell_limit(crate::cells::sid(&cell)) else { refuse!("{} is no spatial cell", crate::cells::sid(&cell)) };
+    let Some((lo, hi, pylons)) = region(dim, pos) else {
+        refuse!("no region (pylons on the grid: {:?})", crate::net::grid_devices(dim, pos, true).map(|d| d.iter().filter(|(_, b)| b == "ae2:spatial_pylon").count()))
+    };
     let size = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
     if size.iter().any(|s| *s > limit) {
-        return false;
+        refuse!("region {lo:?}..{hi:?} is {size:?}, over the cell's {limit}");
     }
     // A used cell keeps its size (SpatialStorageCellItem: it can't be reformatted).
     let data = crate::cells::custom_data(&cell).cloned().unwrap_or_default();
     if let Some(Tag::IntArray(s)) = data.get(&java("ae2:spatial_size"))
         && s.as_slice() != size.as_slice()
     {
-        return false;
+        refuse!("the cell was used for {:?}, the region is {size:?}", s);
     }
     // It runs only with all the power it needs at hand.
     let need = power_needed(lo, hi, pylons);
     if crate::net::grid_power(dim, pos).is_none_or(|(e, _)| e < need) {
-        return false;
+        refuse!("needs {need} AE, the grid has {:?}", crate::net::grid_power(dim, pos));
     }
     let plot = match data.get(&java("ae2:plot_id")) {
         Some(Tag::Int(p)) => *p,
@@ -462,7 +476,7 @@ fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos
         return true;
     }
     if !swap(host, level, dim, lo, size, plot) {
-        return false;
+        refuse!("the swap of {lo:?} {size:?} with plot {plot} failed");
     }
     crate::net::extract_power(dim, pos, need);
     crate::cells::edit_custom_data(&mut cell, |d| {
