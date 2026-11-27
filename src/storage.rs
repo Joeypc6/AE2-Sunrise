@@ -1066,7 +1066,12 @@ pub(crate) fn rate_ok(player: u128) -> bool {
 /// `menu_button` on a terminal or the ME chest: the grid's clicks (MEStorageMenu.handleNetworkInteraction) and the
 /// crafting terminal's buttons.
 pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id: i32, entity: &mut Fields, carried: &mut Option<ItemStack>) {
-    debug(&format!("menu_button {id} at {pos:?} by {player:x} in {}", host.dimension()));
+    debug(&format!(
+        "menu_button {id} at {pos:?} by {player:x} in {}; the server's open window {:?}, cursor {:?}",
+        host.dimension(),
+        host.player(player).and_then(|p| p.container_menu(&*host)).and_then(|m| m.container_id(&*host)),
+        carried.as_ref().map(|s| (sid(s).to_owned(), s.count()))
+    ));
     if !rate_ok(player) {
         return;
     }

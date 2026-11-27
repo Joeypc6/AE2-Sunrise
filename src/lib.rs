@@ -623,6 +623,7 @@ impl Hooks for Mod {
     /// setting the player's client told the server): the crafting grid back into the network.
     fn player_container_close(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerCloseEvent<'_>) {
         let player = event.player.uuid();
+        util::debug(&format!("container close: {:?} at {:?} window {:?}", event.menu_type, event.pos, event.menu.and_then(|m| m.container_id(&*host))));
         // A sub-menu's own close is its `menu_removed`'s (`submenu`); the host's menu closing as a sub-menu opens
         // keeps its record (the sub-menu's host, which it returns to).
         if submenu::is_sub_menu(event.menu_type) || submenu::keeps_host(player) {
@@ -643,6 +644,7 @@ impl Hooks for Mod {
     /// A sub-menu installed (its window, for the messages from its screen).
     fn player_container_open(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerOpenEvent<'_>) {
         let window = event.menu.and_then(|m| m.container_id(&*host));
+        util::debug(&format!("container open: {:?} window {window:?}", event.menu_type));
         submenu::container_open(event.player, event.menu_type, window);
     }
 
