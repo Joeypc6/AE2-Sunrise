@@ -1610,9 +1610,17 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         o.last_side = Some(side);
     });
     // The client learns which part first; the menu opens at the tick's end (a LAN guest gets them in that order).
-    let _ = entity;
     let _ = crate::util::send_to_player(host, click.player, NET_BUS, format!("open {side} {id}").as_bytes());
     let dim = host.dimension();
+    // The menu opens in this use, as a drive's does (its slot clicks reach the server; a part menu opened later from
+    // the level tick took the grid's buttons but none of its slot clicks). The client already has the part's message.
+    if let Ok(true) = player.open_menu(host, entity) {
+        let window = player.container_menu(&*host).and_then(|m| m.container_id(&*host));
+        crate::storage::opened(click.player, window, dim, hosted(pos, side), &id, false);
+        crate::parts::opened(click.player);
+        debug(&format!("bus: {id} screen on {} of {pos:?} (window {window:?}, in the use)", SIDE_NAMES[side]));
+        return Some(InteractionResult::SuccessServer);
+    }
     {
         // One open per click: a second use in the same tick (both hands, or the same click heard twice in one
         // process) would open the menu again and leave the client a window behind.

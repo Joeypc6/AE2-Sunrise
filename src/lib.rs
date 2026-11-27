@@ -834,6 +834,9 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
+        if crate::screens::our_menu(event.screen) {
+            util::debug(&format!("client: press {} on a menu of {} slots at {:?}", event.button, event.screen.slots, event.screen.mouse));
+        }
         if tool::is_open(host) {
             if tool::pressed(host, event.screen, event.button) {
                 event.cancelled = true;
