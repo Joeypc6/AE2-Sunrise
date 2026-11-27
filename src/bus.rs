@@ -736,10 +736,17 @@ pub(crate) fn item_collision(client: bool, pos: Pos, state: BlockState, query: &
         return None;
     }
     let g = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner());
-    match g.as_ref()?.get(&(client, pos))?.as_slice() {
-        [(_, boxes)] => VoxelShape::try_from_boxes(boxes).ok(),
-        _ => None,
-    }
+    let list = g.as_ref()?.get(&(client, pos))?;
+    let boxes = match query.dimension() {
+        // sunrise#6133: the query's level, as vanilla's getCollisionShape has it.
+        Some(dim) => &list.iter().find(|(d, _)| d == dim)?.1,
+        // No dimension: only an unambiguous position answers (the published shape stands otherwise).
+        None => match list.as_slice() {
+            [(_, boxes)] => boxes,
+            _ => return None,
+        },
+    };
+    VoxelShape::try_from_boxes(boxes).ok()
 }
 
 /// Menus to open at the tick's end: dimension, player, cell, side, part.

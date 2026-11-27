@@ -89,9 +89,12 @@ fn setup(host: &mut dyn ServerHost, source: &CommandSource, plot: Option<&str>) 
         let _ = host.commands().failure(msg("TestWorldNotInCreativeMode", Vec::new()));
         return;
     }
-    // isSuperflatWorld (`getChunkSource().getGenerator() instanceof FlatLevelSource`) has no Sunrise call yet: the
-    // world isn't checked (TestWorldNotInSuperflat is never said).
     let Some(level) = here(&*host) else { return };
+    // isSuperflatWorld: `getChunkSource().getGenerator() instanceof FlatLevelSource` (sunrise#6115).
+    if host.level_generator_type(level).map(|g| g.to_string()).as_deref() != Some("minecraft:flat") {
+        let _ = host.commands().failure(msg("TestWorldNotInSuperflat", Vec::new()));
+        return;
+    }
     let plots: Vec<Plot> = match plot {
         Some(id) => match plots().into_iter().find(|p| p.id == id) {
             Some(p) => vec![p],
