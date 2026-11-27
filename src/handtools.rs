@@ -450,8 +450,12 @@ fn aimed_source(host: &dyn Host, level: LevelRef, player: u128) -> Option<(Pos, 
         eye[2] + look[2] * reach,
     ];
     let stop = level
-        .clip(host, eye, to, ClipBlock::Outline, ClipFluid::None)
-        .filter(|c| !c.miss)
+        .clip(host, eye, to, ClipBlock::Outline, ClipFluid::None, CollisionContext::Empty)
+        .ok()
+        .and_then(|o| match o {
+            ClipOutcome::Hit(c) if !c.miss => Some(c),
+            _ => None,
+        })
         .map_or(reach, |c| {
             ((c.location[0] - eye[0]).powi(2)
                 + (c.location[1] - eye[1]).powi(2)
