@@ -985,9 +985,10 @@ impl Access for InGeneration<'_> {
     fn read(&mut self, p: [i32; 3]) -> Option<BlockState> {
         self.0.block(p)
     }
-    /// `StructurePiece.placeBlock`'s write: flag 2, clipped to the chunk.
+    /// MeteoriteBlockPutter / MeteoritePlacer's `level.setBlock` on the WorldGenLevel: a raw write, clipped to the
+    /// chunk, with no fluid tick (the crater's water and lava stay still) and no shape mark (sunrise#6037).
     fn write(&mut self, p: [i32; 3], state: BlockState) {
-        self.0.set_block(p, state);
+        self.0.set_block_raw(p, state);
     }
     fn block_name(&mut self, state: BlockState) -> String {
         self.0.metadata().name(state.block()).unwrap_or_default().to_owned()
