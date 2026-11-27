@@ -746,7 +746,16 @@ fn write_tick_fields(v: &mut BlockEntityView<'_>, before: &Fields, after: Fields
 /// Which blocks' entities tick (EntityBlock.getTicker): devices, cable bus cells, sky stone chests and the small
 /// machines on the server; on the client, the ambient particles and the assembler's sparks (polish).
 fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> bool {
-    let Ok(block) = meta.name(state.block()) else { return false };
+    let Ok(block) = meta.name(state.block()) else {
+        crate::util::debug("ticks_on: a state with no block name");
+        return false;
+    };
+    if side != LogicalSide::Client {
+        static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+        if SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(block.to_owned()) {
+            crate::util::debug(&format!("ticks_on: {block} on the server"));
+        }
+    }
     if side == LogicalSide::Client {
         return crate::effects::client_ticks(block);
     }
@@ -760,6 +769,14 @@ impl BlockEntityPart for Device {
     }
 
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
+        {
+            static SEEN: std::sync::Mutex<Option<std::collections::HashSet<[i32; 3]>>> = std::sync::Mutex::new(None);
+            if let Some(pos) = event.subject.with_view(|v| v.position())
+                && SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(pos)
+            {
+                crate::util::debug(&format!("block_entity_tick: first at {pos:?}"));
+            }
+        }
         // W1: a cable bus with no part has nothing to tick (its looks, shapes and light follow events, `bus::refresh`):
         // read in place, before any field is copied.
         if event.subject.with_view(|v| v.nbt().contains_key(&java("cable")) && crate::bus::idle(v.nbt())) == Some(true) {
