@@ -10,9 +10,30 @@
     97,
     64
   ],
-  "arrow": [
-    44,
-    24
+  "background": {
+    "sprite": "ae2:gui/inscriber",
+    "uv": [
+      44,
+      15,
+      97,
+      64
+    ]
+  },
+  "animations": [
+    {
+      "sprite": "ae2:gui/inscriber",
+      "uv": [
+        135,
+        177,
+        6,
+        18
+      ],
+      "x": 91,
+      "y": 24,
+      "ticks": 40,
+      "start": "bottom",
+      "inverted": false
+    }
   ],
   "slots": [
     {

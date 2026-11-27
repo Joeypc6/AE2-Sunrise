@@ -22,7 +22,11 @@ def load(folder):
 # InscriberRecipeCategory: inscriber.png from (44, 15), 97x64: top (1, 1), middle (19, 24), bottom (1, 47), out (69, 25).
 write("inscriber", {
     "id": "ae2:inscriber", "title": "block.ae2.inscriber", "icon": "ae2:inscriber", "catalysts": ["ae2:inscriber"],
-    "recipe_type": "ae2:inscriber", "size": [97, 64], "arrow": [44, 24],
+    "recipe_type": "ae2:inscriber", "size": [97, 64],
+    # Java's background (inscriber.png from 44, 15) and its progress bar, animated as an IDrawableAnimated: 40 ticks,
+    # from the bottom (JEI 2056fe0 "animations").
+    "background": {"sprite": "ae2:gui/inscriber", "uv": [44, 15, 97, 64]},
+    "animations": [{"sprite": "ae2:gui/inscriber", "uv": [135, 177, 6, 18], "x": 91, "y": 24, "ticks": 40, "start": "bottom", "inverted": False}],
     "slots": [
         {"x": 1, "y": 1, "role": "input", "path": "ingredients.top"},
         {"x": 19, "y": 24, "role": "input", "path": "ingredients.middle"},
