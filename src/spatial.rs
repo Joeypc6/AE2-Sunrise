@@ -128,7 +128,12 @@ fn write_states(host: &mut dyn ServerHost, level: LevelRef, lo: Pos, size: [i32;
     let mut ok = true;
     for (at, t) in volume(lo, size).zip(blocks) {
         let state = unframe.map_or(t.state, |(frame, air)| unframed(t.state, frame, air));
-        ok &= level.set_block(host, at, state, flags).is_ok();
+        if let Err(e) = level.set_block(host, at, state, flags) {
+            if ok {
+                crate::util::debug(&format!("spatial: write at {at:?} refused: {e:?}"));
+            }
+            ok = false;
+        }
     }
     ok
 }
@@ -235,7 +240,10 @@ fn place_data(host: &mut dyn ServerHost, store: LevelRef, o: Pos, size: [i32; 3]
     for (rel, t) in volume([0, 0, 0], size).zip(blocks) {
         let Some(data) = &t.data else { continue };
         // Nothing may be lost: a block entity that can't be named stops the transition.
-        let (Some(state), Some(kind)) = (host.block_state_string(t.state), t.kind.clone()) else { return false };
+        let (Some(state), Some(kind)) = (host.block_state_string(t.state), t.kind.clone()) else {
+            crate::util::debug(&format!("spatial: a block entity at {rel:?} of the volume can't be named"));
+            return false;
+        };
         carried.push(Carried { rel, state, kind, data: data.clone() });
     }
     if carried.is_empty() {
@@ -496,19 +504,34 @@ fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos
 /// follow, in the spatial level's tick ([`PlotSide`]). False, with the volume untouched, if a volume can't be read
 /// whole or the plot refuses a block or the block entities.
 fn swap(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo: Pos, size: [i32; 3], plot: i32) -> bool {
-    let Some(store) = host.level(DIMENSION) else { return false };
-    let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else { return false };
+    let Some(store) = host.level(DIMENSION) else {
+        crate::util::debug("spatial: swap: the spatial level isn't open");
+        return false;
+    };
+    let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else {
+        crate::util::debug("spatial: swap: no matrix frame or air state");
+        return false;
+    };
     let o = plot_origin(plot);
     // WrapInMatrixFrame (setBlockAndUpdate) on the plot's shell.
     for at in transverse_edges([o[0] - 1, o[1] - 1, o[2] - 1], [o[0] + size[0], o[1] + size[1], o[2] + size[2]]) {
         let _ = store.set_block(host, at, frame, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
     }
     // The two CachedPlanes (the plot's first, as Java makes it first).
-    let (Some(b), Some(a)) = (read_volume(&*host, store, o, size), read_volume(&*host, level, lo, size)) else { return false };
+    let (b, a) = (read_volume(&*host, store, o, size), read_volume(&*host, level, lo, size));
+    let (Some(b), Some(a)) = (b, a) else {
+        crate::util::debug(&format!("spatial: swap: the plot at {o:?} read {}, the volume read {}", b.is_some(), a.is_some()));
+        return false;
+    };
     // CachedPlane.swap: the block states both ways, the matrix frame (a new plot is solid frame) moving as air.
     let unframe = Some((frame, air));
     // The plot's side first, blocks and block entities, so a refusal leaves the volume as it was.
-    if !write_states(host, store, o, size, &a, unframe) || !place_data(host, store, o, size, &a, unframe) {
+    let (states_ok, data_ok) = {
+        let s = write_states(host, store, o, size, &a, unframe);
+        (s, s && place_data(host, store, o, size, &a, unframe))
+    };
+    if !states_ok || !data_ok {
+        crate::util::debug(&format!("spatial: swap: the plot at {o:?} refused its blocks ({states_ok}) or block entities ({data_ok})"));
         // Nothing may be lost: the plot is put back as it was.
         write_states(host, store, o, size, &b, None);
         place_data(host, store, o, size, &b, None);
