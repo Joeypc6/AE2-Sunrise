@@ -410,20 +410,33 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         mine
     };
     for (pos, waited) in ports {
-        // The plot's level and chunks first: the fork opens a mod level when it is first named, so a transition waits
-        // (at most 5 s) for them, where Java's spatial level is always there.
-        if start(host, level, dim, pos) {
-            if waited < 100 {
-                PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, waited + 1));
-            } else {
-                crate::util::debug(&format!("spatial: port {pos:?}: the plot's level or chunks not ready after 5 s, given up"));
-            }
+        // A level's tick may write only that level (`LevelWriteError::Unavailable` for the plot's), so the swap runs
+        // in a server task at this tick's end, where both levels take writes (MinecraftServer.schedule).
+        let task = Box::new(move |host: &mut dyn ServerHost| {
+            let Some(level) = host.level(dim) else { return };
+            transition(host, level, dim, pos, waited);
+        });
+        if let Err(e) = host.schedule_task(0, task) {
+            crate::util::debug(&format!("spatial: port {pos:?}: the transition task was refused ({e:?}); trying in the level's tick"));
+            transition(host, level, dim, pos, waited);
         }
     }
     if dim == DIMENSION {
         let sides = std::mem::take(&mut *PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()));
         for side in sides {
             finish_in_plot(host, level, side);
+        }
+    }
+}
+
+/// A pulse's transition, or its wait for the plot: the plot's level and chunks first (the fork opens a mod level when
+/// it is first named), at most 5 s, where Java's spatial level is always there.
+fn transition(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos, waited: u32) {
+    if start(host, level, dim, pos) {
+        if waited < 100 {
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((dim, pos, waited + 1));
+        } else {
+            crate::util::debug(&format!("spatial: port {pos:?}: the plot's level or chunks not ready after 5 s, given up"));
         }
     }
 }
