@@ -91,7 +91,7 @@ fn setup(host: &mut dyn ServerHost, source: &CommandSource, plot: Option<&str>) 
     }
     let Some(level) = here(&*host) else { return };
     // isSuperflatWorld: `getChunkSource().getGenerator() instanceof FlatLevelSource` (sunrise#6115).
-    if host.level_generator_type(level).map(|g| g.to_string()).as_deref() != Some("minecraft:flat") {
+    if level.generator_type(&*host).map(|g| g.to_string()).as_deref() != Some("minecraft:flat") {
         let _ = host.commands().failure(msg("TestWorldNotInSuperflat", Vec::new()));
         return;
     }

@@ -15,7 +15,7 @@ issues = "https://github.com/Joeypc6/AE2-Sunrise/issues"
 [native]
 game = "26.3"
 # Pinned to Sunrise Dev 2026-11-26 (ba1f24e).
-sunrise = "8378c721e11604d2cc0569dfd9c3f026daaaa56c"
+sunrise = "36b5ffe5f0aeeb9492c25ca72bbd083e0dd36c7a"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
 [dependencies]
