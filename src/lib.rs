@@ -644,7 +644,7 @@ impl Hooks for Mod {
     /// A sub-menu installed (its window, for the messages from its screen).
     fn player_container_open(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerOpenEvent<'_>) {
         let window = event.menu.and_then(|m| m.container_id(&*host));
-        util::debug(&format!("container open: {:?} window {window:?}", event.menu_type));
+        util::debug(&format!("container open: {:?} window {window:?}, {:?} slots", event.menu_type, event.menu.and_then(|m| m.slot_count(&*host))));
         submenu::container_open(event.player, event.menu_type, window);
     }
 
