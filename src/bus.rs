@@ -769,6 +769,7 @@ fn open_pending(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
 
 pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     let dim = host.dimension();
+    resync_queued(host, level, dim);
     open_pending(host, level, dim);
     migrate_queued(host, level, dim);
     refresh_queued(host, level, dim);
@@ -1507,7 +1508,35 @@ fn take(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, c: &Cell, what: us
     }
     crate::net::mark_dirty(dim);
     note_neighbours(dim, pos);
+    // The breaking client predicted the whole block gone and gets its old copy back when the server keeps it, after
+    // this write was sent: the cell is sent again next tick, or the broken part stays drawn there.
+    queue_resync(dim, pos);
     true
+}
+
+/// Cells whose block entity is sent to clients again at the level's next tick.
+static RESYNC: Mutex<Vec<(&'static str, Pos)>> = Mutex::new(Vec::new());
+
+fn queue_resync(dim: &'static str, pos: Pos) {
+    let mut g = RESYNC.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.contains(&(dim, pos)) {
+        g.push((dim, pos));
+    }
+}
+
+fn resync_queued(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
+    let todo: Vec<Pos> = {
+        let mut g = RESYNC.lock().unwrap_or_else(|e| e.into_inner());
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|r| r.0 == dim);
+        *g = rest;
+        here.into_iter().map(|r| r.1).collect()
+    };
+    for pos in todo {
+        if let Some(be) = host.block_entity(level, pos) {
+            let r = be.sync(host);
+            debug(&format!("bus: {pos:?} sent again after a break ({r:?})"));
+        }
+    }
 }
 
 // ---- Screens: the cell is each part's menu holder
@@ -1545,7 +1574,8 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         .map(|e| [e[0] - f64::from(pos[0]), e[1] - f64::from(pos[1]), e[2] - f64::from(pos[2])]);
     let picked = pick_click(&c, at, click.hit.face, eye);
     debug(&format!(
-        "bus: use_cell {pos:?} point {:?} rel {at:?} face {:?} eye {eye:?} stack {:?} -> side {picked:?} part {:?}",
+        "bus: use_cell {pos:?} hand {:?} point {:?} rel {at:?} face {:?} eye {eye:?} stack {:?} -> side {picked:?} part {:?}",
+        click.hand,
         click.hit.point,
         click.hit.face,
         click.stack.map(|s| (crate::cells::sid(s).to_owned(), s.count())),
@@ -1570,6 +1600,10 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
     }
     crate::cells::ids(&*host);
     let entity = host.block_entity(level, pos)?;
+    if repeat_click(click.player, host.dimension(), pos, side, std::time::Instant::now()) {
+        debug(&format!("bus: use_cell {pos:?} hand {:?}: the same click again, its screen is already opening", click.hand));
+        return Some(InteractionResult::SuccessServer);
+    }
     with_open(|o| {
         o.players.insert(click.player, (pos, side));
         o.last = c.parts.clone();
@@ -1588,6 +1622,30 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         }
     }
     Some(InteractionResult::SuccessServer)
+}
+
+/// The last part screen each player's click queued: its level, cell, side and when. A click with an item in the hand
+/// is heard a second time a tick later with an empty hand (round 3's log: `stack Some(..)` then `stack None`, the second
+/// open closing the first and its viewer record with it); that repeat is the same click.
+static LAST_OPEN: Mutex<Option<HashMap<u128, (&'static str, Pos, usize, std::time::Instant)>>> = Mutex::new(None);
+
+/// Repeat clicks within this of the open they repeat are dropped (4 ticks).
+const REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether this click on `side` of `pos` repeats the player's open of the same part just now; notes it otherwise.
+fn repeat_click(player: u128, dim: &'static str, pos: Pos, side: usize, now: std::time::Instant) -> bool {
+    let mut g = LAST_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(HashMap::new);
+    if let Some((d, p, s, at)) = t.get(&player)
+        && *d == dim
+        && *p == pos
+        && *s == side
+        && now.saturating_duration_since(*at) < REPEAT_WINDOW
+    {
+        return true;
+    }
+    t.insert(player, (dim, pos, side, now));
+    false
 }
 
 /// A sub-menu returning to a hosted part's main menu (ISubMenuHost.returnToMainMenu with the part's locator): the part
@@ -2767,5 +2825,24 @@ mod w1_tests {
             let b: mod_api::serde_json::Value = mod_api::serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!(b["item"], false, "{c}");
         }
+    }
+}
+
+#[cfg(test)]
+mod repeat_click_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_heard_again_within_four_ticks_is_the_same_click() {
+        let t0 = std::time::Instant::now();
+        let player = 0xA11CE_u128;
+        let cell = [1, 64, 2];
+        assert!(!repeat_click(player, "minecraft:overworld", cell, 3, t0));
+        // Round 3: the empty-hand repeat a tick later.
+        assert!(repeat_click(player, "minecraft:overworld", cell, 3, t0 + std::time::Duration::from_millis(50)));
+        // Another part of the cell, another level or later: a new click.
+        assert!(!repeat_click(player, "minecraft:overworld", cell, 2, t0 + std::time::Duration::from_millis(60)));
+        assert!(!repeat_click(player, "minecraft:the_nether", cell, 2, t0 + std::time::Duration::from_millis(70)));
+        assert!(!repeat_click(player, "minecraft:the_nether", cell, 2, t0 + std::time::Duration::from_millis(400)));
     }
 }

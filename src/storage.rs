@@ -1019,7 +1019,10 @@ pub(crate) fn viewer_for_button(host: &dyn Host, player: u128) -> Option<(Pos, S
         return crate::wireless::session_ok(player).then_some((pos, block, false));
     }
     let at = host.player(player)?.entity().position(host)?;
-    let d2: f64 = (0..3).map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2)).sum();
+    // A hosted part's record names its virtual position (past the world's top): the reach is to its cable bus's
+    // block, as `viewer_checked`'s.
+    let near = real(pos);
+    let d2: f64 = (0..3).map(|i| (at[i] - f64::from(near[i]) - 0.5).powi(2)).sum();
     (d2 <= 64.0).then_some((pos, block, chest))
 }
 
