@@ -113,12 +113,14 @@ for g in growth:
         del g["result"]
 write("certus_growth", {
     "id": "ae2:certus_growth", "title": K + "certus_quartz_growth", "icon": "ae2:flawless_budding_quartz",
-    "catalysts": ["ae2:growth_accelerator"], "recipes": growth, "size": [150, 72], "arrow": [52, 6],
+    "catalysts": ["ae2:growth_accelerator"], "recipes": growth, "size": [150, 132], "arrow": [52, 6],
     "slots": [
         {"x": 31, "y": 6, "role": "input", "path": "input"},
         {"x": 81, "y": 6, "role": "output", "path": "result"},
     ],
-    "texts": [{"x": 2, "y": 30 + 12 * n, "text": "%s", "args": [f"n{n}"], "tr_args": [0], "needs": f"n{n}"} for n in range(3)],
+    # Each note wrapped at the card's width and centred, never cut (Java's Label.maxWidth; JEI 6b62846): room for 4
+    # lines each, as the longest English note needs.
+    "texts": [{"x": 0, "y": 28 + 42 * n, "text": "%s", "args": [f"n{n}"], "tr_args": [0], "needs": f"n{n}", "wrap": True, "center": True} for n in range(3)],
 })
 
 # CondenserCategory: condenser.png from (50, 25), 94x48: the component, the result.
