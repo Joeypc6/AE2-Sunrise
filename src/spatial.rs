@@ -519,8 +519,9 @@ fn swap(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo: Pos, 
     }
     // The two CachedPlanes (the plot's first, as Java makes it first).
     let (b, a) = (read_volume(&*host, store, o, size), read_volume(&*host, level, lo, size));
+    let (b_read, a_read) = (b.is_some(), a.is_some());
     let (Some(b), Some(a)) = (b, a) else {
-        crate::util::debug(&format!("spatial: swap: the plot at {o:?} read {}, the volume read {}", b.is_some(), a.is_some()));
+        crate::util::debug(&format!("spatial: swap: the plot at {o:?} read {b_read}, the volume read {a_read}"));
         return false;
     };
     // CachedPlane.swap: the block states both ways, the matrix frame (a new plot is solid frame) moving as air.
