@@ -220,7 +220,7 @@ pub(crate) fn remount(dim: &'static str) {
 // ---- Opening storage
 
 /// Where storage is asked for: a grid (by any of its nodes), or an ME chest's own cell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Grid(Pos),
     Chest(Pos),
@@ -774,6 +774,7 @@ pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key:
         let want = power_allows(dim, at, key, fits);
         if want > 0 { st.insert(key, want, Actionable::Modulate) } else { 0 }
     }) else {
+        debug(&format!("insert into {scope:?}: its storage could not be opened (network off, or already being asked)"));
         return 0;
     };
     let done = done - crate::planes::settle_refunds(refunds, key, done);
@@ -1191,6 +1192,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
                 // PICKUP_OR_SET_DOWN / SPLIT_OR_PLACE_SINGLE with a stack: all of it, or one, goes in.
                 let key = key_of(&*host, &stack);
                 let n = insert(host, scope, own!(), &key, if right { 1 } else { i64::from(stack.count()) });
+                debug(&format!("  grid insert {} x{}: {n} stored", sid(&stack), stack.count()));
                 *carried = with_count(&stack, stack.count() - n as u32);
             } else if let Some((key, _)) = entry.filter(|(k, n)| k.key_type() == KeyType::Items && *n > 0) {
                 let Some(one) = stack_of(&*host, &key, 1) else { return };

@@ -2041,6 +2041,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             }
             _ => cells[cell] = None,
         }
+        crate::util::debug(&format!("part {block}: ghost cell {cell} action {action} -> {:?}", cells[cell].as_ref().map(|(k, a)| (crate::util::pos_text(pos), format!("{k:?}"), *a))));
         set_ghosts(&mut fields.nbt, &cells);
         return;
     }

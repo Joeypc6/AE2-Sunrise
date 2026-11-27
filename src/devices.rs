@@ -232,6 +232,16 @@ impl MenuPart for Menus {
         Flow::Cancel
     }
 
+    /// Test log only (`ae2-debug`): every slot click on an AE2 menu, before the game routes it (round 4: a shift-click
+    /// from the inventory into a terminal part never reached `menu_quick_move`).
+    fn menu_clicked(&self, _host: &mut dyn ServerHost, event: &mut MenuClickedEvent<'_>) -> Flow {
+        crate::util::debug(&format!(
+            "menu_clicked {} window {} slot {} button {} mode {}",
+            event.menu, event.window, event.slot, event.button, event.mode
+        ));
+        Flow::Continue
+    }
+
     fn menu_button(&self, event: &mut MenuButtonEvent<'_>) {
         let (player, id) = (event.context.player, event.context.id);
         // AE2's buttons are all on a block's menu (its fields): worked on as they are, written back where they changed.
