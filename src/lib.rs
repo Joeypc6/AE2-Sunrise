@@ -834,11 +834,16 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if crate::screens::our_menu(event.screen) {
-            let window = host.local_player().and_then(|p| p.container_menu(host)).and_then(|m| m.container_id(host));
+        if event.screen.menu.is_some_and(|m| m.starts_with("ae2:")) {
+            let menu = host.local_player().and_then(|p| p.container_menu(host));
+            let window = menu.and_then(|m| m.container_id(host));
             util::debug(&format!(
-                "client: press {} on {:?} (window {window:?}) of {} slots at {:?}",
-                event.button, event.screen.menu, event.screen.slots, event.screen.mouse
+                "client: press {} on {:?} (window {window:?}, menu slots {:?}) of {} slots at {:?}",
+                event.button,
+                event.screen.menu,
+                menu.and_then(|m| m.slot_count(host)),
+                event.screen.slots,
+                event.screen.mouse
             ));
         }
         if tool::is_open(host) {
