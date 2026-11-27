@@ -380,7 +380,19 @@ struct PlotSide {
     plot: i32,
     /// The UUIDs of what went from the volume to the plot (a moved entity is a new handle there): never sent back.
     came: Vec<u128>,
+    /// The volume's blocks, for the plot.
+    blocks: Vec<Taken>,
 }
+
+/// The plot's old blocks (or, if the plot refused, the volume's own) for the volume, in its level's next tick.
+struct VolumeSide {
+    dim: &'static str,
+    lo: Pos,
+    size: [i32; 3],
+    blocks: Vec<Taken>,
+}
+
+static VOLUME_SIDES: std::sync::Mutex<Vec<VolumeSide>> = std::sync::Mutex::new(Vec::new());
 
 /// Ports with a rising redstone edge (level, port, ticks waited for the plot), and transitions' plot halves.
 static PENDING: std::sync::Mutex<Vec<(&'static str, Pos, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -409,17 +421,18 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         p.retain(|(d, _, _)| *d != dim);
         mine
     };
+    // The volume's half of transitions whose plot half ran in the spatial level's last tick.
+    let backs: Vec<VolumeSide> = {
+        let mut g = VOLUME_SIDES.lock().unwrap_or_else(|e| e.into_inner());
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *g).into_iter().partition(|v| v.dim == dim);
+        *g = rest;
+        mine
+    };
+    for back in backs {
+        finish_in_volume(host, level, back);
+    }
     for (pos, waited) in ports {
-        // A level's tick may write only that level (`LevelWriteError::Unavailable` for the plot's), so the swap runs
-        // in a server task at this tick's end, where both levels take writes (MinecraftServer.schedule).
-        let task = Box::new(move |host: &mut dyn ServerHost| {
-            let Some(level) = host.level(dim) else { return };
-            transition(host, level, dim, pos, waited);
-        });
-        if let Err(e) = host.schedule_task(0, task) {
-            crate::util::debug(&format!("spatial: port {pos:?}: the transition task was refused ({e:?}); trying in the level's tick"));
-            transition(host, level, dim, pos, waited);
-        }
+        transition(host, level, dim, pos, waited);
     }
     if dim == DIMENSION {
         let sides = std::mem::take(&mut *PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()));
@@ -511,61 +524,81 @@ fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos
     false
 }
 
-/// SpatialStorageHelper.swapRegions, in the source level's tick, in Java's order: the plot's shell made matrix frame,
-/// both volumes read, their blocks swapped and their block entities' data moved both ways (the plot's side in the
-/// parked spatial level), and the volume's entities sent to the plot. Only the plot's entities going to the volume
-/// follow, in the spatial level's tick ([`PlotSide`]). False, with the volume untouched, if a volume can't be read
-/// whole or the plot refuses a block or the block entities.
+/// SpatialStorageHelper.swapRegions' first half, in the source level's tick: the volume read and emptied, its
+/// entities sent to the plot, the rest queued for the spatial level's tick ([`PlotSide`]). False, with the volume
+/// untouched, if it can't be read whole.
 fn swap(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo: Pos, size: [i32; 3], plot: i32) -> bool {
-    let Some(store) = host.level(DIMENSION) else {
-        crate::util::debug("spatial: swap: the spatial level isn't open");
+    // A level's tick writes only its own level (the plot's writes from here are `LevelWriteError::Unavailable`): the
+    // volume's half here, the plot's in the spatial level's tick (`plot_half`), the plot's old blocks back here at
+    // this level's next tick (`finish_in_volume`). The volume is empty in between, so nothing is had twice.
+    let Some(air) = host.block_state_id("minecraft:air") else {
+        crate::util::debug("spatial: swap: no air state");
         return false;
     };
-    let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else {
-        crate::util::debug("spatial: swap: no matrix frame or air state");
+    let Some(a) = read_volume(&*host, level, lo, size) else {
+        crate::util::debug(&format!("spatial: swap: the volume at {lo:?} in {dim} couldn't be read whole"));
         return false;
     };
-    let o = plot_origin(plot);
-    // WrapInMatrixFrame (setBlockAndUpdate) on the plot's shell.
-    for at in transverse_edges([o[0] - 1, o[1] - 1, o[2] - 1], [o[0] + size[0], o[1] + size[1], o[2] + size[2]]) {
-        let _ = store.set_block(host, at, frame, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
+    let empty: Vec<Taken> = a.iter().map(|_| Taken { state: air, data: None, kind: None }).collect();
+    if !write_states(host, level, lo, size, &empty, None) {
+        crate::util::debug(&format!("spatial: a block of the volume at {lo:?} in {dim} refused to empty"));
     }
-    // The two CachedPlanes (the plot's first, as Java makes it first).
-    let (b, a) = (read_volume(&*host, store, o, size), read_volume(&*host, level, lo, size));
-    let (b_read, a_read) = (b.is_some(), a.is_some());
-    let (Some(b), Some(a)) = (b, a) else {
-        crate::util::debug(&format!("spatial: swap: the plot at {o:?} read {b_read}, the volume read {a_read}"));
-        return false;
-    };
-    // CachedPlane.swap: the block states both ways, the matrix frame (a new plot is solid frame) moving as air.
-    let unframe = Some((frame, air));
-    // The plot's side first, blocks and block entities, so a refusal leaves the volume as it was.
-    let (states_ok, data_ok) = {
-        let s = write_states(host, store, o, size, &a, unframe);
-        (s, s && place_data(host, store, o, size, &a, unframe))
-    };
-    if !states_ok || !data_ok {
-        crate::util::debug(&format!("spatial: swap: the plot at {o:?} refused its blocks ({states_ok}) or block entities ({data_ok})"));
-        // Nothing may be lost: the plot is put back as it was.
-        write_states(host, store, o, size, &b, None);
-        place_data(host, store, o, size, &b, None);
-        return false;
-    }
-    if !write_states(host, level, lo, size, &b, unframe) {
-        crate::util::debug(&format!("spatial: a block of the volume at {lo:?} in {dim} refused its write"));
-    }
-    write_data(host, level, &moved_data(lo, size, &b));
     // The volume's entities to the plot (Java sends the plot's first; they can only go in the spatial level's tick).
     let ents = entities_inside(&*host, level, lo, size);
     let came: Vec<u128> = ents.iter().filter_map(|(e, _)| e.uuid(host)).collect();
-    send(host, ents, DIMENSION, lo, o, size);
-    PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()).push(PlotSide { src: dim, lo, size, plot, came });
+    send(host, ents, DIMENSION, lo, plot_origin(plot), size);
+    PLOT_SIDES.lock().unwrap_or_else(|e| e.into_inner()).push(PlotSide { src: dim, lo, size, plot, came, blocks: a });
     true
+}
+
+/// The plot's half, in the spatial level's tick: its shell made matrix frame (WrapInMatrixFrame), its blocks read,
+/// the volume's written in (CachedPlane.swap: the matrix frame moving as air), and its old blocks queued for the
+/// volume. A plot that refuses is put back as it was, and the volume gets its own blocks back.
+fn plot_half(host: &mut dyn ServerHost, store: LevelRef, side: &PlotSide) {
+    let (lo, size) = (side.lo, side.size);
+    let o = plot_origin(side.plot);
+    let give_back = |blocks: Vec<Taken>| VOLUME_SIDES.lock().unwrap_or_else(|e| e.into_inner()).push(VolumeSide { dim: side.src, lo, size, blocks });
+    let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else {
+        crate::util::debug("spatial: plot half: no matrix frame or air state");
+        give_back(side.blocks.clone());
+        return;
+    };
+    for at in transverse_edges([o[0] - 1, o[1] - 1, o[2] - 1], [o[0] + size[0], o[1] + size[1], o[2] + size[2]]) {
+        let _ = store.set_block(host, at, frame, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
+    }
+    let Some(b) = read_volume(&*host, store, o, size) else {
+        crate::util::debug(&format!("spatial: plot half: the plot at {o:?} couldn't be read"));
+        give_back(side.blocks.clone());
+        return;
+    };
+    let unframe = Some((frame, air));
+    let states_ok = write_states(host, store, o, size, &side.blocks, unframe);
+    let data_ok = states_ok && place_data(host, store, o, size, &side.blocks, unframe);
+    let ok = states_ok && data_ok;
+    if !ok {
+        crate::util::debug(&format!("spatial: plot half: the plot at {o:?} refused its blocks ({states_ok}) or block entities ({data_ok})"));
+        write_states(host, store, o, size, &b, None);
+        place_data(host, store, o, size, &b, None);
+    }
+    crate::util::debug(&format!("spatial: plot half at {o:?} done ({ok})"));
+    give_back(if ok { b } else { side.blocks.clone() });
+}
+
+/// The volume's half, in its level's next tick: the plot's old blocks (the matrix frame as air) and their block
+/// entities' data.
+fn finish_in_volume(host: &mut dyn ServerHost, level: LevelRef, back: VolumeSide) {
+    let (Some(frame), Some(air)) = (host.block_state_id("ae2:matrix_frame"), host.block_state_id("minecraft:air")) else { return };
+    if !write_states(host, level, back.lo, back.size, &back.blocks, Some((frame, air))) {
+        crate::util::debug(&format!("spatial: a block of the volume at {:?} in {} refused its write", back.lo, back.dim));
+    }
+    write_data(host, level, &moved_data(back.lo, back.size, &back.blocks));
+    crate::util::debug(&format!("spatial: volume half at {:?} done", back.lo));
 }
 
 /// The rest of a transition, in the spatial level's tick: the plot's own entities (not those that just came) sent to
 /// the volume.
 fn finish_in_plot(host: &mut dyn ServerHost, level: LevelRef, side: PlotSide) {
+    plot_half(host, level, &side);
     let o = plot_origin(side.plot);
     let mut back = Vec::new();
     for (e, p) in entities_inside(&*host, level, o, side.size) {
