@@ -1627,7 +1627,8 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
 /// The last part screen each player's click queued: its level, cell, side and when. A click with an item in the hand
 /// is heard a second time a tick later with an empty hand (round 3's log: `stack Some(..)` then `stack None`, the second
 /// open closing the first and its viewer record with it); that repeat is the same click.
-static LAST_OPEN: Mutex<Option<HashMap<u128, (&'static str, Pos, usize, std::time::Instant)>>> = Mutex::new(None);
+type LastOpen = HashMap<u128, (&'static str, Pos, usize, std::time::Instant)>;
+static LAST_OPEN: Mutex<Option<LastOpen>> = Mutex::new(None);
 
 /// Repeat clicks within this of the open they repeat are dropped (4 ticks).
 const REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_millis(200);
