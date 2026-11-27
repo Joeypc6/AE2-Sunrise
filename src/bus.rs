@@ -1802,9 +1802,7 @@ pub(crate) fn client_part(block: &str, data: &[i32]) -> Option<(String, Vec<i32>
 pub(crate) fn screen(inner: impl FnOnce(&str) -> Option<MenuScreenLayout>) -> Option<MenuScreenLayout> {
     let (side, id) = with_open(|o| o.client.clone())?;
     let mut s = inner(&id)?;
-    // The other sides' slots far off the screen, not `None`: with hidden (`None`) entries no slot click of this menu
-    // reached the server (round 4), where the drive's all-shown layout works. Their slot rules refuse them.
-    let mut slots = vec![Some(crate::util::slot_at([-10_000.0, -10_000.0])); 6 * SLOTS];
+    let mut slots = vec![None; 6 * SLOTS];
     for (j, at) in s.slots.iter().enumerate().take(SLOTS) {
         slots[side * SLOTS + j] = at.clone();
     }
