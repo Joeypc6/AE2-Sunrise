@@ -35,7 +35,8 @@ pub(crate) fn placed(host: &mut dyn ServerHost, event: &EntityPlaceEvent) {
     let Some(level) = here(&*host) else { return };
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let block = crate::net::block_id(&*host, level, pos);
-    if block != "ae2:annihilation_plane" && block != "ae2:formation_plane" {
+    // The spatial IO port keeps its placer too: the plots it fills name it as their owner (SpatialStoragePlot.owner).
+    if block != "ae2:annihilation_plane" && block != "ae2:formation_plane" && block != "ae2:spatial_io_port" {
         return;
     }
     let owner = placer.uuid(host);
@@ -56,6 +57,14 @@ pub(crate) fn placed(host: &mut dyn ServerHost, event: &EntityPlaceEvent) {
 /// Notes `uuid` as the plane's owner in its nbt.
 pub(crate) fn set_owner(nbt: &mut Compound, uuid: u128) {
     nbt.insert(java(OWNER), Tag::LongArray(vec![(uuid >> 64) as i64, uuid as i64]));
+}
+
+/// The owner noted in a block's nbt, if any.
+pub(crate) fn owner_in(nbt: &Compound) -> Option<u128> {
+    match nbt.get(&java(OWNER)) {
+        Some(Tag::LongArray(v)) if v.len() == 2 => Some((u128::from(v[0] as u64) << 64) | u128::from(v[1] as u64)),
+        _ => None,
+    }
 }
 
 /// The UUID the plane's fake player acts as (GridNode.getOwningPlayerProfileId): its owner's, else AE2's

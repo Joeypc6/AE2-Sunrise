@@ -82,6 +82,124 @@ pub(crate) fn next_plot(host: &dyn ServerHost) -> i32 {
     last + 1
 }
 
+/// SpatialStoragePlot's record, kept with the world (`data/ae2_spatial_plot_info.json`, as SpatialStoragePlotManager
+/// saves its plots): the plot's size, the owner of the port that last filled it, and that transition.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PlotInfo {
+    pub(crate) size: [i32; 3],
+    pub(crate) owner: Option<u128>,
+    pub(crate) last: Option<Transition>,
+}
+
+/// TransitionInfo: the source level and box of the last transition into a plot, and when (Unix milliseconds).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Transition {
+    pub(crate) dim: String,
+    pub(crate) min: Pos,
+    pub(crate) max: Pos,
+    pub(crate) time: u64,
+}
+
+fn plot_info_file(host: &dyn ServerHost) -> Option<std::path::PathBuf> {
+    Some(host.world_dir()?.join("data").join("ae2_spatial_plot_info.json"))
+}
+
+fn pos_json(p: Pos) -> mod_api::serde_json::Value {
+    mod_api::serde_json::json!([p[0], p[1], p[2]])
+}
+
+fn json_pos(v: Option<&mod_api::serde_json::Value>) -> Option<Pos> {
+    let a = v?.as_array()?;
+    let n = |i: usize| a.get(i).and_then(|x| x.as_i64()).map(|x| x as i32);
+    Some([n(0)?, n(1)?, n(2)?])
+}
+
+/// The plots' records from a saved document.
+pub(crate) fn plot_infos_from(text: &str) -> std::collections::BTreeMap<i32, PlotInfo> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(doc) = mod_api::serde_json::from_str::<mod_api::serde_json::Value>(text) else { return out };
+    let Some(plots) = doc.as_object() else { return out };
+    for (id, v) in plots {
+        let Ok(id) = id.parse::<i32>() else { continue };
+        let owner = v.get("owner").and_then(|o| o.as_str()).and_then(|s| u128::from_str_radix(s, 16).ok());
+        let last = v.get("last").and_then(|l| {
+            Some(Transition {
+                dim: l.get("dim")?.as_str()?.to_owned(),
+                min: json_pos(l.get("min"))?,
+                max: json_pos(l.get("max"))?,
+                time: l.get("time")?.as_u64()?,
+            })
+        });
+        out.insert(id, PlotInfo { size: json_pos(v.get("size")).unwrap_or([0, 0, 0]), owner, last });
+    }
+    out
+}
+
+/// The plots' records as a saved document.
+pub(crate) fn plot_infos_text(plots: &std::collections::BTreeMap<i32, PlotInfo>) -> String {
+    let mut doc = mod_api::serde_json::Map::new();
+    for (id, info) in plots {
+        let mut v = mod_api::serde_json::Map::new();
+        v.insert("size".to_owned(), pos_json(info.size));
+        if let Some(o) = info.owner {
+            v.insert("owner".to_owned(), mod_api::serde_json::Value::from(format!("{o:032x}")));
+        }
+        if let Some(l) = &info.last {
+            v.insert(
+                "last".to_owned(),
+                mod_api::serde_json::json!({"dim": l.dim, "min": pos_json(l.min), "max": pos_json(l.max), "time": l.time}),
+            );
+        }
+        doc.insert(id.to_string(), mod_api::serde_json::Value::Object(v));
+    }
+    mod_api::serde_json::to_string_pretty(&mod_api::serde_json::Value::Object(doc)).unwrap_or_default()
+}
+
+/// The world's plot records (none in a world without them).
+pub(crate) fn plot_infos(host: &dyn ServerHost) -> std::collections::BTreeMap<i32, PlotInfo> {
+    plot_info_file(host).and_then(|f| std::fs::read_to_string(f).ok()).map(|t| plot_infos_from(&t)).unwrap_or_default()
+}
+
+/// SpatialStoragePlot.setLastTransition (and its size and owner, as allocatePlot sets them): noted at a transition.
+fn note_transition(host: &dyn ServerHost, plot: i32, size: [i32; 3], owner: Option<u128>, dim: &str, lo: Pos, hi: Pos) {
+    let Some(file) = plot_info_file(host) else { return };
+    let mut plots = plot_infos(host);
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let info = plots.entry(plot).or_default();
+    info.size = size;
+    if owner.is_some() {
+        info.owner = owner;
+    }
+    info.last = Some(Transition { dim: dim.to_owned(), min: lo, max: hi, time });
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, plot_infos_text(&plots));
+}
+
+/// Instant.toString for Unix milliseconds: `2026-11-28T00:30:12.345Z` (UTC, ISO-8601).
+pub(crate) fn iso_instant(ms: u64) -> String {
+    let (secs, milli) = ((ms / 1000) as i64, ms % 1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (h, mi, s) = (rem / 3600, rem % 3600 / 60, rem % 60);
+    if milli == 0 { format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z") } else { format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{milli:03}Z") }
+}
+
+/// ChunkPos(origin).getRegionX/Z: the region file a plot's origin is in.
+pub(crate) fn region_file(origin: Pos) -> String {
+    format!("r.{}.{}.mca", (origin[0] >> 4) >> 5, (origin[2] >> 4) >> 5)
+}
+
 /// polish: the last plot id given out (0 for none), for `/ae2 spatial`.
 pub(crate) fn last_plot(host: &dyn ServerHost) -> i32 {
     let Some(dir) = host.world_dir() else { return 0 };
@@ -513,6 +631,8 @@ fn start(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos
         refuse!("the swap of {lo:?} {size:?} with plot {plot} failed");
     }
     crate::net::extract_power(dim, pos, need);
+    let owner = be.data(&*host).as_ref().and_then(crate::planes::owner_in);
+    note_transition(&*host, plot, size, owner, dim, lo, hi);
     crate::cells::edit_custom_data(&mut cell, |d| {
         d.insert(java("ae2:spatial_size"), Tag::IntArray(size.to_vec()));
     });
@@ -729,5 +849,33 @@ mod tests {
         assert_eq!(tel_destination([99.0, 75.0, 103.0], from, to, size), [8.5, 65.5, 10.5]);
         // A 1-wide box has one place on that axis.
         assert_eq!(tel_destination([0.2, 0.0, 0.0], [0, 0, 0], [8, 64, 8], [1, 1, 1]), [8.5, 64.5, 8.5]);
+    }
+}
+
+#[cfg(test)]
+mod plot_info_tests {
+    use super::*;
+
+    #[test]
+    fn plot_records_round_trip() {
+        let mut plots = std::collections::BTreeMap::new();
+        plots.insert(
+            3,
+            PlotInfo {
+                size: [3, 4, 5],
+                owner: Some(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
+                last: Some(Transition { dim: "minecraft:overworld".into(), min: [-6, 64, 2], max: [-4, 67, 6], time: 1_795_800_000_123 }),
+            },
+        );
+        plots.insert(4, PlotInfo { size: [2, 2, 2], owner: None, last: None });
+        assert_eq!(plot_infos_from(&plot_infos_text(&plots)), plots);
+    }
+
+    #[test]
+    fn instants_and_region_files_are_javas() {
+        assert_eq!(iso_instant(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso_instant(1_795_800_012_345), "2026-11-27T17:20:12.345Z");
+        assert_eq!(region_file([8, 64, 8]), "r.0.0.mca");
+        assert_eq!(region_file([-1, 64, 600]), "r.-1.1.mca");
     }
 }
