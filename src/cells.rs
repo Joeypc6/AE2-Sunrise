@@ -27,12 +27,16 @@ static IDS: OnceLock<ItemIds> = OnceLock::new();
 
 /// The item ids, read once from the host (any hook with a host calls this before the maps are needed).
 pub(crate) fn ids(host: &dyn Host) -> &'static ItemIds {
-    IDS.get_or_init(|| {
+    let ids = IDS.get_or_init(|| {
         let keys = host.item_keys();
         let by_id: HashMap<String, ItemKey> = keys.into_iter().filter_map(|k| Some((k.id(host)?.to_owned(), k))).collect();
         let by_key = by_id.iter().map(|(i, k)| (*k, i.clone())).collect();
         ItemIds { by_id, by_key }
-    })
+    });
+    if BUCKETS.get().is_none() && !ids.by_id.is_empty() {
+        read_buckets(host, ids);
+    }
+    ids
 }
 
 /// An item's id ("" before the maps are made: only `menu_slot_rules`, which has no host, can see that).
@@ -129,8 +133,41 @@ pub(crate) fn key_from_string(s: &str) -> Option<AeKey> {
     Some(AeKey::item(id, parts.next().unwrap_or(""), damage, max))
 }
 
-/// The bucket a fluid goes in and out of a terminal with (AE2 Fabric: the fluid's own bucket item).
+/// The game's buckets both ways (`Fluid.getBucket`, `BucketItem.content`), read once from the host with the item ids.
+struct Buckets {
+    of_fluid: HashMap<String, String>,
+    fluid_of: HashMap<String, String>,
+}
+
+static BUCKETS: OnceLock<Buckets> = OnceLock::new();
+
+/// Reads the game's bucket tables (`ids` calls it): every item that is a filled bucket, and its fluid's bucket.
+fn read_buckets(host: &dyn Host, ids: &ItemIds) {
+    BUCKETS.get_or_init(|| {
+        let states = host.block_states();
+        let (mut of_fluid, mut fluid_of) = (HashMap::new(), HashMap::new());
+        for (id, key) in &ids.by_id {
+            let Some(fluid) = key.bucket_fluid(&states) else { continue };
+            // No key-to-name read is public: the fluid's name is the candidate the game resolves to that key
+            // (vanilla's two, then the bucket's id less `_bucket`, as a world fluid's generated bucket is named).
+            let base = id.strip_suffix("_bucket").unwrap_or(id);
+            let candidates = ["minecraft:water", "minecraft:lava", base];
+            let Some(name) = candidates.into_iter().find(|c| host.fluid_key(c) == Some(fluid)).map(str::to_owned) else { continue };
+            if let Some(b) = fluid.bucket(&states).and_then(|b| ids.by_key.get(&b)) {
+                of_fluid.insert(name.clone(), b.clone());
+            }
+            fluid_of.insert(id.clone(), name);
+        }
+        Buckets { of_fluid, fluid_of }
+    });
+}
+
+/// The bucket a fluid goes in and out of a terminal with (`Fluid.getBucket`); "" for a fluid with none. Without the
+/// game's tables (unit tests), vanilla's buckets and a mod fluid's generated `<id>_bucket`.
 pub(crate) fn fluid_bucket(fluid: &str) -> String {
+    if let Some(b) = BUCKETS.get() {
+        return b.of_fluid.get(fluid).cloned().unwrap_or_default();
+    }
     match fluid {
         "minecraft:water" => "minecraft:water_bucket".to_owned(),
         "minecraft:lava" => "minecraft:lava_bucket".to_owned(),
@@ -138,8 +175,11 @@ pub(crate) fn fluid_bucket(fluid: &str) -> String {
     }
 }
 
-/// The fluid a filled bucket holds.
+/// The fluid a filled bucket holds (`BucketItem.content`); none for the empty bucket, milk and anything else.
 pub(crate) fn bucket_fluid(item: &str) -> Option<String> {
+    if let Some(b) = BUCKETS.get() {
+        return b.fluid_of.get(item).cloned();
+    }
     match item {
         "minecraft:water_bucket" => Some("minecraft:water".to_owned()),
         "minecraft:lava_bucket" => Some("minecraft:lava".to_owned()),

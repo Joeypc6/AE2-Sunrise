@@ -8,6 +8,7 @@
 //! the lines to say.
 
 use crate::util::*;
+use mod_api::text::{TextClick, TextStyle};
 use mod_api::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -306,9 +307,11 @@ fn spatial(
                 let o = crate::spatial::plot_origin(p);
                 let s = info(p).size;
                 let info_link = Text::translate("chat.ae2.Plot", Vec::new())
-                    .append(Text::literal(format!(" #{p}")));
+                    .append(Text::literal(format!(" #{p}")))
+                    .with_style(command_link(&format!("/ae2 spatial info {p}"), "ClickToShowDetails"));
                 let tp_link = Text::translate("chat.ae2.Origin", Vec::new())
-                    .append(Text::literal(format!(": {},{},{}", o[0], o[1], o[2])));
+                    .append(Text::literal(format!(": {},{},{}", o[0], o[1], o[2])))
+                    .with_style(command_link(&format!("/ae2 spatial tp {p}"), "ClickToTeleport"));
                 let line = Text::literal("")
                     .append(info_link)
                     .append(Text::literal(" "))
@@ -335,12 +338,15 @@ fn spatial(
             key_value(
                 host,
                 "Origin",
-                Text::literal(format!("{},{},{}", o[0], o[1], o[2])),
+                Text::literal(format!("{},{},{}", o[0], o[1], o[2])).with_style(command_link(&tp_command(crate::spatial::DIMENSION, o), "ClickToTeleport")),
             );
             key_value(host, "RegionFile", Text::literal(crate::spatial::region_file(o)));
             match &i.last {
                 Some(l) => {
-                    let _ = host.commands().feedback(Text::translate("chat.ae2.LastTransition", Vec::new()), true);
+                    let mut header = TextStyle::default();
+                    header.underlined = Some(true);
+                    header.bold = Some(true);
+                    let _ = host.commands().feedback(Text::translate("chat.ae2.LastTransition", Vec::new()).with_style(header), true);
                     let link = Text::translate(
                         "chat.ae2.SourceLink",
                         vec![
@@ -348,7 +354,8 @@ fn spatial(
                             Text::literal(format!("{},{},{}", l.min[0], l.min[1], l.min[2])),
                             Text::literal(format!("{},{},{}", l.max[0], l.max[1], l.max[2])),
                         ],
-                    );
+                    )
+                    .with_style(command_link(&tp_command(&l.dim, [l.min[0], l.min[1] + 1, l.min[2]]), "ClickToTeleport"));
                     key_value(host, "Source", link);
                     key_value(host, "When", Text::literal(crate::spatial::iso_instant(l.time)));
                 }
@@ -423,10 +430,20 @@ fn run_as(host: &mut dyn ServerHost, player: Option<PlayerRef>, command: &str) {
     let _ = host.commands().run_command(&line);
 }
 
+/// SpatialStorageCommand.makeCommandLink: runs `command` on a click, `tooltip` (a PlayerMessages key) on hover.
+fn command_link(command: &str, tooltip: &str) -> TextStyle {
+    let mut s = TextStyle::default();
+    s.click = Some(TextClick::RunCommand(command.to_owned()));
+    s.hover = Some(TextHover::Text(Box::new(Text::translate(format!("chat.ae2.{tooltip}"), Vec::new()))));
+    s.underlined = Some(true);
+    s
+}
+
 /// SpatialStorageCommand.sendKeyValuePair: "Label: value", the label bold.
 fn key_value(host: &mut dyn ServerHost, label: &str, value: Text) {
-    // Java's label is bold and its links click and hover; `TextStyle` isn't exported to mods on this base.
-    let line = Text::translate(format!("chat.ae2.{label}"), Vec::new()).append(Text::literal(": ")).append(value);
+    let mut bold = TextStyle::default();
+    bold.bold = Some(true);
+    let line = Text::translate(format!("chat.ae2.{label}"), Vec::new()).append(Text::literal(": ")).with_style(bold).append(value);
     let _ = host.commands().feedback(line, true);
 }
 
