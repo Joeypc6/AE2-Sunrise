@@ -350,11 +350,24 @@ pub(crate) fn cell_config(stack: &ItemStack) -> Vec<AeKey> {
     }
 }
 
-pub(crate) fn cell_cards(stack: &ItemStack) -> Vec<String> {
+/// The item's upgrade cards, slot by slot as saved: "" for an empty slot between cards (Java's upgrade inventory keeps
+/// a card in its slot), none past the last card.
+pub(crate) fn card_slots(stack: &ItemStack) -> Vec<String> {
     match custom_data(stack).and_then(|d| d.get(&java("ae2:upgrades"))) {
         Some(Tag::List(cards)) => cards.iter().filter_map(|t| if let Tag::String(s) = t { Some(s.to_string_lossy()) } else { None }).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The item's upgrade cards (the empty slots between them left out).
+pub(crate) fn cell_cards(stack: &ItemStack) -> Vec<String> {
+    card_slots(stack).into_iter().filter(|c| !c.is_empty()).collect()
+}
+
+/// Cards slot by slot for saving: an empty slot "", the empty slots after the last card dropped.
+pub(crate) fn cards_to_save(slots: &[Option<String>]) -> Vec<String> {
+    let last = slots.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+    slots[..last].iter().map(|c| c.clone().unwrap_or_default()).collect()
 }
 
 pub(crate) fn cell_upgrades(stack: &ItemStack) -> CellUpgrades {
@@ -469,4 +482,17 @@ pub(crate) fn cell_tooltip(stack: &ItemStack) -> Vec<String> {
         out.push(format!("§7{}", if cell_upgrades(stack).inverter { "Partitioned - Blacklisted" } else { "Partitioned - Whitelisted" }));
     }
     out
+}
+
+#[cfg(test)]
+mod card_slot_tests {
+    use super::cards_to_save;
+
+    #[test]
+    fn a_gap_between_cards_is_kept_and_trailing_slots_dropped() {
+        let s = |c: &str| Some(c.to_owned());
+        assert_eq!(cards_to_save(&[None, s("ae2:energy_card"), None]), vec!["".to_owned(), "ae2:energy_card".to_owned()]);
+        assert_eq!(cards_to_save(&[s("ae2:energy_card"), None]), vec!["ae2:energy_card".to_owned()]);
+        assert!(cards_to_save(&[None, None]).is_empty());
+    }
 }

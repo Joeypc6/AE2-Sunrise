@@ -596,8 +596,9 @@ fn slots_of(host: &dyn Host, kind: Kind, stack: &ItemStack) -> Vec<Option<ItemSt
         Kind::Toolbox => crate::toolbox::items_of(host, stack),
         _ => Vec::new(),
     };
-    let cards = cell_cards(stack);
-    out.extend((0..kind.card_slots()).map(|i| cards.get(i).and_then(|c| new_stack(host, c, 1))));
+    // Each card in its own slot, as UpgradeInventory saves them.
+    let cards = card_slots(stack);
+    out.extend((0..kind.card_slots()).map(|i| cards.get(i).filter(|c| !c.is_empty()).and_then(|c| new_stack(host, c, 1))));
     out
 }
 
@@ -960,13 +961,13 @@ fn slots_changed(host: &mut dyn ServerHost, player: u128, menu: &str, read: &dyn
     let Some(stack) = held(host, player, &s) else { return };
     let kind = s.kind;
     let own: Vec<Option<ItemStack>> = (0..kind.own_slots()).map(read).collect();
-    let cards: Vec<String> = (kind.own_slots()..kind.slots()).filter_map(read).map(|c| sid(&c).to_owned()).collect();
+    let cards = cards_to_save(&(kind.own_slots()..kind.slots()).map(|i| read(i).map(|c| sid(&c).to_owned())).collect::<Vec<_>>());
     let tag = match kind {
         Kind::WirelessCrafting => (grid_of(&*host, &stack) != own).then(|| grid_tag(&*host, &own)),
         Kind::Toolbox => (crate::toolbox::items_of(&*host, &stack) != own).then(|| crate::toolbox::toolbox_tag(&*host, &own)),
         _ => None,
     };
-    let new_cards = kind.card_slots() > 0 && cell_cards(&stack) != cards;
+    let new_cards = kind.card_slots() > 0 && card_slots(&stack) != cards;
     if tag.is_none() && !new_cards {
         return;
     }
