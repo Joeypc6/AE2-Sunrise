@@ -418,9 +418,6 @@ pub(crate) fn fluid_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<&'sta
 /// 60 ticks tries it with what lies within a block of it; the others are used up one each, the result appears.
 /// `ticks`: how many ticks this call stands for (1 from the entity's own tick, 5 from the scan).
 pub(crate) fn item_entity_tick(host: &mut dyn ServerHost, dimension: &str, id: u32, ticks: u32) {
-    if id % 40 == 0 {
-        debug(&format!("transform: item tick {id} found {}", host.entity(id).is_some()));
-    }
     let Some(entity) = host.entity(id) else { return };
     let item = ItemEntityRef::new(entity);
     let Some(stack) = item.stack_owned(&*host) else { return };

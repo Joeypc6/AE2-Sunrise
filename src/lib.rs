@@ -14,6 +14,7 @@
 #![allow(dead_code)]
 
 mod commands_menu;
+mod perf;
 mod autocraft;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
@@ -467,12 +468,14 @@ impl Hooks for Mod {
     /// fixF: the cells other levels wrote for this level's drives and chests go onto them before anything here uses
     /// them (`storage::flush_held`).
     fn level_tick_pre(&self, host: HostSide, event: &mut LevelTickPreEvent) {
+        let _perf = crate::perf::span(crate::perf::K::LevelPre);
         if let HostSide::Server(host) = host {
             storage::flush_held(host, event.level);
         }
     }
 
     fn level_tick_post(&self, host: HostSide, event: &mut LevelTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::LevelPost);
         if let HostSide::Server(host) = host {
             // polish: `/ae2 tickmonitor` times AE2's level tick.
             let timer = commands::monitoring().then(std::time::Instant::now);
@@ -502,6 +505,9 @@ impl Hooks for Mod {
             dev_tools::level_tick(host, event.level); // F15
             if let Some(t) = timer {
                 commands::tick_timed(t.elapsed().as_nanos() as u64);
+            }
+            if dim == "minecraft:overworld" {
+                crate::perf::tick();
             }
         }
     }
@@ -613,9 +619,11 @@ impl Hooks for Mod {
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::Geometry);
         bus::draw_outline(host, event.draw);
         // [blocks] The spatial anchors' overlay.
         anchor::draw_overlay(host, event.draw);
+        crate::perf::frame();
     }
 
     /// PlayerContainerEvent.Close (AE2's menus' `removed`): a block's menu (a terminal, a drive, a hosted part's) ends
@@ -649,6 +657,7 @@ impl Hooks for Mod {
     }
 
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::PlayerTick);
         if let HostSide::Server(host) = host
             && let Some(player) = event.player.entity().uuid(host)
         {
@@ -727,6 +736,7 @@ impl Hooks for Mod {
     /// Items lying in water (AE2's in-world transformation).
     /// Told after each entity's own tick.
     fn entity_tick_post(&self, host: HostSide, event: &mut EntityTickPostEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::EntityTick);
         let HostSide::Server(host) = host else { return };
         world::POST_TICKS.store(true, std::sync::atomic::Ordering::Relaxed);
         if event.kind == "minecraft:item" || event.kind == "item" {
@@ -737,6 +747,7 @@ impl Hooks for Mod {
     // ---- Client
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::ClientTick);
         cells::ids(&*host);
         wireless::client_tick(host);
         screens::client_tick(host);
@@ -753,6 +764,7 @@ impl Hooks for Mod {
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::Gui);
         screens::gui_size(event.draw.size());
         // FinishedJobToast (not under F1).
         if host.hud_mode() == HudMode::AllVisible {
@@ -830,7 +842,7 @@ impl Hooks for Mod {
     }
 
     /// The crafting overlays (amount, plan) take the clicks while open; a click on a craftable entry opens them.
-    fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+    fn screen_mouse_button_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -876,6 +888,7 @@ impl Hooks for Mod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::Screen);
         if tool::is_open(host) {
             tool::draw(host, event.draw, event.screen);
             return;
@@ -894,7 +907,7 @@ impl Hooks for Mod {
         event.areas.extend(screens::extra_areas(host, event.screen));
     }
 
-    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+    fn screen_mouse_scrolled_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -909,14 +922,14 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
+    fn screen_mouse_dragged_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
         if access_term::dragged(host, event.screen) || screens::dragged(event.screen) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn screen_mouse_button_released_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
+    fn screen_mouse_button_released_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -926,7 +939,7 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+    fn screen_key_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -957,7 +970,7 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
+    fn screen_char_typed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }

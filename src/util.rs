@@ -122,11 +122,26 @@ pub(crate) fn set_prop(host: &mut dyn ServerHost, pos: Pos, key: &str, value: &s
 /// A debug line in `ae2-debug.log` in the game's folder, written only while a file `ae2-debug` is there (tests).
 pub(crate) fn debug(line: &str) {
     use std::io::Write;
-    if std::path::Path::new("ae2-debug").exists()
+    if debug_on()
         && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("ae2-debug.log")
     {
         let _ = writeln!(f, "{line}");
     }
+}
+
+/// Whether the `ae2-debug` flag file is in the game folder: looked up at most every 2 seconds (a file lookup on
+/// each line cost a file system call a frame on the hot paths that log).
+fn debug_on() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    static ON: AtomicBool = AtomicBool::new(false);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+    if now >= NEXT.load(Relaxed) {
+        NEXT.store(now + 2000, Relaxed);
+        ON.store(std::path::Path::new("ae2-debug").exists(), Relaxed);
+    }
+    ON.load(Relaxed)
 }
 
 /// The fork's `net_send_to_player` on Sunrise's raw payloads: the same bytes on the same channel (declared in

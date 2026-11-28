@@ -1054,6 +1054,10 @@ pub(crate) fn place_cable(host: &mut dyn ServerHost, stack: &ItemStack, player: 
     // CableBusBlock.getStateForPlacement: waterlogged in a water source.
     let water = level.block_state(&*host, at).and_then(|s| host.block_state_string(s)).is_some_and(|s| s == "minecraft:water[level=0]");
     let state = host.block_state_id(&format!("{CABLE_BUS}[light_level=0,waterlogged={water}]"))?;
+    // Java's BlockItem.canPlace (level.isUnobstructed): no cable into an entity standing there.
+    if matches!(level.is_unobstructed(&*host, at, state), Ok(false)) {
+        return None;
+    }
     let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
     if !matches!(level.set_block(host, at, state, flags), Ok(true)) {
         return None;
@@ -1998,6 +2002,11 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         draw.scale([(b[3] - b[0]) as f32, (b[4] - b[1]) as f32, (b[5] - b[2]) as f32]);
         let _ = crate::util::state_of(host, k, &[]).is_some_and(|s| draw.block(s));
         draw.pop();
+    }
+    // The parts and facades come from the state and block entity alone too: kept until either changes. Not with a
+    // monitor (its item's glint and animated models would stop).
+    if meshed && lights && !d.cell.parts.iter().flatten().any(|p| crate::monitors::is_monitor(p)) {
+        draw.keep();
     }
 }
 

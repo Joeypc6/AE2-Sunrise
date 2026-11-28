@@ -752,7 +752,9 @@ fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> b
     };
     if side != LogicalSide::Client {
         static SEEN: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        if SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(block.to_owned()) {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = seen.get_or_insert_with(Default::default);
+        if !seen.contains(block) && seen.insert(block.to_owned()) {
             crate::util::debug(&format!("ticks_on: {block} on the server"));
         }
     }
@@ -765,10 +767,12 @@ fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> b
 #[mod_api::sunrise_part]
 impl BlockEntityPart for Device {
     fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::BeClientTick);
         crate::effects::client_tick(event);
     }
 
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::BeTick);
         {
             static SEEN: std::sync::Mutex<Option<std::collections::HashSet<[i32; 3]>>> = std::sync::Mutex::new(None);
             if let Some(pos) = event.subject.with_view(|v| v.position())
@@ -877,6 +881,7 @@ impl BlockEntityPart for Device {
     }
 
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::BeSubmit);
         if crate::bus::is_cell_block(event.block) {
             crate::bus::submit(host, event);
             return;

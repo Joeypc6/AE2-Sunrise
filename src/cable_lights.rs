@@ -250,6 +250,7 @@ impl BlockEntityPart for SmartCable {
     }
 
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::BeSubmit);
         submit(host, event);
     }
 
