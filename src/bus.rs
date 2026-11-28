@@ -587,12 +587,14 @@ fn reporting_light(id: &str) -> Option<u32> {
     }
 }
 
-/// `BlockState.getLightBlock` as vanilla's default works it out: a solid render cube 15, a block skylight passes
-/// down 0, else 1.
+/// `BlockState.getLightBlock` (sunrise#6312 `light_dampening`); for a state it doesn't know, as vanilla's default works
+/// it out: a solid render cube 15, a block skylight passes down 0, else 1.
 fn light_block(host: &dyn Host, level: LevelRef, pos: Pos) -> u32 {
     let Some(state) = level.block_state(host, pos) else { return 0 };
     let states = host.block_states();
-    if states.is_solid_render(state).unwrap_or(false) {
+    if let Some(d) = states.light_dampening(state) {
+        u32::from(d)
+    } else if states.is_solid_render(state).unwrap_or(false) {
         15
     } else if states.propagates_skylight_down(state).unwrap_or(true) {
         0
