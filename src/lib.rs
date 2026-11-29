@@ -479,34 +479,36 @@ impl Hooks for Mod {
         if let HostSide::Server(host) = host {
             // polish: `/ae2 tickmonitor` times AE2's level tick.
             let timer = commands::monitoring().then(std::time::Instant::now);
-            screens::server_thread_here();
-            cells::ids(&*host);
-            net::level_tick(host, event.level);
-            bus::level_tick(host, event.level);
-            storage::level_tick(host, event.level);
+            { let _s = crate::perf::sub("thread_here"); screens::server_thread_here(); }
+            { let _s = crate::perf::sub("cells_ids"); cells::ids(&*host); }
+            { let _s = crate::perf::sub("net"); net::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("bus"); bus::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("storage"); storage::level_tick(host, event.level); }
             // The formation planes' uses that couldn't run where their items were taken (a player's turn).
-            planes::level_tick(host, event.level);
+            { let _s = crate::perf::sub("planes"); planes::level_tick(host, event.level); }
             let dim = host.dimension();
             let tick = net::with_net(dim, |n| n.tick);
-            world::transform_scan(host, event.level, dim, tick);
-            parts::level_tick(host, event.level);
-            spatial::level_tick(host, event.level);
-            autocraft::level_tick(host, event.level);
-            meteor::level_tick(host, event.level);
-            comparator::level_tick(host, event.level);
-            inscriber::export_pending(host, event.level);
-            craft_cards::level_tick(host, event.level);
-            paint::level_tick(host, event.level);
-            handtools::level_tick(host, tick);
-            misc_blocks::level_tick(host, event.level);
-            anchor::level_tick(host, event.level);
-            tiny_tnt::level_tick(host, event.level);
-            advancements::level_tick(host, event.level); // polish
-            dev_tools::level_tick(host, event.level); // F15
+            { let _s = crate::perf::sub("world"); world::transform_scan(host, event.level, dim, tick); }
+            { let _s = crate::perf::sub("parts"); parts::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("spatial"); spatial::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("autocraft"); autocraft::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("meteor"); meteor::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("comparator"); comparator::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("inscriber"); inscriber::export_pending(host, event.level); }
+            { let _s = crate::perf::sub("craft_cards"); craft_cards::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("paint"); paint::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("handtools"); handtools::level_tick(host, tick); }
+            { let _s = crate::perf::sub("misc_blocks"); misc_blocks::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("anchor"); anchor::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("tiny_tnt"); tiny_tnt::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("advancements"); advancements::level_tick(host, event.level); } // polish
+            { let _s = crate::perf::sub("dev_tools"); dev_tools::level_tick(host, event.level); } // F15
             if let Some(t) = timer {
                 commands::tick_timed(t.elapsed().as_nanos() as u64);
             }
             if dim == "minecraft:overworld" {
+                // After the span: the timing's own log line isn't AE2's tick.
+                drop(_perf);
                 crate::perf::tick();
             }
         }
@@ -619,10 +621,13 @@ impl Hooks for Mod {
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
-        let _perf = crate::perf::span(crate::perf::K::Geometry);
-        bus::draw_outline(host, event.draw);
-        // [blocks] The spatial anchors' overlay.
-        anchor::draw_overlay(host, event.draw);
+        {
+            let _perf = crate::perf::span(crate::perf::K::Geometry);
+            bus::draw_outline(host, event.draw);
+            // [blocks] The spatial anchors' overlay.
+            anchor::draw_overlay(host, event.draw);
+        }
+        // After the span: the timing's own log line isn't AE2's frame.
         crate::perf::frame();
     }
 
@@ -736,10 +741,14 @@ impl Hooks for Mod {
     /// Items lying in water (AE2's in-world transformation).
     /// Told after each entity's own tick.
     fn entity_tick_post(&self, host: HostSide, event: &mut EntityTickPostEvent<'_>) {
-        let _perf = crate::perf::span(crate::perf::K::EntityTick);
         let HostSide::Server(host) = host else { return };
         world::POST_TICKS.store(true, std::sync::atomic::Ordering::Relaxed);
+        if event.kind == "minecraft:tnt" {
+            let _perf = crate::perf::span(crate::perf::K::EntityTick);
+            tiny_tnt::tnt_ticked(host, event.dimension, event.entity);
+        }
         if event.kind == "minecraft:item" || event.kind == "item" {
+            let _perf = crate::perf::span(crate::perf::K::EntityTick);
             world::item_entity_tick(host, event.dimension, event.entity, 1);
         }
     }

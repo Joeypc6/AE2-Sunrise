@@ -569,75 +569,75 @@ impl BlockPart for Device {
 /// A device's logic for a tick on its fields: a block's own, or a hosted part's (`bus::tick`, at its node).
 pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
     let block = block.to_owned();
-    crate::wrench::apply_pending(&*host, pos, &block, fields);
-    crate::net::device_tick(host, pos, &block, fields);
+    { let _s = crate::perf::sub("wrench::apply_pending"); crate::wrench::apply_pending(&*host, pos, &block, fields); }
+    { let _s = crate::perf::sub("net::device_tick"); crate::net::device_tick(host, pos, &block, fields); }
 
         if crate::storage::is_holder(&block) {
-            crate::storage::holder_tick(host.dimension(), pos, &block, fields);
+            { let _s = crate::perf::sub("storage::holder_tick"); crate::storage::holder_tick(host.dimension(), pos, &block, fields); }
         }
         if crate::storage::is_terminal(&block) {
-            crate::storage::flush_insert_slot(host, pos, fields);
+            { let _s = crate::perf::sub("storage::flush_insert_slot"); crate::storage::flush_insert_slot(host, pos, fields); }
         }
         // enc: the encoder's amount dialog values and an encoded pattern put in its slot.
         if block == "ae2:pattern_encoding_terminal" {
-            crate::encoder::tick(host, pos, fields);
+            { let _s = crate::perf::sub("encoder::tick"); crate::encoder::tick(host, pos, fields); }
         }
         if crate::parts::kind(&block).is_some() {
-            crate::parts::tick(host, pos, &block, fields);
+            { let _s = crate::perf::sub("parts::tick"); crate::parts::tick(host, pos, &block, fields); }
         }
         if block == "ae2:spatial_io_port" {
-            crate::spatial::port_tick(host, pos, fields);
+            { let _s = crate::perf::sub("spatial::port_tick"); crate::spatial::port_tick(host, pos, fields); }
         }
         if crate::autocraft::is_provider(&block) {
-            crate::autocraft::provider_tick(host, pos, fields);
+            { let _s = crate::perf::sub("autocraft::provider_tick"); crate::autocraft::provider_tick(host, pos, fields); }
         }
         if crate::net::is_crafting(&block) {
-            crate::autocraft::crafting_tick(host, pos, &block, fields);
+            { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, &block, fields); }
         }
         if block == "ae2:molecular_assembler" {
-            crate::autocraft::assembler_tick(host, pos, fields);
+            { let _s = crate::perf::sub("autocraft::assembler_tick"); crate::autocraft::assembler_tick(host, pos, fields); }
         }
         if block == "ae2:charger" {
-            crate::world::charger_tick(host, pos, fields);
+            { let _s = crate::perf::sub("world::charger_tick"); crate::world::charger_tick(host, pos, fields); }
         }
         // polish: what the charger's and assembler's renderers draw, the accelerator's lit look.
-        crate::effects::device_looks(host, pos, &block, fields);
+        { let _s = crate::perf::sub("effects::device_looks"); crate::effects::device_looks(host, pos, &block, fields); }
         if block == "ae2:annihilation_plane" {
-            crate::planes::annihilation_tick(host, pos, fields);
+            { let _s = crate::perf::sub("planes::annihilation_tick"); crate::planes::annihilation_tick(host, pos, fields); }
         }
         // What the give-back queue holds for it: a formation plane's refunds, what a device `hold`s.
-        crate::planes::give_back_tick(host, pos);
+        { let _s = crate::perf::sub("planes::give_back_tick"); crate::planes::give_back_tick(host, pos); }
         if block == "ae2:growth_accelerator" {
-            crate::world::accelerator_tick(host, pos, fields);
+            { let _s = crate::perf::sub("world::accelerator_tick"); crate::world::accelerator_tick(host, pos, fields); }
         }
         if block == crate::wireless::WAP {
-            crate::wireless::wap_tick(host, pos, fields);
+            { let _s = crate::perf::sub("wireless::wap_tick"); crate::wireless::wap_tick(host, pos, fields); }
         }
         if block == crate::generators::VIBRATION {
-            crate::generators::vibration_tick(host, pos, fields);
+            { let _s = crate::perf::sub("generators::vibration_tick"); crate::generators::vibration_tick(host, pos, fields); }
         }
         if block == crate::generators::RESONANCE {
-            crate::generators::resonance_tick(host, pos, fields);
+            { let _s = crate::perf::sub("generators::resonance_tick"); crate::generators::resonance_tick(host, pos, fields); }
         }
         if block == "ae2:chest" {
-            crate::me_chest::chest_tick(host, pos, fields);
+            { let _s = crate::perf::sub("me_chest::chest_tick"); crate::me_chest::chest_tick(host, pos, fields); }
         }
-        crate::comparator::tick(host, pos, &block, fields);
+        { let _s = crate::perf::sub("comparator::tick"); crate::comparator::tick(host, pos, &block, fields); }
         // [blocks] Gap-list item 8: monitors.
         if crate::monitors::is_monitor(&block) {
-            crate::monitors::tick(host, pos, fields);
+            { let _s = crate::perf::sub("monitors::tick"); crate::monitors::tick(host, pos, fields); }
         }
         if crate::links::is_toggle(&block) {
-            crate::links::toggle_tick(host, pos, &block);
+            { let _s = crate::perf::sub("links::toggle_tick"); crate::links::toggle_tick(host, pos, &block); }
         }
         if crate::qnb::is_qnb(&block) {
-            crate::qnb::tick(host, pos, &block, fields);
+            { let _s = crate::perf::sub("qnb::tick"); crate::qnb::tick(host, pos, &block, fields); }
         }
         if block == crate::anchor::ANCHOR {
-            crate::anchor::tick(host, pos, fields);
+            { let _s = crate::perf::sub("anchor::tick"); crate::anchor::tick(host, pos, fields); }
         }
         if crate::machines::is_machine(&block) {
-            crate::machines::tick(host, pos, &block, fields);
+            { let _s = crate::perf::sub("machines::tick"); crate::machines::tick(host, pos, &block, fields); }
         }
 }
 
@@ -787,12 +787,16 @@ impl BlockEntityPart for Device {
             return;
         }
         // The entity's fields as they are, worked on as before and written back where they changed.
+        let fields_span = crate::perf::sub("be_fields");
         let Some((pos, handle, before)) = event.subject.with_view(|v| (v.position(), v.handle(), tick_fields(&v))) else { return };
         let mut fields = before.clone();
+        drop(fields_span);
+        let _run_span = crate::perf::sub("be_run");
         {
             let host = event.subject.host();
             let Some(level) = here(host) else { return };
             if level.block(&*host, pos).is_some_and(|b| crate::bus::is_cell_block(b.id(&*host).unwrap_or_default())) {
+                let _s = crate::perf::sub("bus::tick");
                 crate::bus::tick(host, pos, &mut fields);
             } else {
                 let block = crate::net::block_id(host, level, pos);

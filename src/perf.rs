@@ -99,8 +99,45 @@ fn end(side: usize, every: u64) {
             line += &format!(" {} {:.4} ms ({:.1} calls)", NAMES[k], ns as f64 / n as f64 / 1e6, calls as f64 / n as f64);
         }
     }
+    if side == 1 {
+        line += " | parts:";
+        line += &subs_line(n);
+    }
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("ae2-perf.log") {
         let _ = writeln!(f, "{line}");
     }
+}
+
+/// A named part of a hook (not added to the frame's or tick's sum, which the hook's own span holds): listed after
+/// the hooks on the server's line as `name mean (calls)`, per tick.
+pub(crate) struct Sub(&'static str, Option<Instant>);
+
+pub(crate) fn sub(name: &'static str) -> Sub {
+    Sub(name, on().then(Instant::now))
+}
+
+static SUBS: std::sync::Mutex<Vec<(&'static str, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+impl Drop for Sub {
+    fn drop(&mut self) {
+        if let Some(t) = self.1 {
+            let ns = t.elapsed().as_nanos() as u64;
+            let mut subs = SUBS.lock().unwrap_or_else(|e| e.into_inner());
+            match subs.iter_mut().find(|s| s.0 == self.0) {
+                Some(s) => {
+                    s.1 += ns;
+                    s.2 += 1;
+                }
+                None => subs.push((self.0, ns, 1)),
+            }
+        }
+    }
+}
+
+fn subs_line(n: u64) -> String {
+    let mut subs = SUBS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v: Vec<_> = subs.drain(..).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.iter().take(20).map(|(name, ns, c)| format!(" {name} {:.4} ({:.1})", *ns as f64 / n as f64 / 1e6, *c as f64 / n as f64)).collect()
 }

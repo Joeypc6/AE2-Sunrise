@@ -418,14 +418,36 @@ pub(crate) fn fluid_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<&'sta
 /// 60 ticks tries it with what lies within a block of it; the others are used up one each, the result appears.
 /// `ticks`: how many ticks this call stands for (1 from the entity's own tick, 5 from the scan).
 pub(crate) fn item_entity_tick(host: &mut dyn ServerHost, dimension: &str, id: u32, ticks: u32) {
+    // Most items start no recipe: one that doesn't is looked at again 20 of its ticks later (an entity id is unique
+    // across levels), so a lying item costs a map lookup a tick, not a read of the game's entity.
+    static SKIP: Mutex<Option<HashMap<u32, u8>>> = Mutex::new(None);
+    {
+        let mut skip = SKIP.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = skip.get_or_insert_with(HashMap::new);
+        if let Some(n) = skip.get_mut(&id) {
+            if *n > 1 {
+                *n -= 1;
+                return;
+            }
+            skip.remove(&id);
+        }
+    }
     let Some(entity) = host.entity(id) else { return };
     let item = ItemEntityRef::new(entity);
-    let Some(stack) = item.stack_owned(&*host) else { return };
-    let name = sid(&stack).to_owned();
-    let starts = with_transforms(&*host, |all| all.iter().any(|t| t.fluid.is_some() && t.ingredients.first().is_some_and(|i| i.contains(&name))));
-    if !starts {
+    // Read in place (no copy of the stack, no name owned).
+    let Some(key) = item.with_stack(&*host, |v| v.item()) else { return };
+    let item_id = crate::cells::key_id(key);
+    if !with_transforms(&*host, |all| all.iter().any(|t| t.fluid.is_some() && t.ingredients.first().is_some_and(|i| i.contains(item_id)))) {
+        let mut skip = SKIP.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = skip.get_or_insert_with(HashMap::new);
+        if skip.len() > 8192 {
+            skip.clear();
+        }
+        skip.insert(id, 20);
         return;
     }
+    let Some(stack) = item.stack_owned(&*host) else { return };
+    let name = sid(&stack).to_owned();
     if id % 20 == 0 {
         debug(&format!("transform: candidate {name}"));
     }

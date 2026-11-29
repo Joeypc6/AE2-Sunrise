@@ -796,20 +796,26 @@ pub(crate) fn idle(nbt: &Compound) -> bool {
 pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     let Some(level) = here(&*host) else { return };
     let dim = host.dimension();
+    let read_span = crate::perf::sub("bus.read");
     let c = read_cell(&fields.nbt);
     if c.cable.is_empty() {
         return;
     }
     with_cells(|t| t.insert((dim, pos), c.clone()));
+    drop(read_span);
     // [blocks] A cable anchor on a side makes the cell climbable (`misc_blocks::is_ladder`).
     crate::misc_blocks::note_cell(pos, &c.parts);
     let mut looks = Compound::new();
     for s in 0..6 {
         let Some(id) = c.parts[s].clone() else { continue };
         let vpos = hosted(pos, s);
+        let side_span = crate::perf::sub("bus.side_fields");
         let mut f = side_fields(fields, s);
+        drop(side_span);
         crate::devices::run_device(host, vpos, &id, &mut f);
+        let put_span = crate::perf::sub("bus.put_side");
         put_side(fields, s, f);
+        drop(put_span);
         let (_, mut online, mut active) = crate::net::device_state(dim, vpos);
         // [blocks] A toggle bus that is off shows off (ToggleBusPart.getStaticModels).
         if crate::links::is_toggle(&id) && !crate::links::toggle_enabled(dim, vpos) {
@@ -818,7 +824,16 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
         looks.insert(java(&format!("l{s}")), Tag::String(java(&format!("{}{}", u8::from(online), u8::from(active)))));
     }
     // The arms: a neighbour it joins (as a cable's), or a part's back.
-    let arms = arms_at(&*host, level, pos, &c);
+    // The arms and light read the neighbours: kept while no AE2 block changed and no network was worked out again
+    // (`net::generation`), read again at least every 4 ticks for what neither tells (a light P2P's far side).
+    let tick = crate::net::with_net(dim, |n| n.tick);
+    let generation = crate::net::generation();
+    let cached = with_look_cache(|m| {
+        m.get(&(dim, pos)).filter(|l| l.generation == generation && tick.wrapping_sub(l.tick) < 4 && l.cell == c).map(|l| (l.arms, l.light))
+    });
+    let arms_span = crate::perf::sub("bus.arms");
+    let arms = cached.map_or_else(|| arms_at(&*host, level, pos, &c), |(a, _)| a);
+    drop(arms_span);
     looks.insert(java("arms"), Tag::Long(i64::from(arms)));
     // Each side's channels (CablePart.getChannelsOnSide, 6 bits a side): the smart cable's lights on that arm.
     let ch = crate::net::side_channels_at(dim, pos);
@@ -831,15 +846,25 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     }
     // Its light and shapes follow its parts and arms (`refresh`, at the tick's end: a block entity's tick doesn't
     // change its own block).
-    let light = light_of(&*host, level, dim, pos, &c);
+    let light_span = crate::perf::sub("bus.light");
+    let light = cached.map_or_else(|| light_of(&*host, level, dim, pos, &c), |(_, l)| l);
+    drop(light_span);
+    if cached.is_none() {
+        with_look_cache(|m| {
+            if m.len() > 1 << 16 {
+                m.clear();
+            }
+            m.insert((dim, pos), LookCache { generation, tick, cell: c.clone(), arms, light });
+        });
+    }
     if !with_published(|p| p.get(&(dim, pos)).is_some_and(|(pc, pa, pl)| *pc == c && *pa == arms && *pl == light)) {
         queue_refresh(dim, pos);
     }
     // What its slots hold, for drops if it is removed some other way (an explosion, a command).
-    let slots: Vec<Option<ItemStack>> = fields.items.clone();
+    let _kept_span = crate::perf::sub("bus.kept");
     with_kept(|k| {
-        if k.get(&(dim, pos)) != Some(&slots) {
-            k.insert((dim, pos), slots);
+        if k.get(&(dim, pos)) != Some(&fields.items) {
+            k.insert((dim, pos), fields.items.clone());
         }
     });
 }
@@ -856,6 +881,21 @@ fn set_looks(nbt: &mut Compound, looks: Compound) -> bool {
 }
 
 static KEPT: Mutex<Option<HashMap<(&'static str, Pos), Vec<Option<ItemStack>>>>> = Mutex::new(None);
+
+struct LookCache {
+    generation: u64,
+    tick: u64,
+    cell: Cell,
+    arms: u32,
+    light: u32,
+}
+
+static LOOK_CACHE: Mutex<Option<HashMap<(&'static str, Pos), LookCache>>> = Mutex::new(None);
+
+fn with_look_cache<R>(f: impl FnOnce(&mut HashMap<(&'static str, Pos), LookCache>) -> R) -> R {
+    let mut g = LOOK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
 
 fn with_kept<R>(f: impl FnOnce(&mut HashMap<(&'static str, Pos), Vec<Option<ItemStack>>>) -> R) -> R {
     let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());

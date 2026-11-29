@@ -475,7 +475,15 @@ pub(crate) fn with_net<R>(dim: &'static str, f: impl FnOnce(&mut LevelNet) -> R)
     f(g.get_or_insert_with(HashMap::new).entry(dim).or_default())
 }
 
+/// Moves on every AE2 block change and every networks' rebuild: what the cable bus's cached looks are checked against.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn mark_dirty(dim: &'static str) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     DIRTY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(dim);
 }
 
@@ -823,6 +831,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         net.dirty = false;
         // Put back first: the walk's block writes can run hooks that read this level's state.
         let changes = rebuild(host, level, &mut net, tick);
+        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         NETS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(dim, net);
         apply_looks(host, level, dim, changes);
         return;

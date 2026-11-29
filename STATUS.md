@@ -1,0 +1,83 @@
+# AE2 on Sunrise: status
+
+Pin: `54595dff3166aa779944dc17346e130f90ec637d` (main 8207f6d6aa, rollup 264, plus the #6984 tick fix).
+Branch `one-to-one`. What is left for 1:1 with Java AE2 is in `HANDOFF-1TO1.md`.
+
+## Performance (budget: at most 0.1 ms per client frame and 0.1 ms per server tick, no hitch over 1 ms)
+
+**Verdict: the client is within budget. The server is over it (about 0.21-0.25 ms per tick in the test world).**
+
+### Method
+
+- World `AE2Cffe2`, a test rig: energy cell, drive, terminal, storage bus, monitor, wireless access point,
+  vibration chamber, cables and cable bus cells with parts. Measured from (2.5, 65, 37.5), looking at the rig.
+- The world has about 80-110 item entities left over from tests, and about 820 entities in all.
+- Offscreen, fully muted, peaceful, day and time frozen. Debug logging off (no `ae2-debug` file), as players run it.
+- **AE2's own time:** `perf.rs` (only with `AE2_PERF` in the game's environment). It times every AE2 hook and
+  writes `ae2-perf.log` every 1000 frames and every 200 server ticks: mean and worst per frame or tick, plus each
+  hook's and each part's share.
+  - This is the number used for the budget. The machine runs other sessions' builds and games, so with/without
+    wall-clock times vary more than the budget itself (below).
+- **With vs without AE2:**
+  - `sunrise-ctl bench 8` (twice) and `/tick query` (MSPT).
+  - Profile `ae2b264` (AE2 + Jade) against `ae2b264base` (Jade alone), the same world copied in.
+
+### Results (2026-11-29, pin 54595dff31)
+
+| | AE2's own time, mean | worst | budget |
+|---|---|---|---|
+| Client, per frame | 0.020 ms | 0.05 ms | met |
+| Server, per tick | 0.21-0.25 ms | 0.5-0.65 ms | over (mean) |
+
+| With vs without, same world | without AE2 | with AE2 |
+|---|---|---|
+| Frame CPU (bench 8) | 2.1 ms | 4.1 ms |
+| Server tick (`/tick query`) | 19.0 ms | 25.6 ms |
+
+- The with/without gap is mostly the engine drawing and ticking AE2's blocks, which are air without the mod.
+  - AE2's own hooks are 0.02 ms of that frame.
+  - Server-tick noise between baseline runs alone was 19-23 ms.
+- Startup is a real cost (game log, same machine and pin):
+
+  | | without AE2 | with AE2 |
+  |---|---|---|
+  | Resources loaded | 21.5 s | 36.1 s (`load items` 20.8 s → 32.3 s) |
+  | Block states | 35,723 | 148,810 |
+  | Player in the world (`wait-ready`) | 29 s | 85-116 s |
+
+  - Most of the added block states likely come from the generated `hz_fcb_*`/`hz_fcl_*` helper blocks: 653 and 64
+    of them showed up ticking. They stand in for APIs Sunrise lacks.
+  - The two worlds didn't open the same way: without AE2 the game first shows the missing-mod screen. So only the
+    resource lines compare like for like.
+  - Cutting the helper blocks is follow-up work.
+
+### Server tick breakdown (per tick, the latest run)
+
+- Block entity ticks, 0.13 ms for 3 ticking block entities:
+  - The cable bus cell with two parts: 0.05 ms, of which the parts' own ticks are 0.023 ms.
+  - Copying each block entity's fields for the tick: about 0.01 ms each.
+- Item entities in the world: 0.03 ms (about 110 items).
+- Level tick: 0.04 ms, the networks' pass 0.01 ms of that.
+
+### Fixed in this pass
+
+- `util::debug` looked up the `ae2-debug` file on every log line, a file system call per line on hot paths.
+  It now checks at most every 2 s.
+- No per-tick log lines. `ticks_on` no longer allocates a name on every call.
+- Tiny TNT scanned every entity's tags once a second: 1.4 ms spikes, 0.07 ms per tick on average.
+  A primed tiny TNT is now taken up on its own entity tick: 0.001 ms.
+- Item entities: the transform check reads the item in place, and an item that starts no recipe is looked at again
+  20 ticks later (0.11 ms down to 0.03 ms).
+- Cable bus cells: arms and light are kept while no AE2 block changed and no network was rebuilt (at most 4 ticks).
+  Parts and facades keep their draw like plain cables (monitors excepted).
+- Worst tick went from 2.3-2.7 ms (Tiny TNT scan, plus the network pass every second) down to 0.5-0.65 ms.
+
+### What is left to meet the server budget
+
+The port ticks every device and every part every tick: a field copy, about 30 checks, the cell's looks. Java's AE2
+puts idle grid nodes to sleep (`TickRates`, `TickingRequest.sleep`). Doing the same here is the remaining work:
+- a sleep or tick-rate per device and part;
+- one copy of the fields instead of two.
+
+That is a design change across `devices.rs`, `bus.rs` and `parts.rs`, not a tweak. Until it lands, a base with many
+devices costs about 0.03-0.05 ms per ticking device per tick.
