@@ -15,6 +15,7 @@
 
 mod commands_menu;
 mod perf;
+mod ticks;
 mod autocraft;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
@@ -114,6 +115,8 @@ const CELL_TINT: &str = "ae2:cell_status";
 struct FromClient(&'static str);
 impl IPayloadHandler for FromClient {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
+        // A screen's action may change a device's settings: sleeping devices (`ticks`) run on their next tick.
+        ticks::wake_all();
         let Ok(player) = cx.player() else { return Ok(()) };
         let player = player.uuid();
         let Ok(host) = cx.server_host() else { return Ok(()) };
@@ -635,7 +638,9 @@ impl Hooks for Mod {
     /// its record by its block, a menu a mod opened with no block by its window. AE2's clearGridOnClose (a terminal
     /// setting the player's client told the server): the crafting grid back into the network.
     fn player_container_close(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerCloseEvent<'_>) {
+        ticks::wake_all();
         let player = event.player.uuid();
+        sky_chest::closed(host, player);
         util::debug(&format!("container close: {:?} at {:?} window {:?}", event.menu_type, event.pos, event.menu.and_then(|m| m.container_id(&*host))));
         // A sub-menu's own close is its `menu_removed`'s (`submenu`); the host's menu closing as a sub-menu opens
         // keeps its record (the sub-menu's host, which it returns to).
@@ -656,6 +661,7 @@ impl Hooks for Mod {
 
     /// A sub-menu installed (its window, for the messages from its screen).
     fn player_container_open(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerOpenEvent<'_>) {
+        ticks::wake_all();
         let window = event.menu.and_then(|m| m.container_id(&*host));
         util::debug(&format!("container open: {:?} window {window:?}, {:?} slots", event.menu_type, event.menu.and_then(|m| m.slot_count(&*host))));
         submenu::container_open(event.player, event.menu_type, window);
@@ -676,7 +682,8 @@ impl Hooks for Mod {
         }
     }
 
-    fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+    fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        sky_chest::closed(host, event.player);
         wireless::logged_out(event.player);
         submenu::logged_out(event.player);
         handtools::logged_out(event.player);

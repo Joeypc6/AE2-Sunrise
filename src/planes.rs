@@ -798,6 +798,8 @@ pub(crate) fn settle_refunds(refunds: Vec<Refund>, key: &crate::core::AeKey, don
 pub(crate) fn queue_back(refunds: Vec<Refund>) {
     if !refunds.is_empty() {
         GIVE_BACK.lock().unwrap_or_else(|e| e.into_inner()).extend(refunds);
+        // A sleeping device (`ticks`) gives it back on its next tick.
+        crate::ticks::wake_all();
     }
 }
 

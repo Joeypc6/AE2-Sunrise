@@ -517,6 +517,8 @@ pub(crate) fn close(host: &mut dyn ServerHost, o: Opened, own: &mut Own<'_>) -> 
         if !wrote {
             debug(&format!("fixF: cell {d} {pos:?} slot {slot} held for its level's tick"));
         }
+        // `ticks`: a sleeping drive shows its cell's new state (its lights) on its next tick.
+        crate::ticks::wake(d, pos);
         with_store(|s| {
             after_write(&mut s.held, (d, pos, slot), stack, wrote);
             s.syncs.insert((d, pos));
@@ -866,6 +868,11 @@ pub(crate) fn opened(player: u128, window: Option<i32>, dim: &'static str, pos: 
         let opened_tick = s.tick;
         s.viewers.insert(player, Viewer { dim, pos, block: block.to_owned(), chest_term, window, remote: false, opened_tick, sent: Sent::default() });
     });
+}
+
+/// Whether a player has the screen of the block or part at `pos` open (`ticks`: it doesn't sleep then).
+pub(crate) fn viewed(dim: &'static str, pos: Pos) -> bool {
+    with_store(|s| s.viewers.values().any(|v| !v.remote && v.dim == dim && v.pos == pos))
 }
 
 /// A player opened a wireless terminal: they view the grid `pos` (an access point of it) is on, as `block`'s screen.

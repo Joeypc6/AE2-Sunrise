@@ -360,6 +360,23 @@ fn group<'a>(grids: &'a [GridInfo], g: &GridInfo) -> Vec<&'a GridInfo> {
 }
 
 /// [blocks] A power group's capacity and whether a creative energy cell is on it.
+/// `group_capacity`, kept per power root until the grids or a device change (each energy cell and each rebuild's
+/// cell looks asked it, a walk of the whole grid each: quadratic in the grid's size).
+fn group_capacity_c(
+    grids: &[GridInfo],
+    g: &GridInfo,
+    devices: &HashMap<Pos, (String, u64)>,
+    caps: &std::cell::RefCell<HashMap<Pos, (f64, bool)>>,
+) -> (f64, bool) {
+    let Some(root) = g.power_root() else { return group_capacity(grids, g, devices) };
+    if let Some(v) = caps.borrow().get(&root) {
+        return *v;
+    }
+    let v = group_capacity(grids, g, devices);
+    caps.borrow_mut().insert(root, v);
+    v
+}
+
 fn group_capacity(grids: &[GridInfo], g: &GridInfo, devices: &HashMap<Pos, (String, u64)>) -> (f64, bool) {
     let members = group(grids, g);
     let cap = members.iter().map(|m| grid_capacity(m, devices)).sum();
@@ -367,10 +384,73 @@ fn group_capacity(grids: &[GridInfo], g: &GridInfo, devices: &HashMap<Pos, (Stri
     (cap, creative)
 }
 
+/// Energy cells have no server ticker (Java's EnergyCellBlockEntity doesn't tick): the networks' pass reads a new
+/// cell's stored energy from its block entity and writes its share back (`write_store_shares`), and sets its
+/// comparator reading with its fill look (`apply_looks`).
+pub(crate) fn untickable_store(block: &str) -> bool {
+    matches!(block, "ae2:energy_cell" | "ae2:dense_energy_cell")
+}
+
+/// The networks' pass's new shares for the energy cells, onto their block entities (after the pass: a block entity
+/// write can run hooks that read this level's networks).
+fn write_store_shares(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
+    let pending: Vec<(Pos, f64)> = with_net(dim, |n| n.power_writes.iter().map(|(p, v)| (*p, *v)).collect());
+    for (p, share) in pending {
+        if !untickable_store(&block_id(&*host, level, p)) {
+            continue;
+        }
+        with_net(dim, |n| n.power_writes.remove(&p));
+        if let Some(be) = host.block_entity(level, p) {
+            let mut c = Compound::new();
+            set_internal_power(&mut c, share);
+            let _ = be.merge_data(host, c);
+        }
+    }
+}
+
+/// The last walk's result (`rebuild`): what a pass with no grid change works on.
+#[derive(Clone)]
+pub(crate) struct Topo {
+    starts: HashSet<Pos>,
+    blocks: HashMap<Pos, String>,
+    grids: Vec<GridInfo>,
+    grid_of: HashMap<Pos, usize>,
+    /// Each grid's idle draw from its nodes' kinds (what changes on its own is `dynamic_idle`).
+    base_idle: Vec<f64>,
+    walked: u64,
+}
+
+/// The part of a grid's idle draw that changes without a grid change: each drive's and chest's cells'
+/// (StorageCell.getIdleDrain), each access point's, each spatial anchor's for its chunks.
+fn dynamic_idle(host: &dyn ServerHost, level: LevelRef, dim: &'static str, nodes: &HashSet<Pos>, blocks: &HashMap<Pos, String>) -> f64 {
+    nodes
+        .iter()
+        .filter_map(|p| Some((*p, blocks.get(p)?)))
+        .map(|(p, b)| {
+            if crate::storage::is_holder(b) {
+                crate::storage::holder_idle(host, level, p, b)
+            } else if b == crate::wireless::WAP {
+                crate::wireless::wap_idle(host, level, p)
+            } else if b == crate::anchor::ANCHOR {
+                crate::anchor::idle(dim, p)
+            } else {
+                0.0
+            }
+        })
+        .sum()
+}
+
 /// One level's networks.
 #[derive(Default)]
 pub(crate) struct LevelNet {
+    /// The last walk (`rebuild`).
+    pub(crate) topo: Option<Topo>,
     pub(crate) tick: u64,
+    /// Each grid group's capacity and whether it has a creative cell, by power root (`group_capacity_c`); cleared
+    /// when the grids are worked out again or a device changes.
+    pub(crate) caps: std::cell::RefCell<HashMap<Pos, (f64, bool)>>,
+    /// Each grid group's links to other levels, by power root (`grid_power`); cleared with `caps`.
+    pub(crate) links_cache: std::cell::RefCell<HashMap<Pos, Vec<(&'static str, Pos)>>>,
     /// Device block entities seen ticking: block and tick.
     pub(crate) devices: HashMap<Pos, (String, u64)>,
     pub(crate) grids: Vec<GridInfo>,
@@ -484,6 +564,7 @@ pub(crate) fn generation() -> u64 {
 
 pub(crate) fn mark_dirty(dim: &'static str) {
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::ticks::wake_all();
     DIRTY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(dim);
 }
 
@@ -554,8 +635,14 @@ pub(crate) fn grid_power(dim: &'static str, pos: Pos) -> Option<(f64, f64)> {
     let (e, cap, links) = with_net(dim, |n| {
         let g = n.grids.get(*n.grid_of.get(&pos)?)?;
         let root = g.power_root()?;
-        let links: Vec<(&'static str, Pos)> = group(&n.grids, g).iter().flat_map(|m| m.xlinks.iter().copied()).collect();
-        Some((n.energy.get(&root).copied().unwrap_or(0.0), group_capacity(&n.grids, g, &n.devices).0, links))
+        // The group's links to other levels, kept with its capacity (each energy cell's comparator asks a tick).
+        let links = n
+            .links_cache
+            .borrow_mut()
+            .entry(root)
+            .or_insert_with(|| group(&n.grids, g).iter().flat_map(|m| m.xlinks.iter().copied()).collect())
+            .clone();
+        Some((n.energy.get(&root).copied().unwrap_or(0.0), group_capacity_c(&n.grids, g, &n.devices, &n.caps).0, links))
     })?;
     // fixA: with the grid's parts in other levels.
     if links.is_empty() {
@@ -569,7 +656,7 @@ pub(crate) fn grid_power(dim: &'static str, pos: Pos) -> Option<(f64, f64)> {
 pub(crate) fn inject_power(dim: &'static str, pos: Pos, ae: f64) -> f64 {
     let (went, links) = with_net(dim, |n| {
         let Some(g) = n.grid_of.get(&pos).and_then(|g| n.grids.get(*g)) else { return (0.0, Vec::new()) };
-        let cap = group_capacity(&n.grids, g, &n.devices).0;
+        let cap = group_capacity_c(&n.grids, g, &n.devices, &n.caps).0;
         let links: Vec<(&'static str, Pos)> = group(&n.grids, g).iter().flat_map(|m| m.xlinks.iter().copied()).collect();
         let Some(root) = g.power_root() else { return (0.0, Vec::new()) };
         let e = n.energy.entry(root).or_insert(0.0);
@@ -593,7 +680,7 @@ pub(crate) fn extract_power(dim: &'static str, pos: Pos, ae: f64) -> f64 {
             return (0.0, Vec::new());
         }
         let Some(root) = g.power_root() else { return (0.0, Vec::new()) };
-        let creative = group_capacity(&n.grids, g, &n.devices).1;
+        let creative = group_capacity_c(&n.grids, g, &n.devices, &n.caps).1;
         if creative {
             return (ae, Vec::new());
         }
@@ -637,7 +724,7 @@ pub(crate) fn remote_power(roots: &[(&'static str, Pos)]) -> (f64, f64, f64, boo
         with_net(d, |n| {
             out.0 += n.energy.get(root).copied().unwrap_or(0.0);
             if let Some(g) = n.grids.iter().find(|g| g.power_root() == Some(*root)) {
-                let (cap, creative) = group_capacity(&n.grids, g, &n.devices);
+                let (cap, creative) = group_capacity_c(&n.grids, g, &n.devices, &n.caps);
                 out.1 += cap;
                 out.3 |= creative;
             }
@@ -697,7 +784,7 @@ fn give_remote(roots: &[(&'static str, Pos)], ae: f64) -> f64 {
         }
         went += with_net(d, |n| {
             let Some(g) = n.grids.iter().find(|g| g.power_root() == Some(*root)) else { return 0.0 };
-            let cap = group_capacity(&n.grids, g, &n.devices).0;
+            let cap = group_capacity_c(&n.grids, g, &n.devices, &n.caps).0;
             let e = n.energy.entry(*root).or_insert(0.0);
             let put = (ae - went).min((cap - *e).max(0.0));
             *e += put;
@@ -749,6 +836,10 @@ pub(crate) fn device_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fiel
     let cap = store_capacity(block);
     let (grid, newly) = with_net(dim, |n| {
         let newly = n.devices.insert(pos, (block.to_owned(), n.tick)).is_none_or(|(b, _)| b != block);
+        if newly {
+            n.caps.borrow_mut().clear();
+            n.links_cache.borrow_mut().clear();
+        }
         if cap > 0.0 {
             if !n.node_power.contains_key(&pos) && !n.power_read.contains_key(&pos) {
                 n.power_read.insert(pos, internal_power(&fields.nbt));
@@ -828,12 +919,21 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         }
     }
     if tick % 20 == 0 || net.dirty || power_due(&mut net, tick) {
+        // A pass with nothing marked dirty (the second's power pass, a power change) works on the last walk's grids.
+        let full = net.dirty;
         net.dirty = false;
+        let powered_before = net.powered.clone();
         // Put back first: the walk's block writes can run hooks that read this level's state.
-        let changes = rebuild(host, level, &mut net, tick);
-        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let changes = rebuild(host, level, &mut net, tick, full);
+        // Sleeping devices and cached cable looks only follow a pass that changed something (a walk, a grid's power
+        // going or coming): a pass that changed nothing waking every device at once made a tick of them all.
+        if full || net.powered != powered_before {
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::ticks::wake_all();
+        }
         NETS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(dim, net);
         apply_looks(host, level, dim, changes);
+        write_store_shares(host, level, dim);
         return;
     }
     NETS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(dim, net);
@@ -999,11 +1099,32 @@ pub(crate) struct Looks {
 }
 
 /// The grids worked out again from every device seen in the last two seconds, and a second's power paid.
-fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick: u64) -> Looks {
+fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick: u64, full: bool) -> Looks {
     net.devices.retain(|_, (_, seen)| tick.saturating_sub(*seen) <= 40);
+    net.caps.borrow_mut().clear();
+    net.links_cache.borrow_mut().clear();
     let dim = host.dimension();
+    let rb_span = crate::perf::sub("rb.walk");
     // Reported external nodes start walks too (a conduit between devices with no AE2 cable).
     let starts: Vec<Pos> = net.devices.keys().copied().chain(expire_external(dim, tick)).collect();
+    // GridNode / PathingService: the walk runs on a grid change (a block, a part, a device seen or gone, a link: each
+    // marks the level dirty), not every second. A pass with nothing changed takes the last walk's grids and works
+    // out again only what changes on its own (each grid's idle draw: cells, access points, anchors). A small level
+    // (under 256 blocks) is walked every pass as before, a big one every minute too, for any change that marks nothing.
+    let start_set: HashSet<Pos> = starts.iter().copied().collect();
+    let stale = net.topo.as_ref().is_none_or(|t| t.blocks.len() < 256 || tick.saturating_sub(t.walked) >= 1200);
+    let cached = if full || stale { None } else { net.topo.take().filter(|t| t.starts == start_set) };
+    let (blocks, mut grids, grid_of) = if let Some(t) = cached {
+        let _cached_span = crate::perf::sub("rb.cached");
+        let mut grids = t.grids.clone();
+        for (g, base) in grids.iter_mut().zip(&t.base_idle) {
+            g.idle = base + dynamic_idle(&*host, level, dim, &g.nodes, &t.blocks);
+        }
+        let out = (t.blocks.clone(), grids, t.grid_of.clone());
+        net.topo = Some(t);
+        out
+    } else {
+    let mut base_idle: Vec<f64> = Vec::new();
     let mut blocks: HashMap<Pos, String> = HashMap::new();
     let mut graph = Network::new();
     let mut me_fronts: Vec<(Pos, Pos)> = Vec::new();
@@ -1069,6 +1190,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             }
         }
     }
+    drop(rb_span);
+    let rb_span = crate::perf::sub("rb.edges");
     let positions: Vec<Pos> = blocks.keys().copied().collect();
     for p in &positions {
         for q in crate::bus::edges(host, level, *p) {
@@ -1109,6 +1232,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             graph.connect(pack(*p), pack(*t));
         }
     }
+    drop(rb_span);
+    let rb_span = crate::perf::sub("rb.cpus");
     let by_id: HashMap<u64, Pos> = positions.iter().map(|p| (pack(*p), *p)).collect();
     // A CPU's blocks, and a spatial structure's pylons: one channel between them.
     {
@@ -1136,6 +1261,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             }
         }
     }
+    drop(rb_span);
+    let rb_span = crate::perf::sub("rb.grids");
     let mut grids = Vec::new();
     let mut grid_of = HashMap::new();
     // fixA: with a bridge to another level, the grids are worked out on the joint graph (`xlink::join`).
@@ -1166,11 +1293,9 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
         let nodes: HashSet<Pos> = g.nodes.iter().map(|n| by_id[n]).collect();
         let active: HashSet<Pos> = g.nodes.iter().filter(|n| g.is_active(**n, graph.kinds())).map(|n| by_id[n]).collect();
         // The nodes' draw, and each drive's and chest's cells' (StorageCell.getIdleDrain).
-        let idle: f64 = g.nodes.iter().map(|n| graph.kinds()[n].idle_power).sum::<f64>()
-            + g.nodes.iter().map(|n| by_id[n]).filter(|p| crate::storage::is_holder(&blocks[p])).map(|p| crate::storage::holder_idle(&*host, level, p, &blocks[&p])).sum::<f64>()
-            + g.nodes.iter().map(|n| by_id[n]).filter(|p| blocks[p] == crate::wireless::WAP).map(|p| crate::wireless::wap_idle(&*host, level, p)).sum::<f64>()
-            // [blocks] Each spatial anchor's draw for its chunks.
-            + g.nodes.iter().map(|n| by_id[n]).filter(|p| blocks[p] == crate::anchor::ANCHOR).map(|p| crate::anchor::idle(dim, p)).sum::<f64>();
+        let base: f64 = g.nodes.iter().map(|n| graph.kinds()[n].idle_power).sum::<f64>();
+        base_idle.push(base);
+        let idle = base + dynamic_idle(&*host, level, dim, &nodes, &blocks);
         let info = GridInfo {
             online: g.controller_state != ControllerState::ControllerConflict,
             conflict: g.controller_state == ControllerState::ControllerConflict,
@@ -1202,6 +1327,23 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
         let roots: Vec<Option<Pos>> = grids.iter().map(GridInfo::root).collect();
         for (g, root) in grids.iter_mut().zip(crate::links::power_groups(&roots, &pairs)) {
             g.power_group = root.filter(|r| Some(*r) != g.root());
+        }
+    }
+    net.topo = Some(Topo { starts: start_set, blocks: blocks.clone(), grids: grids.clone(), grid_of: grid_of.clone(), base_idle, walked: tick });
+    drop(rb_span);
+    (blocks, grids, grid_of)
+    };
+    let rb_span = crate::perf::sub("rb.power");
+    // The energy cells (no tick): seen here; one the networks don't hold yet is read from its block entity.
+    for (p, name) in &blocks {
+        if !untickable_store(name) {
+            continue;
+        }
+        // Seen by the pass, as a ticking device is by its tick (the networks keep devices seen in the last 2 s).
+        net.devices.insert(*p, (name.clone(), tick));
+        if !net.node_power.contains_key(p) && !net.power_read.contains_key(p) {
+            let power = host.block_entity(level, *p).and_then(|be| be.data(&*host)).map_or(0.0, |d| internal_power(&d));
+            net.power_read.insert(*p, power);
         }
     }
     // Each old grid's (power group's) power back into its stores (a split or a lost cable loses none of it).
@@ -1324,6 +1466,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
         }
     }
     net.power_saved.retain(|p, _| blocks.contains_key(p));
+    drop(rb_span);
+    let rb_span = crate::perf::sub("rb.looks");
     let mut lit = Vec::new();
     for (p, name) in &blocks {
         if !shows_power(name) {
@@ -1338,6 +1482,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     net.powered.retain(|p, _| blocks.contains_key(p));
     net.grids = grids;
     net.grid_of = grid_of;
+    net.caps.borrow_mut().clear();
+    net.links_cache.borrow_mut().clear();
     Looks { blocks, lit }
 }
 
@@ -1371,7 +1517,11 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
                     },
                 )),
                 Some("energy_cell" | "dense_energy_cell") => {
-                    let ratio = g.and_then(|g| Some(n.energy.get(&g.power_root()?).copied().unwrap_or(0.0) / group_capacity(&n.grids, g, &n.devices).0.max(1.0)));
+                    let ec = g.and_then(|g| Some((n.energy.get(&g.power_root()?).copied().unwrap_or(0.0), group_capacity_c(&n.grids, g, &n.devices, &n.caps).0)));
+                    // Its comparator reading (EnergyCellBlockEntity.getAnalogOutput's level), set with its look: it doesn't tick.
+                    let (e, cap) = ec.unwrap_or((0.0, 1.0));
+                    crate::comparator::set(dim, *p, crate::comparator::energy_signal(e, cap));
+                    let ratio = ec.map(|(e, cap)| e / cap.max(1.0));
                     // EnergyCellBlock.getStorageLevelFromFillFactor.
                     cells.push((*p, (4.0 * (ratio.unwrap_or(0.0) + 0.01).clamp(0.0, 1.0)).floor() as i32));
                 }

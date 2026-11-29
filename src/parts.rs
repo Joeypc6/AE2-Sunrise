@@ -382,19 +382,31 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
                 let filter = bus_filter(block, fields);
                 let priority = nbt_i64(&fields.nbt, "priority") as i32;
                 with_state(|s| s.storage_buses.insert((dim, pos), (filter, priority)));
-                storage_bus_tick(host, level, dim, pos, active); // fixA: the cached container
+                // fixA: the cached container. `ticks`: asleep until its sweep's wait is over.
+                match storage_bus_tick(host, level, dim, pos, active) {
+                    Some(wait) => crate::ticks::request(crate::ticks::now() + u64::from(wait) + 1),
+                    None => crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE),
+                }
             } else if active {
                 io_bus(host, level, dim, pos, block, fields, k == Kind::Import);
+                // `ticks`: asleep until its TickRates due tick (`io_bus` keeps it).
+                let due = with_state(|s| s.rates.get(&(dim, pos)).map(|r| r.1));
+                crate::ticks::request(due.unwrap_or(crate::ticks::now() + 1));
+            } else {
+                crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE);
             }
         }
         Kind::Interface => {
             fields.data.resize(2, 0);
             fields.data[0] = i32::from(active);
             fields.data[1] = if cards(block, fields, "ae2:fuzzy_card") > 0 { nbt_i64(&fields.nbt, "fuzzy") as i32 } else { -1 };
-            if active && net_tick(dim) % 5 == 0 {
+            let now = net_tick(dim);
+            if active && now % 5 == 0 {
                 interface_stock(host, pos, block, fields);
                 crate::iface_fluids::tick(host, pos, block, fields);
             }
+            // `ticks`: asleep until its next stocking tick (TickRates.Interface's fastest, as it ran before).
+            crate::ticks::request(if active { now + 5 - now % 5 } else { now + crate::ticks::IDLE });
         }
         Kind::LevelEmitter | Kind::EnergyEmitter => emitter_tick(host, dim, pos, block, fields, active),
         Kind::P2p => p2p_tick(host, level, dim, pos, block, fields),
@@ -874,23 +886,32 @@ fn facing_interface(host: &dyn Host, level: LevelRef, target: Pos, f: Pos) -> Op
 
 /// The storage bus's tick (StorageBusPart.tickingRequest): a step of the sweep over its container, at its pace; a
 /// change from outside lists the terminals again.
-fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos, active: bool) {
+/// The bus's sweep step; the ticks until its next (`None`: no container to sweep, or not active).
+fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos, active: bool) -> Option<u32> {
     if !active {
-        return;
+        return None;
     }
     let (target, face, f) = bus_target(&*host, level, pos);
     if facing_interface(&*host, level, target, f).is_some_and(|(_, configured)| !configured) {
         with_caches(|c| c.remove(&(dim, pos)));
-        return;
+        return None;
     }
     let mut cache = with_caches(|c| c.remove(&(dim, pos))).unwrap_or_default();
+    // `ticks`: the ticks it slept count down its sweeps' wait, as one call a tick did.
+    let slept = crate::ticks::elapsed().saturating_sub(1).min(u64::from(u32::MAX)) as u32;
+    cache.items.slept(slept);
+    cache.fluids.slept(slept);
     let be = host.block_entity(level, target);
     if cache.target != Some((target, be)) {
         cache = BusCache { target: Some((target, be)), ..BusCache::default() };
     }
     let mut changed = false;
+    let mut found = false;
     match level.capability(host, &ITEMS, target, Some(face)) {
-        Some(h) => changed |= cache.items.tick(&mut LiveItems { h: &h, host, tx: None }),
+        Some(h) => {
+            found = true;
+            changed |= cache.items.tick(&mut LiveItems { h: &h, host, tx: None });
+        }
         None if cache.items.len() > 0 => {
             cache.items = Default::default();
             changed = true;
@@ -898,7 +919,10 @@ fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static st
         None => {}
     }
     match level.capability(host, &FLUIDS, target, Some(face)) {
-        Some(h) => changed |= cache.fluids.tick(&mut LiveFluids { h: &h, host, tx: None }),
+        Some(h) => {
+            found = true;
+            changed |= cache.fluids.tick(&mut LiveFluids { h: &h, host, tx: None });
+        }
         None if cache.fluids.len() > 0 => {
             cache.fluids = Default::default();
             changed = true;
@@ -908,7 +932,10 @@ fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static st
     if changed {
         storage::bump_generation(dim);
     }
+    // Nothing to sweep (no container in front): idle until one is placed (a neighbour change wakes it).
+    let wait = found.then(|| cache.items.wait().min(cache.fluids.wait()));
     with_caches(|c| c.insert((dim, pos), cache));
+    wait
 }
 
 /// A storage bus's container as mounted for one storage call: the cache (taken out of the bus's keeping) and the

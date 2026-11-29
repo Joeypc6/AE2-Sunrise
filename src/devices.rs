@@ -444,6 +444,7 @@ pub(crate) fn open_block_menu(host: &mut dyn ServerHost, player: u128, pos: Pos,
         crate::parts::opened(player);
         if crate::sky_chest::is_sky_chest(block) {
             crate::sky_chest::opened(player, dim, pos, window);
+            crate::sky_chest::refresh_open(host, dim, pos);
         }
     }
     opened
@@ -451,6 +452,12 @@ pub(crate) fn open_block_menu(host: &mut dyn ServerHost, player: u128, pos: Pos,
 
 #[mod_api::sunrise_part]
 impl BlockPart for Device {
+    /// onNeighborChanged: a sleeping device (`ticks`) runs on its next tick (a redstone change, a container placed
+    /// in front of a bus).
+    fn neighbor_changed(&self, _level: &mut dyn LevelWriteHost, event: &mut NeighborChangedEvent) {
+        crate::ticks::wake(event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
+    }
+
     /// Block.use with an empty hand. Both sides answer, the client from what it reads (`predict_use`), so a use the
     /// server takes is never predicted as the held item's; a use Java's block ignores passes (AEBaseEntityBlock's
     /// PASS), never the template's barrel, shulker box or beacon menu.
@@ -459,6 +466,7 @@ impl BlockPart for Device {
             HostSide::Server(h) => h,
             HostSide::Client(h) => return Some(predict_use(&*h, event.click)),
         };
+        crate::ticks::wake_all();
         Some(use_block(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
@@ -478,6 +486,7 @@ impl BlockPart for Device {
                 return Some(r);
             }
         }
+        crate::ticks::wake_all();
         Some(use_block(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
@@ -521,8 +530,13 @@ impl BlockPart for Device {
     }
 
     fn analog_output(&self, level: &mut dyn LevelRandomHost, event: &mut AnalogOutputEvent) {
-        if level.state_block(event.state).is_some_and(crate::comparator::has_output) {
-            event.output = crate::comparator::get(event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        // A sky chest's reading is its container's (AbstractContainerMenu.getRedstoneSignalFromContainer), read when
+        // asked: its contents' changes notify comparators as any container's do, and it doesn't tick on the server.
+        if level.state_block(event.state).is_some_and(crate::sky_chest::is_sky_chest) {
+            event.output = level.container_signal(pos).unwrap_or(0);
+        } else if level.state_block(event.state).is_some_and(crate::comparator::has_output) {
+            event.output = crate::comparator::get(event.dimension.key().id(), pos);
         }
     }
 
@@ -569,6 +583,12 @@ impl BlockPart for Device {
 /// A device's logic for a tick on its fields: a block's own, or a hosted part's (`bus::tick`, at its node).
 pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
     let block = block.to_owned();
+    // `ticks`: only the devices that say when they next need a run may sleep; one whose screen is open doesn't.
+    if !crate::ticks::schedules(&block) || crate::storage::viewed(host.dimension(), pos) {
+        crate::ticks::every_tick();
+    } else {
+        crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE);
+    }
     { let _s = crate::perf::sub("wrench::apply_pending"); crate::wrench::apply_pending(&*host, pos, &block, fields); }
     { let _s = crate::perf::sub("net::device_tick"); crate::net::device_tick(host, pos, &block, fields); }
 
@@ -761,7 +781,7 @@ fn ticks_on(meta: &dyn BlockMetadata, state: BlockState, side: LogicalSide) -> b
     if side == LogicalSide::Client {
         return crate::effects::client_ticks(block);
     }
-    crate::net::is_device(block) || crate::bus::is_cell_block(block) || crate::sky_chest::ticks(block) || crate::misc_blocks::ticks(block) || crate::dev_tools::ticks(block)
+    (crate::net::is_device(block) && !crate::net::untickable_store(block)) || crate::bus::is_cell_block(block) || crate::sky_chest::ticks(block) || crate::misc_blocks::ticks(block) || crate::dev_tools::ticks(block)
 }
 
 #[mod_api::sunrise_part]
@@ -787,6 +807,13 @@ impl BlockEntityPart for Device {
             return;
         }
         // The entity's fields as they are, worked on as before and written back where they changed.
+        // TickManagerService: a device with nothing to do before a known tick sleeps until then (`ticks`).
+        let Some(here_pos) = event.subject.with_view(|v| v.position()) else { return };
+        let dim = event.subject.host().dimension();
+        let tick = crate::net::with_net(dim, |n| n.tick);
+        if crate::ticks::sleeping(dim, here_pos, tick) {
+            return;
+        }
         let fields_span = crate::perf::sub("be_fields");
         let Some((pos, handle, before)) = event.subject.with_view(|v| (v.position(), v.handle(), tick_fields(&v))) else { return };
         let mut fields = before.clone();
@@ -815,6 +842,7 @@ impl BlockEntityPart for Device {
                 }
             }
         }
+        crate::ticks::ran(dim, here_pos);
         // Written back only where something changed (each write is a new revision clients may redraw for).
         if fields == before {
             return;
