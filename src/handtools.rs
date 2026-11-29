@@ -915,7 +915,10 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, tick: u64) {
         note_cube(&*host, dim, pos, present);
     }
     if tick % 20 == 0 {
-        crate::tool_cells::refresh(&*host);
+        // The ammo table follows the tags: made again when they were updated (it was made every second).
+        if crate::tool_cells::STALE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            crate::tool_cells::refresh(&*host);
+        }
         save_cubes(&*host);
     }
 }

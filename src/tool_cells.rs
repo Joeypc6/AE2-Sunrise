@@ -119,6 +119,9 @@ struct Known {
 static KNOWN: RwLock<Option<Known>> = RwLock::new(None);
 
 /// Works out the ammo and dye tables with the server's tags and recipes (each second; tags change on `/reload`).
+/// Whether the ammo table must be made (again): at the start and after each tag update.
+pub(crate) static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub(crate) fn refresh(host: &dyn Host) {
     crate::cells::ids(host);
     let tags = host.tags();
@@ -174,6 +177,7 @@ pub(crate) fn refresh(host: &dyn Host) {
 
 pub(crate) fn forget_all() {
     *KNOWN.write().unwrap_or_else(|e| e.into_inner()) = None;
+    STALE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// MatterCannonItem.getPenetration: the ammo's weight (0 for paint balls and anything else).

@@ -865,6 +865,17 @@ fn persist(host: &dyn ServerHost) {
             p.chunks.extend(saved);
             p.written = text;
         }
+        // The list's text is made again only when its length changed, and each 100 calls for a change that kept it
+        // (it was made and compared every tick).
+        static LAST: std::sync::Mutex<(usize, u32)> = std::sync::Mutex::new((usize::MAX, 0));
+        {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            last.1 += 1;
+            if last.0 == p.chunks.len() && last.1 < 100 {
+                return;
+            }
+            *last = (p.chunks.len(), 0);
+        }
         let text: String = p.chunks.iter().map(|(c, s)| line_of(*c, s) + "\n").collect();
         if text != p.written {
             let _ = std::fs::create_dir_all(dir.join("data"));
