@@ -9,11 +9,11 @@ Applied Energistics 2 (TeamAppliedEnergistics, LGPL-3.0; textures, models, sound
 edges, and report what you find in this repository's issues.
 
 - **Mod id** `ae2`, **version** 15.4.15.
-- **Game build:** pinned to Sunrise Dev 2026-11-26, game commit `ba1f24e4ad41246b558230aa665539dc768b1287`,
+- **Game build:** pinned to Sunrise Dev 2026-12-02, game commit `814d486a73389a36d02a4e5b1e04e43edd13a439`,
   Minecraft 26.3. The launcher compiles the mod from this source against that build; a newer build needs a repinned
   release.
 - **Native code is not sandboxed:** the launcher asks you to trust it before building it.
-- **Optional:** `jei` (AE2's recipe categories and the terminal's recipe transfer), `jade` (network and part details),
+- **Optional:** built-in `jei` (AE2's recipe categories and the terminal's recipe transfer), `jade` (network and part details),
   `guideme` (the W guide). AE2 works without them.
 
 ## Screenshots

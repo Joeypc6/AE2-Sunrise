@@ -317,21 +317,20 @@ pub(crate) fn external_search(text: String) {
 /// What the terminal writes into JEI's search box (each client tick, JEI installed): "Clear JEI search on open"'s
 /// empty text (`ItemListMod.setSearchText("")`), and with "Sync with JEI search" the terminal's own text while its box
 /// has the focus (`ItemListMod.setSearchText(searchField.getValue())`).
-pub(crate) fn external_out(host: &mut dyn ClientHost) {
+pub(crate) fn external_out() -> Option<String> {
     let s = crate::config::config().settings;
     let sync = !s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_SYNC_EXTERNAL];
     let open = terminal_open();
     let out = with_client(|c| {
         c.external_out.take().or_else(|| (open && sync && c.search_focus).then(|| c.search.clone()))
     });
-    let Some(text) = out else { return };
+    let text = out?;
     let mut last = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_deref() == Some(text.as_str()) {
-        return;
+        return None;
     }
     *last = Some(text.clone());
-    drop(last);
-    host.panel_search("jei", &text);
+    Some(text)
 }
 
 /// The side panels drawn this frame, and those of the frame before: what `screen_exclusion_areas` reports, so a
@@ -339,8 +338,7 @@ pub(crate) fn external_out(host: &mut dyn ClientHost) {
 static PANELS: Mutex<(Vec<[f32; 4]>, Vec<[f32; 4]>)> = Mutex::new((Vec::new(), Vec::new()));
 
 /// Where an AE2 screen draws beyond its window: the upgrade and view cell columns, and the toolbox belt. What a
-/// recipe viewer's item list keeps clear of, reported both to the game (`screen_exclusion_areas`) and to JEI
-/// (`jei::api::register_global_extra_areas`, JEI's `getGuiExtraAreas`).
+/// recipe viewer's item list keeps clear of, reported through `screen_exclusion_areas`.
 pub(crate) fn extra_areas(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     if screen.menu.is_some_and(|m| m.starts_with("ae2:")) {

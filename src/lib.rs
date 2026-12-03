@@ -701,16 +701,12 @@ impl Hooks for Mod {
     /// client.json (and common.json) for the client's own options (config files aren't readable during Setup).
     fn client_player_logging_in(&self, host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingInEvent) {
         config::load(&*host);
-        // AE2's EncodePatternTransferHandler: "+" on these categories while a pattern encoding terminal's screen is
-        // open writes the recipe into its cells (the server's `menu_transfer`, `transfer.rs`). A terminal hosted on
-        // a cable bus shares the bus's menu type with every other part, so "+" is registered for the block only.
-        mod_api::if_installed!(host, jei, {
-            for category in transfer::JEI_CATEGORIES {
-                jei::api::register_transfer("ae2:pattern_encoding_terminal", category);
-            }
-            // polish: P2P attunement, catalysts, descriptions.
-            crate::jei_extra::register();
-        });
+    }
+
+    #[cfg(feature = "jei")]
+    #[subscribe]
+    fn on_jei_plugins(&self, host: &mut dyn ClientHost, event: &mut jei::RegisterJeiPluginsEvent) {
+        event.register(std::sync::Arc::new(jei_extra::Plugin::new(host)));
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
@@ -775,8 +771,7 @@ impl Hooks for Mod {
         handtools::client_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
-            screens::external_search(jei::api::search_text());
-            screens::external_out(host);
+            jei_extra::sync_search();
         });
     }
 
@@ -882,13 +877,6 @@ impl Hooks for Mod {
             }
             return Flow::Continue;
         }
-        // polish: the inscriber screen's arrow opens its JEI recipes.
-        mod_api::if_installed!(host, jei, {
-            if crate::jei_extra::pressed(event.screen, event.button) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-        });
         // The upgrade toolbelt beside a machine's screen.
         if let Some(msg) = toolbox::belt_pressed(host, event.screen, event.button) {
             if !msg.is_empty() {
@@ -914,7 +902,7 @@ impl Hooks for Mod {
         term_ui::render_post(host, event.draw, event.screen);
         toolbox::belt_draw(host, event.draw, event.screen);
         mod_api::if_installed!(host, jei, {
-            crate::jei_extra::render_post(host, event.draw, event.screen); // polish
+            jei_extra::inscriber_tooltip(host, event.draw, event.screen);
         });
         screens::panels_frame_end();
     }
@@ -977,7 +965,7 @@ impl Hooks for Mod {
             #[allow(unused_mut)]
             let mut shown = false;
             mod_api::if_installed!(host, jei, {
-                shown = crate::jei_extra::lookup(host, event.screen, event.key);
+                shown = crate::jei_extra::lookup(host, event.screen, event.key, event.modifiers);
             });
             if shown {
                 event.cancelled = true;

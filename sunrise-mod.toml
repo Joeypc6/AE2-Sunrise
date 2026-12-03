@@ -14,14 +14,14 @@ issues = "https://github.com/Joeypc6/AE2-Sunrise/issues"
 
 [native]
 game = "26.3"
-# Pinned to Sunrise Dev 2026-11-26 (ba1f24e).
-sunrise = "54595dff3166aa779944dc17346e130f90ec637d"
+# Pinned to Sunrise Dev 2026-12-02 (814d486).
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
 [dependencies]
 # The W guide's pages are files (assets/ae2/ae2guide) GuideME reads; AE2's JEI categories; AE2's Jade lines.
 guideme = { version = "^0.1", optional = true }
-jei = { version = "^0.5.5", optional = true }
+jei = { version = "^26.3", optional = true }
 jade = { version = "^26", optional = true }
 # The shared machine-time capability (machine_work::MACHINE_WORK) the crafting ETA asks a pattern's machine first (src/eta.rs).
 machine_work = { version = "^0.1", optional = true }

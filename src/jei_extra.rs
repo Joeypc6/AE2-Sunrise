@@ -1,18 +1,541 @@
-//! The parts of AE2's JEI plugin (appeng.integration.modules.jei.JEIPlugin) the JEI fork's API can carry: the P2P
-//! tunnel attunement category (AttunementCategory), the crafting catalysts (the crafting terminals), the item
-//! descriptions (presses, certus quartz, budding quartz, the crank), and the inscriber screen's clickable arrow
-//! (getGuiClickableAreas). Compiled only with JEI installed.
-//!
-//! jeix (JEI 0.5.1): the facades in the ingredient list (`register_extra_stacks`, `jei_facades`), "+" on the wireless
-//! crafting terminal (its menu's `menu_transfer`, `wct_transfer`) and R/U over the item menus' terminal entries.
-//!
-//! Not here, for want of a JEI API: ghost ingredient drags into config slots (IGhostIngredientHandler), the "+"
-//! button's per-slot state and tooltips (IRecipeTransferError with missing/craftable slots), and opening one category
-//! (only R/U on an item exist).
+//! AE2's recipe categories and terminal integration for Sunrise's built-in JEI.
 
-use mod_api::*;
+use std::sync::Arc;
 
-pub(crate) const ATTUNEMENT: &str = "ae2:attunement";
+use jei::api::*;
+use mod_api::{
+    serde_json::{self, Value},
+    *,
+};
+
+const INSCRIBER_ARROW: Rect2i = Rect2i::new(82, 39, 26, 16);
+
+const CATEGORIES: [&str; 6] = [
+    include_str!("../assets/ae2/jei/categories/certus_growth.json"),
+    include_str!("../assets/ae2/jei/categories/charger.json"),
+    include_str!("../assets/ae2/jei/categories/condenser.json"),
+    include_str!("../assets/ae2/jei/categories/entropy.json"),
+    include_str!("../assets/ae2/jei/categories/inscriber.json"),
+    include_str!("../assets/ae2/jei/categories/transform.json"),
+];
+
+pub(crate) struct Plugin {
+    categories: Vec<Arc<Category>>,
+    crafting_terminals: Vec<ItemStack>,
+    facades: Vec<(ItemStack, String)>,
+}
+
+fn item(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
+    ItemStack::new(host.item_key(&Identifier::parse(id).ok()?)?, count)
+}
+
+impl Plugin {
+    pub(crate) fn new(host: &dyn ClientHost) -> Self {
+        let categories = CATEGORIES
+            .iter()
+            .map(|source| {
+                let definition: Value =
+                    serde_json::from_str(source).expect("valid AE2 JEI category");
+                Arc::new(Category {
+                    icon: definition["icon"].as_str().and_then(|id| item(host, id, 1)),
+                    catalysts: entries(&definition["catalysts"])
+                        .filter_map(|value| item(host, value.as_str()?, 1))
+                        .collect(),
+                    definition,
+                })
+            })
+            .chain(std::iter::once(Arc::new(Category {
+                definition: serde_json::json!({
+                    "id": "ae2:attunement",
+                    "title": "ae2.rei_jei_integration.p2p_tunnel_attunement",
+                    "size": [140, 44],
+                    "arrow": [26, 1],
+                    "slots": [
+                        {"x":1,"y":1,"role":"input","path":"input"},
+                        {"x":60,"y":1,"role":"output","path":"result"}
+                    ]
+                }),
+                icon: item(host, "ae2:me_p2p_tunnel", 1),
+                catalysts: Vec::new(),
+            })))
+            .collect();
+        let crafting_terminals = ["ae2:crafting_terminal", crate::wireless::WCT]
+            .into_iter()
+            .filter_map(|id| item(host, id, 1))
+            .collect();
+        let facades = crate::jei_facades::list(host)
+            .into_iter()
+            .filter_map(|(components, name)| {
+                let json: Value = serde_json::from_str(&components).ok()?;
+                let block = json["minecraft:custom_data"]["item"].as_str()?;
+                let model = json["minecraft:item_model"].as_str()?;
+                let mut stack = item(host, crate::jei_facades::FACADE, 1)?;
+                let mut patch = Compound::new();
+                let mut custom_data = Compound::new();
+                custom_data.insert(
+                    crate::util::java("item"),
+                    Tag::String(crate::util::java(block)),
+                );
+                patch.insert(
+                    crate::util::java("minecraft:custom_data"),
+                    Tag::Compound(custom_data),
+                );
+                patch.insert(
+                    crate::util::java("minecraft:item_model"),
+                    Tag::String(crate::util::java(model)),
+                );
+                let _ = stack.set_components(patch);
+                Some((stack, name))
+            })
+            .collect();
+        Self {
+            categories,
+            crafting_terminals,
+            facades,
+        }
+    }
+}
+
+impl JeiPlugin for Plugin {
+    fn plugin_uid(&self) -> String {
+        "ae2:jei".to_owned()
+    }
+
+    fn register_categories(&self, registration: &mut CategoryRegistration) {
+        for category in &self.categories {
+            registration.add_category(category.clone());
+        }
+    }
+
+    fn register_recipes(&self, host: &dyn ClientHost, registration: &mut RecipeRegistration) {
+        for category in &self.categories {
+            let kind = category.recipe_type();
+            if let Some(recipe_type) = category.definition["recipe_type"].as_str() {
+                for recipe in host.recipes_of_type(recipe_type).iter() {
+                    let data = category.card(host, &recipe.json);
+                    registration.add_recipe_with_id(kind.clone(), recipe.id.clone(), data);
+                }
+            } else if kind.as_str() == "ae2:attunement" {
+                for recipe in attunement(host) {
+                    registration.add_recipes(kind.clone(), [recipe]);
+                }
+            } else {
+                for recipe in entries(&category.definition["recipes"]) {
+                    registration.add_recipes(kind.clone(), [category.card(host, recipe)]);
+                }
+            }
+        }
+
+        for (items, lines) in INFO {
+            let inputs: Vec<_> = items.iter().filter_map(|id| item(host, id, 1)).collect();
+            if inputs.is_empty() {
+                continue;
+            }
+            for line in *lines {
+                registration.add_recipes(
+                    RecipeTypeId::new("jei:information"),
+                    [jei::vanilla::SimpleRecipeData {
+                        id: None,
+                        inputs: vec![inputs.clone()],
+                        outputs: Vec::new(),
+                        shapeless: false,
+                        width: 0,
+                        height: 0,
+                        experience: None,
+                        cooking_time: None,
+                        note: Some(Text::literal(
+                            host.translate(line).unwrap_or_else(|| (*line).to_owned()),
+                        )),
+                    }],
+                );
+            }
+        }
+    }
+
+    fn register_recipe_catalysts(&self, registration: &mut CatalystRegistration) {
+        for category in &self.categories {
+            for stack in &category.catalysts {
+                registration.add_item_catalyst(category.recipe_type(), stack.clone());
+            }
+        }
+        for stack in &self.crafting_terminals {
+            registration.add_item_catalyst(RecipeTypeId::new("minecraft:crafting"), stack.clone());
+        }
+    }
+
+    fn register_item_subtypes(&self, registration: &mut SubtypeRegistration<'_>) {
+        registration.register_item_subtype(crate::jei_facades::FACADE, Arc::new(FacadeSubtype));
+    }
+
+    fn register_extra_ingredients(&self, registration: &mut ExtraIngredientRegistration) {
+        registration.add_extra_item_stacks(self.facades.iter().map(|(stack, _)| stack.clone()));
+    }
+
+    fn register_ingredient_aliases(&self, registration: &mut AliasRegistration) {
+        for (stack, name) in &self.facades {
+            registration.add_alias(TypedIngredient::item(stack.clone()), name.clone());
+        }
+    }
+
+    fn register_gui_handlers(&self, registration: &mut GuiHandlerRegistration) {
+        registration.add_recipe_click_area(
+            crate::machines::INSCRIBER,
+            INSCRIBER_ARROW,
+            vec![RecipeTypeId::new(crate::machines::INSCRIBER)],
+        );
+    }
+
+    fn register_recipe_transfer_handlers(&self, registration: &mut TransferRegistration) {
+        for category in crate::transfer::JEI_CATEGORIES {
+            registration.add_transfer_handler(Arc::new(Transfer(
+                "ae2:pattern_encoding_terminal",
+                category,
+            )));
+        }
+        for menu in ["ae2:crafting_terminal", crate::wireless::WCT] {
+            registration.add_transfer_handler(Arc::new(Transfer(menu, "minecraft:crafting")));
+        }
+    }
+}
+
+const INFO: &[(&[&str], &[&str])] = &[
+    (
+        &[
+            "ae2:silicon_press",
+            "ae2:logic_processor_press",
+            "ae2:calculation_processor_press",
+            "ae2:engineering_processor_press",
+        ],
+        &["gui.ae2.inWorldCraftingPresses"],
+    ),
+    (
+        &["ae2:certus_quartz_crystal"],
+        &["gui.ae2.CertusQuartzObtain"],
+    ),
+    (
+        &["ae2:flawless_budding_quartz"],
+        &["ae2.rei_jei_integration.flawless_budding_quartz_description"],
+    ),
+    (
+        &[
+            "ae2:flawed_budding_quartz",
+            "ae2:chipped_budding_quartz",
+            "ae2:damaged_budding_quartz",
+        ],
+        &[
+            "ae2.rei_jei_integration.imperfect_budding_quartz_decays",
+            "ae2.rei_jei_integration.budding_quartz_creation_and_worldgen",
+        ],
+    ),
+    (
+        &["ae2:crank"],
+        &["ae2.rei_jei_integration.crank_description"],
+    ),
+];
+
+struct FacadeSubtype;
+
+impl SubtypeInterpreter for FacadeSubtype {
+    fn subtype_uid(&self, ingredient: &TypedIngredient, _context: UidContext) -> Option<String> {
+        crate::jei_facades::facade_block(ingredient.as_item()?)
+    }
+}
+
+struct Transfer(&'static str, &'static str);
+
+impl RecipeTransferHandler for Transfer {
+    fn menu_type(&self) -> Option<&str> {
+        Some(self.0)
+    }
+    fn recipe_type(&self) -> RecipeTypeId {
+        RecipeTypeId::new(self.1)
+    }
+
+    fn check_transfer(
+        &self,
+        _host: &mut dyn ClientHost,
+        recipe: &RegisteredRecipe,
+        _slots: &[RecipeSlot],
+    ) -> Result<(), RecipeTransferError> {
+        recipe
+            .id
+            .as_ref()
+            .map(|_| ())
+            .ok_or(RecipeTransferError::Internal)
+    }
+
+    fn transfer(
+        &self,
+        host: &mut dyn ClientHost,
+        recipe: &RegisteredRecipe,
+        _slots: &[RecipeSlot],
+        max_transfer: bool,
+    ) -> Result<(), RecipeTransferError> {
+        let id = recipe.id.as_deref().ok_or(RecipeTransferError::Internal)?;
+        host.transfer_recipe_id(id, max_transfer);
+        Ok(())
+    }
+}
+
+struct Category {
+    definition: Value,
+    icon: Option<ItemStack>,
+    catalysts: Vec<ItemStack>,
+}
+
+#[derive(Default)]
+struct Card {
+    slots: Vec<RecipeSlot>,
+    labels: Vec<([f32; 2], Text)>,
+}
+
+fn entries(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+fn number(value: &Value) -> i32 {
+    value.as_i64().unwrap_or_default() as i32
+}
+
+fn stack_choices(host: &dyn Host, value: &Value) -> Vec<ItemStack> {
+    if let Some(id) = value["id"].as_str() {
+        let count = value["count"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(1);
+        return item(host, id, count).into_iter().collect();
+    }
+    let mut ids: Vec<_> = crate::world::ingredient_ids(host, value)
+        .into_iter()
+        .collect();
+    ids.sort_unstable();
+    ids.iter().filter_map(|id| item(host, id, 1)).collect()
+}
+
+impl Category {
+    fn card(&self, host: &dyn ClientHost, recipe: &Value) -> Card {
+        let mut card = Card::default();
+        for slot in entries(&self.definition["slots"]) {
+            let Some(path) = slot["path"].as_str() else {
+                continue;
+            };
+            let value = path.split('.').fold(recipe, |v, field| &v[field]);
+            if value.is_null() {
+                continue;
+            }
+            let role = match slot["role"].as_str() {
+                Some("output") => RecipeIngredientRole::Output,
+                Some("input") => RecipeIngredientRole::Input,
+                _ => RecipeIngredientRole::RenderOnly,
+            };
+            let columns = number(&slot["columns"]);
+            let values: Vec<&Value> = match value.as_array() {
+                Some(list) if columns > 0 => list.iter().collect(),
+                _ => vec![value],
+            };
+            let limit = slot["max"].as_u64().unwrap_or(u64::MAX);
+            let step = number(&slot["step"]);
+            for (index, value) in values.into_iter().take(limit as usize).enumerate() {
+                let columns = columns.max(1);
+                let index = index as i32;
+                let x = number(&slot["x"]) + index % columns * step;
+                let y = number(&slot["y"]) + index / columns * step;
+                let mut entry = RecipeSlot::new(role, x, y);
+                entry.add_item_stacks(stack_choices(host, value));
+                if !entry.ingredients.is_empty() {
+                    card.slots.push(entry);
+                }
+            }
+        }
+        for line in entries(&self.definition["texts"]) {
+            let mut label = line["text"].as_str().unwrap_or_default().to_owned();
+            for (index, source) in entries(&line["args"]).enumerate() {
+                let value = recipe[source.as_str().unwrap_or_default()]
+                    .as_str()
+                    .unwrap_or_default();
+                let translate =
+                    entries(&line["tr_args"]).any(|arg| arg.as_u64() == Some(index as u64));
+                let value = if translate {
+                    host.translate(value).unwrap_or_else(|| value.to_owned())
+                } else {
+                    value.to_owned()
+                };
+                label = label.replacen("%s", &value, 1);
+            }
+            card.labels.push((
+                [number(&line["x"]) as f32, number(&line["y"]) as f32],
+                Text::literal(label),
+            ));
+        }
+        card
+    }
+}
+
+impl RecipeCategory for Category {
+    fn recipe_type(&self) -> RecipeTypeId {
+        RecipeTypeId::new(self.definition["id"].as_str().expect("AE2 category id"))
+    }
+
+    fn title(&self) -> Text {
+        Text::translate(
+            self.definition["title"]
+                .as_str()
+                .expect("AE2 category title"),
+            vec![],
+        )
+    }
+
+    fn width(&self) -> i32 {
+        number(&self.definition["size"][0])
+    }
+    fn height(&self) -> i32 {
+        number(&self.definition["size"][1])
+    }
+
+    fn icon(&self) -> Option<CategoryIcon> {
+        self.icon
+            .clone()
+            .map(|stack| CategoryIcon::Ingredient(TypedIngredient::item(stack)))
+    }
+
+    fn set_recipe(
+        &self,
+        builder: &mut RecipeLayoutBuilder,
+        recipe: &RegisteredRecipe,
+        _focuses: &FocusGroup,
+    ) {
+        if let Some(card) = recipe.downcast_ref::<Card>() {
+            builder.slots.clone_from(&card.slots);
+        }
+    }
+
+    fn draw(
+        &self,
+        recipe: &RegisteredRecipe,
+        _slots: &[RecipeSlot],
+        draw: &mut dyn DrawContext,
+        origin: [f32; 2],
+        _mouse: [f32; 2],
+        gui_ticks: i32,
+    ) {
+        let bg = &self.definition["background"];
+        if let Some(sprite) = bg["sprite"].as_str() {
+            let uv = std::array::from_fn(|i| number(&bg["uv"][i]) as f32);
+            crate::screens::spr(draw, sprite, origin, [0.0, 0.0], uv);
+        }
+        // The inscriber's progress strip fills upward, as specified by its category.
+        for animation in entries(&self.definition["animations"]) {
+            let Some(sprite) = animation["sprite"].as_str() else {
+                continue;
+            };
+            let [u, v, width, height] = std::array::from_fn(|i| number(&animation["uv"][i]));
+            let duration = number(&animation["ticks"]).max(1);
+            let filled = gui_ticks.rem_euclid(duration) * height / duration;
+            let offset = height - filled;
+            if filled > 0 {
+                crate::screens::spr(
+                    draw,
+                    sprite,
+                    origin,
+                    [
+                        number(&animation["x"]) as f32,
+                        (number(&animation["y"]) + offset) as f32,
+                    ],
+                    [u as f32, (v + offset) as f32, width as f32, filled as f32],
+                );
+            }
+        }
+        if let Some(arrow) = self.definition["arrow"].as_array() {
+            draw.text(
+                "->",
+                [
+                    origin[0] + number(&arrow[0]) as f32,
+                    origin[1] + number(&arrow[1]) as f32,
+                ],
+                0xff555555,
+                false,
+            );
+        }
+        if let Some(card) = recipe.downcast_ref::<Card>() {
+            for ([x, y], label) in &card.labels {
+                let _ = draw.text_with_font(
+                    &Identifier::parse("minecraft:default").unwrap(),
+                    label,
+                    [origin[0] + x, origin[1] + y],
+                    0xff555555,
+                    false,
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn inscriber_tooltip(
+    host: &dyn ClientHost,
+    draw: &mut dyn DrawContext,
+    screen: &ScreenView<'_>,
+) {
+    if screen.menu == Some(crate::machines::INSCRIBER)
+        && INSCRIBER_ARROW.contains(
+            screen.mouse[0] - screen.rect[0],
+            screen.mouse[1] - screen.rect[1],
+        )
+    {
+        let label = crate::screens::tr(host, "jei.tooltip.show.recipes", "Show Recipes");
+        let _ = draw.gui_tooltip(&[Text::literal(label)], screen.mouse);
+    }
+}
+
+pub(crate) fn sync_search() {
+    let text = jei::gui::client_state()
+        .lock()
+        .ok()
+        .map(|state| state.search_text.clone());
+    if let Some(text) = text {
+        crate::screens::external_search(text);
+        if let Some(out) = crate::screens::external_out()
+            && let Ok(mut state) = jei::gui::client_state().lock()
+        {
+            state.set_search_text(&out);
+        }
+    }
+}
+
+pub(crate) fn lookup(
+    host: &mut dyn ClientHost,
+    screen: &ScreenView<'_>,
+    key: &str,
+    mods: u32,
+) -> bool {
+    let modifiers = ClientModifiers::new(mods);
+    let matches = |name, fallback| {
+        if let Ok(mapping) = host.mod_key_mapping("jei", name)
+            && let Ok((bound_key, bound_mods)) = mapping.binding(host)
+        {
+            return bound_key == key
+                && (modifiers.bits & bound_mods.bits) == bound_mods.bits
+                && (bound_mods.bits != 0 || !modifiers.control());
+        }
+        key == fallback && !modifiers.control()
+    };
+    let uses = matches(jei::gui::KEY_SHOW_USES, "key.keyboard.u");
+    if !uses && !matches(jei::gui::KEY_SHOW_RECIPE, "key.keyboard.r") {
+        return false;
+    }
+    let Some((id, _)) = crate::wireless::hovered_stack(host, screen) else {
+        return false;
+    };
+    let Some(stack) = item(host, &id, 1) else {
+        return false;
+    };
+    let ingredient = TypedIngredient::item(stack);
+    let focus = if uses {
+        Focus::input(ingredient)
+    } else {
+        Focus::output(ingredient)
+    };
+    jei::gui::open_focus(host, focus, screen.id, screen.menu)
+}
 
 /// The tunnels, as InitP2PAttunements and the `ae2:p2p_attunements/*` tags give them.
 const TUNNELS: [&str; 6] = [
@@ -71,264 +594,51 @@ fn tag_items(host: &dyn Host, kind: &str) -> Vec<String> {
     let TagMembers::Members(keys) = tags.items(tag.typed::<ItemKey>()) else {
         return Vec::new();
     };
-    keys.into_iter().map(|k| crate::cells::key_id(k).to_owned()).collect()
-}
-
-/// JEIPlugin.registerP2PAttunement: the API kinds first, then each tag's items; a list with nothing in it goes.
-fn recipes(host: &dyn Host) -> Vec<(String, jei::api::RecipeDef)> {
-    let mut out = Vec::new();
-    let card = |id: String, items: &[String], tunnel: &str, key: &str, args: &[&str]| {
-        let items: Vec<(&str, u32)> = items.iter().map(|i| (i.as_str(), 1)).collect();
-        jei::api::RecipeDef::new(&id, [140.0, 44.0])
-            .input(1.0, 1.0, &items)
-            .arrow(26.0, 1.0)
-            .output(60.0, 1.0, &[(tunnel, 1)])
-            .text_tr(1.0, 24.0, key, args)
-    };
-    for (kind, desc) in [
-        ("fe_p2p_tunnel", "gui.ae2.P2PAttunementEnergy"),
-        ("fluid_p2p_tunnel", "gui.ae2.P2PAttunementFluid"),
-    ] {
-        let items = api_items(kind);
-        if !items.is_empty() {
-            let id = format!("ae2:attunement/api/{kind}");
-            let tunnel = format!("ae2:{kind}");
-            let arg = jei::api::tr_arg(desc);
-            out.push((
-                ATTUNEMENT.to_owned(),
-                card(
-                    id,
-                    &items,
-                    &tunnel,
-                    "ae2.rei_jei_integration.p2p_api_attunement",
-                    &[&arg],
-                ),
-            ));
-        }
-    }
-    for kind in TUNNELS {
-        let items = tag_items(host, kind);
-        if !items.is_empty() {
-            let id = format!("ae2:attunement/tag/{kind}");
-            let tunnel = format!("ae2:{kind}");
-            out.push((
-                ATTUNEMENT.to_owned(),
-                card(
-                    id,
-                    &items,
-                    &tunnel,
-                    "ae2.rei_jei_integration.p2p_tag_attunement",
-                    &[],
-                ),
-            ));
-        }
-    }
-    out
-}
-
-/// Everything above, once per world join (registering again replaces).
-pub(crate) fn register() {
-    // The upgrade and view cell columns and the toolbox belt beside AE2's screens: JEI's list keeps clear of them.
-    jei::api::register_global_extra_areas("ae2", crate::screens::extra_areas);
-    jei::api::register_category(jei::api::CategoryDef::new(
-        ATTUNEMENT,
-        "ae2.rei_jei_integration.p2p_tunnel_attunement",
-        "ae2:me_p2p_tunnel",
-    ));
-    jei::api::register_recipes("ae2_attunement", recipes);
-    // registerRecipeCatalysts: the crafting terminals craft vanilla's recipes.
-    for item in ["ae2:crafting_terminal", "ae2:wireless_crafting_terminal"] {
-        jei::api::add_catalyst("minecraft:crafting", item);
-    }
-    // registerDescriptions.
-    jei::api::add_info(
-        &[
-            "ae2:silicon_press",
-            "ae2:logic_processor_press",
-            "ae2:calculation_processor_press",
-            "ae2:engineering_processor_press",
-        ],
-        &["gui.ae2.inWorldCraftingPresses"],
-    );
-    jei::api::add_info(
-        &["ae2:certus_quartz_crystal"],
-        &["gui.ae2.CertusQuartzObtain"],
-    );
-    jei::api::add_info(
-        &["ae2:flawless_budding_quartz"],
-        &["ae2.rei_jei_integration.flawless_budding_quartz_description"],
-    );
-    jei::api::add_info(
-        &[
-            "ae2:flawed_budding_quartz",
-            "ae2:chipped_budding_quartz",
-            "ae2:damaged_budding_quartz",
-        ],
-        &[
-            "ae2.rei_jei_integration.imperfect_budding_quartz_decays",
-            "ae2.rei_jei_integration.budding_quartz_creation_and_worldgen",
-        ],
-    );
-    jei::api::add_info(
-        &["ae2:crank"],
-        &["ae2.rei_jei_integration.crank_description"],
-    );
-    // jeix: one facade per block after the plain facade (registerIngredients), told apart by their block: R on one
-    // shows its own recipe.
-    jei::api::register_subtype(crate::jei_facades::FACADE, crate::jei_facades::SUBTYPE);
-    jei::api::register_extra_stacks("ae2_facades", crate::jei_facades::FACADE, facades);
-    // AE2's UseCraftingRecipeTransfer / EncodePatternTransferHandler dry runs: "+" marks the cells the network and
-    // the inventory can't fill (red) and those it can craft (blue), and says so, before the click.
-    jei::api::register_transfer_state("ae2:crafting_terminal", crafting_plus);
-    jei::api::register_transfer_state("ae2:pattern_encoding_terminal", encoding_plus);
-    // jeix: "+" on the wireless crafting terminal's menu (WirelessCraftingTermMenu's transfer handler: its part's
-    // `menu_transfer`), with the crafting terminal's dry run.
-    jei::api::register_transfer(crate::wireless::WCT, "minecraft:crafting");
-    jei::api::register_transfer_state(crate::wireless::WCT, crafting_plus);
-}
-
-/// `TransferHelper`'s slot colours: a missing ingredient, one the network can craft.
-const RED_SLOT: u32 = 0x66FF_0000;
-const BLUE_SLOT: u32 = 0x4000_00FF;
-/// UseCraftingRecipeTransfer's tint of "+": something is missing, or everything missing can be crafted.
-const RED_BUTTON: u32 = 0x80FF_0000;
-const BLUE_BUTTON: u32 = 0x8045_FFFF;
-
-/// `CraftingTermMenu.findMissingIngredients` on the client: each cell in order takes one of its items from the
-/// terminal's network, else from the inventory (what one cell takes, the next can't); a cell neither fills is
-/// craftable when the network lists one of its items as craftable, else missing. (missing, craftable) cells.
-pub(crate) fn missing_cells(host: &dyn ClientHost, cells: &[jei::api::TransferCell]) -> (Vec<u32>, Vec<u32>) {
-    let mut network = crate::screens::repo_items();
-    let mut inventory: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    if let Some(p) = host.local_player() {
-        // The main inventory (slots 0 to 35), as `inventory` read it.
-        p.with_inventory(host, |view| {
-            for (_, stack) in view.iter().take_while(|(slot, _)| *slot < 36) {
-                if let Some(id) = stack.item().id(host) {
-                    *inventory.entry(id.to_owned()).or_default() += i64::from(stack.count());
-                }
-            }
-        });
-    }
-    let (mut missing, mut craftable) = (Vec::new(), Vec::new());
-    for cell in cells {
-        let ids: Vec<String> = cell.items.iter().filter_map(|k| k.id(host).map(str::to_owned)).collect();
-        if let Some(id) = ids.iter().find(|id| network.get(*id).is_some_and(|(n, _)| *n > 0)) {
-            if let Some((n, _)) = network.get_mut(id) {
-                *n -= 1;
-            }
-        } else if let Some(id) = ids.iter().find(|id| inventory.get(*id).is_some_and(|n| *n > 0)) {
-            if let Some(n) = inventory.get_mut(id) {
-                *n -= 1;
-            }
-        } else if ids.iter().any(|id| network.get(id).is_some_and(|(_, c)| *c)) {
-            craftable.push(cell.cell);
-        } else {
-            missing.push(cell.cell);
-        }
-    }
-    (missing, craftable)
-}
-
-/// UseCraftingRecipeTransfer.transferRecipe's dry run on the crafting terminal: no item at all for any cell blocks
-/// "+" ("Found no compatible items"); otherwise missing and craftable cells are marked, "+" tinted, and the tooltip
-/// says what the click will do (`TransferHelper.createCraftingTooltip`).
-fn crafting_plus(host: &dyn ClientHost, _menu: &str, category: &str, cells: &[jei::api::TransferCell]) -> Option<jei::api::TransferState> {
-    if category != "minecraft:crafting" || cells.is_empty() {
-        return None;
-    }
-    let tr = |key: &str, fallback: &str| crate::screens::tr(host, key, fallback);
-    let (missing, craftable) = missing_cells(host, cells);
-    let marks = missing.iter().map(|c| (*c, RED_SLOT)).chain(craftable.iter().map(|c| (*c, BLUE_SLOT))).collect();
-    if missing.len() == cells.len() {
-        return Some(jei::api::TransferState {
-            blocked: true,
-            marks,
-            lines: vec![format!("§c{}", tr("ae2.rei_jei_integration.no_items", "Found no compatible items"))],
-            tint: None,
-        });
-    }
-    if missing.is_empty() && craftable.is_empty() {
-        return None;
-    }
-    let mut lines = vec![tr("ae2.rei_jei_integration.move_items", "Move items")];
-    if !craftable.is_empty() {
-        lines.push(if host.modifiers().control() {
-            format!("§9{}", tr("ae2.rei_jei_integration.will_craft", "Will craft unavailable items"))
-        } else {
-            format!("§9{}", tr("ae2.rei_jei_integration.ctrl_click_to_craft", "CTRL + click to craft unavailable items"))
-        });
-    }
-    if !missing.is_empty() {
-        lines.push(format!("§c{}", tr("ae2.rei_jei_integration.missing_items", "Missing items will be skipped")));
-    }
-    Some(jei::api::TransferState { blocked: false, marks, lines, tint: Some(if missing.is_empty() { BLUE_BUTTON } else { RED_BUTTON }) })
-}
-
-/// EncodePatternTransferHandler's dry run: "+" always encodes; the cells the network can already craft are marked
-/// blue, and the tooltip says so (`TransferHelper.createEncodingTooltip`).
-fn encoding_plus(host: &dyn ClientHost, _menu: &str, _category: &str, cells: &[jei::api::TransferCell]) -> Option<jei::api::TransferState> {
-    let network = crate::screens::repo_items();
-    let craftable: Vec<u32> =
-        cells.iter().filter(|c| c.items.iter().any(|k| k.id(host).and_then(|id| network.get(id)).is_some_and(|(_, c)| *c))).map(|c| c.cell).collect();
-    let tr = |key: &str, fallback: &str| crate::screens::tr(host, key, fallback);
-    let mut lines = vec![tr("ae2.rei_jei_integration.encode_pattern", "Encode pattern")];
-    if !craftable.is_empty() {
-        lines.push(format!("§9{}", tr("ae2.rei_jei_integration.has_encoded_ingredients", "Highlighted elements are already craftable")));
-    }
-    Some(jei::api::TransferState { blocked: false, marks: craftable.into_iter().map(|c| (c, BLUE_SLOT)).collect(), lines, tint: None })
-}
-
-/// The facades JEI lists (`jei_facades::list`).
-fn facades(host: &dyn ClientHost) -> Vec<jei::api::ExtraStack> {
-    crate::jei_facades::list(host)
-        .into_iter()
-        .map(|(components, name)| jei::api::ExtraStack::new(crate::jei_facades::FACADE, &components).name(&name))
+    keys.into_iter()
+        .map(|k| crate::cells::key_id(k).to_owned())
         .collect()
 }
 
-/// JEI's R or U over an item menu's terminal entry: the recipe window on it. True when it opened (the key is taken).
-pub(crate) fn lookup(host: &dyn ClientHost, view: &ScreenView<'_>, key: &str) -> bool {
-    let Some(uses) = jei::api::lookup_key(host, key) else { return false };
-    let Some((item, components)) = crate::wireless::hovered_stack(host, view) else { return false };
-    jei::api::show_stack(&item, &components, uses);
-    true
-}
-
-/// JEIPlugin.getGuiClickableAreas: the inscriber screen's arrow, from the window's top left.
-pub(crate) const INSCRIBER_AREA: [f32; 4] = [82.0, 39.0, 26.0, 16.0];
-
-pub(crate) fn on_area(rect: [f32; 4], mouse: [f32; 2]) -> bool {
-    let [x, y, w, h] = INSCRIBER_AREA;
-    let (ax, ay) = (rect[0] + x, rect[1] + y);
-    mouse[0] >= ax && mouse[0] < ax + w && mouse[1] >= ay && mouse[1] < ay + h
-}
-
-fn on_inscriber_area(screen: &ScreenView<'_>) -> bool {
-    screen.menu == Some(crate::machines::INSCRIBER) && on_area(screen.rect, screen.mouse)
-}
-
-/// A left click on the arrow: the inscriber's recipes (its uses as their catalyst).
-pub(crate) fn pressed(screen: &ScreenView<'_>, button: i32) -> bool {
-    if button == 0 && on_inscriber_area(screen) {
-        jei::api::show(crate::machines::INSCRIBER, true);
-        return true;
+fn attunement(host: &dyn ClientHost) -> Vec<Card> {
+    let mut cards = Vec::new();
+    for (kind, label) in [
+        ("fe_p2p_tunnel", "gui.ae2.P2PAttunementEnergy"),
+        ("fluid_p2p_tunnel", "gui.ae2.P2PAttunementFluid"),
+    ] {
+        let label = Text::translate(
+            "ae2.rei_jei_integration.p2p_api_attunement",
+            vec![Text::translate(label, vec![])],
+        );
+        if let Some(card) = attunement_card(host, kind, api_items(kind), label) {
+            cards.push(card);
+        }
     }
-    false
+    for kind in TUNNELS {
+        let label = Text::translate("ae2.rei_jei_integration.p2p_tag_attunement", vec![]);
+        if let Some(card) = attunement_card(host, kind, tag_items(host, kind), label) {
+            cards.push(card);
+        }
+    }
+    cards
 }
 
-/// The area's tooltip (IGuiClickableArea's "Show Recipes").
-pub(crate) fn render_post(
+fn attunement_card(
     host: &dyn ClientHost,
-    draw: &mut dyn DrawContext,
-    screen: &ScreenView<'_>,
-) {
-    if on_inscriber_area(screen) {
-        let label = host
-            .translate("jei.tooltip.show.recipes")
-            .unwrap_or_else(|| "Show Recipes".to_owned());
-        let _ = draw.gui_tooltip(&[Text::literal(label)], screen.mouse);
+    kind: &str,
+    ids: Vec<String>,
+    label: Text,
+) -> Option<Card> {
+    let mut input = RecipeSlot::new(RecipeIngredientRole::Input, 1, 1);
+    input.add_item_stacks(ids.iter().filter_map(|id| item(host, id, 1)));
+    if input.ingredients.is_empty() {
+        return None;
     }
+    let mut output = RecipeSlot::new(RecipeIngredientRole::Output, 60, 1);
+    output.add_item_stack(item(host, &format!("ae2:{kind}"), 1)?);
+    Some(Card {
+        slots: vec![input, output],
+        labels: vec![([1.0, 24.0], label)],
+    })
 }
 
 #[cfg(test)]
@@ -337,11 +647,10 @@ mod tests {
 
     #[test]
     fn inscriber_arrow_area() {
-        let rect = [100.0, 50.0, 176.0, 176.0];
-        assert!(on_area(rect, [182.0, 89.0]));
-        assert!(on_area(rect, [207.9, 104.9]));
-        assert!(!on_area(rect, [208.0, 89.0]));
-        assert!(!on_area(rect, [181.0, 89.0]));
+        assert!(INSCRIBER_ARROW.contains(82.0, 39.0));
+        assert!(INSCRIBER_ARROW.contains(107.9, 54.9));
+        assert!(!INSCRIBER_ARROW.contains(108.0, 54.9));
+        assert!(!INSCRIBER_ARROW.contains(81.0, 39.0));
     }
 
     #[test]
