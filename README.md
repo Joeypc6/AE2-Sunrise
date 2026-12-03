@@ -23,6 +23,10 @@ edges, and report what you find in this repository's issues.
 | ![An ME network: controller, drives, crafting CPU, assemblers and terminals](docs/images/1-network.jpg) | ![The ME terminal with stored and craftable items](docs/images/2-terminal.jpg) |
 | ![A crafting plan](docs/images/3-plan.jpg) | ![A meteorite crater with its sky stone core](docs/images/4-meteorite.jpg) |
 
+![Formation Plane menu with wheat seeds in the first filter slot and a Wheat Seeds tooltip](docs/images/5-formation-plane.png)
+
+*Formation Plane filter with wheat seeds selected (unreleased Sunrise Dev cffe922 test build).*
+
 ## What is in it
 
 - **ME network:** controllers, cables (glass, covered, smart, dense, in every colour), channels, energy acceptors and
