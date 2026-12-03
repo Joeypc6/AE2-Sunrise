@@ -2,7 +2,7 @@
 //! craftingcpu.png), the pattern encoding terminal's encoding panel (pattern_modes.png), and the crafting request
 //! screens: the amount (CraftAmountScreen, craft_amt.png) and the plan (CraftConfirmScreen, craftingreport.png), the
 //! screens of the server's CraftAmountMenu and CraftConfirmMenu (`submenu`). CraftErrorScreen (in Java an AESubScreen
-//! of the plan's, client side) is drawn in the plan's place, on craft_error.png, with Replan, Retry and Cancel.
+//! of the plan's, client side) keeps CraftConfirmMenu open for Replan, Retry and Cancel.
 
 use crate::autocraft::*;
 use crate::cells::*;
@@ -139,6 +139,7 @@ pub(crate) struct CraftClient {
     overlay: Option<Overlay>,
     /// The plan under CraftErrorScreen, shown again as it goes back.
     plan_kept: Option<PlanView>,
+    confirm_visible: bool,
     confirm_cpu: ConfirmCpu,
     cpu: CpuView,
     outgoing: Vec<String>,
@@ -538,6 +539,13 @@ pub(crate) const CONFIRM_SIZE: [f32; 2] = [238.0, 206.0];
 /// server for the amount menu (MEStorageMenu's AUTO_CRAFT: CraftAmountMenu.open with the terminal's locator).
 pub(crate) fn pressed(host: &mut dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
     crate::encoder::note_mouse(screen.mouse);
+    if screen.mod_screen == Some(ERROR_SCREEN) {
+        let o = confirm_origin(crate::screens::gui());
+        if button == 0 && error_click([screen.mouse[0] - o[0], screen.mouse[1] - o[1]]) {
+            host.mod_screen_close(ERROR_SCREEN);
+        }
+        return true;
+    }
     // enc: the access terminal's creative copy (the middle button on a slot).
     if crate::access_term::is_open(screen) && button == 2 {
         let at = [screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]];
@@ -633,6 +641,21 @@ pub(crate) fn confirm_scrolled(dy: f64) -> bool {
 /// Over a terminal: the encoder's amount dialog (SetProcessingPatternAmountScreen) and the crafting status.
 pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
     crate::encoder::note_mouse(screen.mouse);
+    if screen.mod_screen == Some(ERROR_SCREEN) {
+        if let Some(Overlay::Error(error)) = with(|c| c.overlay.clone()) {
+            let size = d.size();
+            crate::screens::gui_size(size);
+            let o = confirm_origin(size);
+            draw_error(host, d, o, &error);
+            let mut lines = Vec::new();
+            error_tooltip(host, [screen.mouse[0] - o[0], screen.mouse[1] - o[1]], &error, &mut lines);
+            if !lines.is_empty() {
+                let lines: Vec<_> = lines.into_iter().map(Text::literal).collect();
+                let _ = d.gui_tooltip(&lines, screen.mouse);
+            }
+        }
+        return;
+    }
     if let Some((rect, icon)) = crate::encoder::dialog_frame(screen, d.size()) {
         crate::encoder::dialog_draw(host, d, rect, &icon);
         return;
@@ -663,6 +686,10 @@ pub(crate) fn open_confirm() {
         c.plan_kept = None;
         c.confirm_cpu = ConfirmCpu::default();
     });
+}
+
+pub(crate) fn confirm_visible(visible: bool) {
+    with(|c| c.confirm_visible = visible);
 }
 
 fn shift_down(host: &dyn ClientHost) -> bool {
@@ -949,13 +976,7 @@ pub(crate) fn confirm_tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut V
                 lines.extend(full_lines(host, k, &[(*used, PLAN_WORDS[0].1, PLAN_WORDS[0].2), (*missing, PLAN_WORDS[1].1, PLAN_WORDS[1].2), (*craft, PLAN_WORDS[2].1, PLAN_WORDS[2].2)]));
             }
         }
-        Some(Overlay::Error(StartError::MissingIngredient(Some((k, n))))) => {
-            let e = error_origin();
-            if inside(at, [e[0] + ERROR_SLOT[0], e[1] + ERROR_SLOT[1], 16.0, 16.0]) {
-                lines.push(key_name(host, &k));
-                lines.push(format!("§7{}", k.format_amount(n, AmountFormat::Full)));
-            }
-        }
+        Some(Overlay::Error(error)) => error_tooltip(host, at, &error, lines),
         _ => {}
     }
 }
@@ -966,7 +987,10 @@ pub(crate) fn confirm_tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut V
 pub(crate) fn confirm_click(at: [f32; 2], right: bool) -> bool {
     let overlay = with(|c| c.overlay.clone());
     if let Some(Overlay::Error(_)) = overlay {
-        return error_click(at);
+        if error_click(at) {
+            close_error();
+        }
+        return true;
     }
     if inside(at, CONFIRM_CANCEL) {
         crate::submenu::send("cancel");
@@ -995,6 +1019,12 @@ pub(crate) fn confirm_key(key: &str) -> bool {
 
 // ---- CraftErrorScreen (craft_error.json, craft_error.png): an AESubScreen of CraftConfirmScreen
 
+pub(crate) const ERROR_SCREEN: &str = "ae2:craft_error";
+
+fn confirm_origin(size: [f32; 2]) -> [f32; 2] {
+    [((size[0] - CONFIRM_SIZE[0]) / 2.0).floor(), ((size[1] - CONFIRM_SIZE[1]) / 2.0).floor()]
+}
+
 /// Its window, centred where the plan's was.
 const ERROR_SIZE: [f32; 2] = [219.0, 87.0];
 const ERROR_REPLAN: [f32; 4] = [5.0, 62.0, 50.0, 20.0];
@@ -1008,6 +1038,16 @@ const ERROR_COLOR: u32 = 0xFFCE_2401;
 
 fn error_origin() -> [f32; 2] {
     [((CONFIRM_SIZE[0] - ERROR_SIZE[0]) / 2.0).floor(), ((CONFIRM_SIZE[1] - ERROR_SIZE[1]) / 2.0).floor()]
+}
+
+fn error_tooltip(host: &dyn ClientHost, at: [f32; 2], error: &StartError, lines: &mut Vec<String>) {
+    let e = error_origin();
+    if let StartError::MissingIngredient(Some((key, amount))) = error
+        && inside(at, [e[0] + ERROR_SLOT[0], e[1] + ERROR_SLOT[1], 16.0, 16.0])
+    {
+        lines.push(key_name(host, key));
+        lines.push(format!("§7{}", key.format_amount(*amount, AmountFormat::Full)));
+    }
 }
 
 /// CraftErrorScreen's text for the error (GuiText.CraftError*; NO_SUITABLE_CPU with its counts in brackets).
@@ -1079,10 +1119,17 @@ fn error_click(at: [f32; 2]) -> bool {
     let at = [at[0] - e[0], at[1] - e[1]];
     let action = [(ERROR_REPLAN, "replan"), (ERROR_RETRY, "start"), (ERROR_CANCEL, "cancel")].into_iter().find(|(r, _)| inside(at, *r)).map(|(_, a)| a);
     if let Some(action) = action {
-        with(|c| c.overlay = Some(c.plan_kept.take().map_or(Overlay::Waiting, Overlay::Plan)));
         crate::submenu::send(action);
     }
-    true
+    action.is_some()
+}
+
+pub(crate) fn close_error() {
+    with(|c| {
+        if matches!(c.overlay, Some(Overlay::Error(_))) {
+            c.overlay = Some(c.plan_kept.take().map_or(Overlay::Waiting, Overlay::Plan));
+        }
+    });
 }
 
 /// Keys over a terminal: the encoder's amount dialog and the crafting status take them while open.
@@ -1349,7 +1396,7 @@ fn parse_row(line: &str) -> Option<(AeKey, i64, i64, i64)> {
     Some((key_from_string(f.next()?)?, a, b, c))
 }
 
-pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
+pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
     match channel {
         NET_PLAN => {
@@ -1371,12 +1418,16 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
             // A start refused: CraftErrorScreen over the plan, which it goes back to.
             if let Some(why) = head.strip_prefix("#error ") {
                 let e = StartError::decode(why);
-                with(|c| {
+                let show_over_menu = with(|c| {
                     if let Some(Overlay::Plan(p)) = c.overlay.take() {
                         c.plan_kept = Some(p);
                     }
                     c.overlay = Some(Overlay::Error(e));
+                    c.confirm_visible
                 });
+                if show_over_menu && host.mod_screen_open_over_menu(ERROR_SCREEN) {
+                    confirm_visible(false);
+                }
                 return true;
             }
             // CraftConfirmMenu's CPU fields (CraftingCPUCycler's listener), sent as they change.
@@ -1397,7 +1448,13 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
             } else {
                 return true;
             };
-            with(|c| c.overlay = overlay);
+            with(|c| {
+                c.overlay = overlay;
+                c.plan_kept = None;
+            });
+            if host.mod_screen() == Some(ERROR_SCREEN) {
+                host.mod_screen_close(ERROR_SCREEN);
+            }
             true
         }
         NET_CPU => {

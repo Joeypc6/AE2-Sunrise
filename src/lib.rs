@@ -143,7 +143,7 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
-        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(channel, data) {
+        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
             return Ok(());
         }
         if !part_screens::from_server(channel, data) {
@@ -996,7 +996,18 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
+    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+        craft_screens::confirm_visible(event.screen.menu == Some(submenu::CRAFT_CONFIRM));
+    }
+
     fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        if event.screen.mod_screen == Some(craft_screens::ERROR_SCREEN) {
+            craft_screens::close_error();
+            return;
+        }
+        if event.screen.menu == Some(submenu::CRAFT_CONFIRM) {
+            craft_screens::confirm_visible(false);
+        }
         if event.screen.mod_screen == Some(term_ui::SETTINGS_SCREEN) {
             term_ui::closing();
             return;
