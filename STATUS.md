@@ -7,13 +7,12 @@ and SDK 814d486a73389a36d02a4e5b1e04e43edd13a439. The budget is at most 0.1 ms a
 client frame and server tick, with no AE2-attributable normal-play hitch over 1 ms.
 
 The Windows rig uses an Intel Core i9-10850K (10 cores, 20 threads), a GeForce RTX 5070 Ti,
-and 32 GiB RAM. The planned controlled comparison uses copies of AE2Cffe2 at 1280 × 720
-with 12 render chunks and 8 simulation chunks, with the game offscreen and all audio muted.
-Collect engine CPU frame and server-tick timings on both copies, and AE2 self-timing on the
-modded copy. Hold the camera and settings constant for idle, repeat a movement route, and
-sample the mod while its grid is transferring items. Mod blocks are missing in the no-AE2
-copy, so engine deltas also include the cost of rendering and ticking those blocks. AE2
-self-timing measures hooks and excludes engine overhead outside them.
+and 32 GiB RAM. The comparison used copies of AE2Cffe2, all audio muted, with 12 render
+chunks, 8 simulation chunks and 637 loaded chunks. The configured 1280 × 720 produced a
+2240 × 1260 render surface at the rig's Windows scale. The runs shared camera settings
+for idle and used the same two camera passes for movement. Missing AE2 blocks in the
+baseline change the scene and the work the engine performs. AE2 self-timing measures
+hooks and excludes engine overhead outside them.
 
 ### Current evidence
 
@@ -37,11 +36,41 @@ self-timing measures hooks and excludes engine overhead outside them.
   carries the matching built-in SDK JEI stamp. The verifier's dependency identity
   lookup only includes external mods. The exact Windows integration and release remain
   blocked on a launcher fix.
-- A separate diagnostic pair omits only the optional JEI dependency from each test
-  package's manifest. It is intended to measure the core scheduler on the public build
-  once the exclusive Windows slot is available. The release candidate retains JEI.
-  Core frame/tick deltas, hitch attribution, and in-game wake and save/reload are
-  still pending. The older results below do not establish a current budget verdict.
+### Core-only Windows diagnostics (2026-12-03)
+
+Both diagnostic packages passed native verification with the optional JEI dependency
+omitted from their test manifests. The reference used 3fcf44f and the scheduler candidate
+used 5ceb9ee. Each package and the no-mod baseline ran once. The release package retains
+JEI and still requires its own Windows integration run.
+
+| Whole-game means, ms | Baseline | Reference | Scheduler candidate |
+|---|---:|---:|---:|
+| Idle frame CPU | 0.578 | 0.924 | 1.254 |
+| Idle server tick | 3.533 | 5.267 | 6.267 |
+| Moving frame CPU | 1.602 | 2.435 | 2.830 |
+| Moving server tick | 3.268 | 4.920 | 5.997 |
+| Active grid frame CPU | — | 2.633 | 2.639 |
+| Server tick query after the active pass | — | 5.2 | 5.8 |
+
+| Idle AE2 hook timing, ms | Reference mean / worst | Scheduler candidate mean / worst |
+|---|---:|---:|
+| Client frame | 0.01353 / 0.0826 | 0.02219 / 0.2145 |
+| Server tick | 0.08204 / 0.2803 | 0.10112 / 0.4042 |
+
+The candidate missed the 0.1 ms idle server hook target and stayed within the idle
+client hook target on average. Idle hook timing used 46 and 32 complete 1,000-frame
+windows for the reference and candidate respectively, and five complete 200-tick
+windows each. Whole-game deltas exceeded 0.1 ms. The single runs, different baseline
+scene and inspector timing overhead limit attribution. The two 8-second camera passes
+provided about 480 frames, so they could not resolve a separate 1,000-frame hook window
+or establish the 1 ms normal-play hitch target. The active grid pass also lacked an
+isolated hook timing window and a comparable no-mod grid.
+
+Both packages transferred cobblestone to the output chest by the first five-tick
+poll. After 800 idle ticks, both transferred new oak by the 25-tick poll and retained
+all eight oak after save and reload. After reloading, the reference transferred newly
+inserted granite by the 30-tick poll and the candidate by the five-tick poll. Poll counts
+exclude command overhead and establish transfer and wake behavior at the sampled times.
 
 ## Historical performance (2026-11-29, earlier pin 54595dff31)
 
