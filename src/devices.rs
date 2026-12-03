@@ -582,37 +582,36 @@ impl BlockPart for Device {
 
 /// A device's logic for a tick on its fields: a block's own, or a hosted part's (`bus::tick`, at its node).
 pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
-    let block = block.to_owned();
     // `ticks`: only the devices that say when they next need a run may sleep; one whose screen is open doesn't.
-    if !crate::ticks::schedules(&block) || crate::storage::viewed(host.dimension(), pos) {
+    if !crate::ticks::schedules(block) || crate::storage::viewed(host.dimension(), pos) {
         crate::ticks::every_tick();
     } else {
         crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE);
     }
-    { let _s = crate::perf::sub("wrench::apply_pending"); crate::wrench::apply_pending(&*host, pos, &block, fields); }
-    { let _s = crate::perf::sub("net::device_tick"); crate::net::device_tick(host, pos, &block, fields); }
+    { let _s = crate::perf::sub("wrench::apply_pending"); crate::wrench::apply_pending(&*host, pos, block, fields); }
+    { let _s = crate::perf::sub("net::device_tick"); crate::net::device_tick(host, pos, block, fields); }
 
-        if crate::storage::is_holder(&block) {
-            { let _s = crate::perf::sub("storage::holder_tick"); crate::storage::holder_tick(host.dimension(), pos, &block, fields); }
+        if crate::storage::is_holder(block) {
+            { let _s = crate::perf::sub("storage::holder_tick"); crate::storage::holder_tick(host.dimension(), pos, block, fields); }
         }
-        if crate::storage::is_terminal(&block) {
+        if crate::storage::is_terminal(block) {
             { let _s = crate::perf::sub("storage::flush_insert_slot"); crate::storage::flush_insert_slot(host, pos, fields); }
         }
         // enc: the encoder's amount dialog values and an encoded pattern put in its slot.
         if block == "ae2:pattern_encoding_terminal" {
             { let _s = crate::perf::sub("encoder::tick"); crate::encoder::tick(host, pos, fields); }
         }
-        if crate::parts::kind(&block).is_some() {
-            { let _s = crate::perf::sub("parts::tick"); crate::parts::tick(host, pos, &block, fields); }
+        if crate::parts::kind(block).is_some() {
+            { let _s = crate::perf::sub("parts::tick"); crate::parts::tick(host, pos, block, fields); }
         }
         if block == "ae2:spatial_io_port" {
             { let _s = crate::perf::sub("spatial::port_tick"); crate::spatial::port_tick(host, pos, fields); }
         }
-        if crate::autocraft::is_provider(&block) {
+        if crate::autocraft::is_provider(block) {
             { let _s = crate::perf::sub("autocraft::provider_tick"); crate::autocraft::provider_tick(host, pos, fields); }
         }
-        if crate::net::is_crafting(&block) {
-            { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, &block, fields); }
+        if crate::net::is_crafting(block) {
+            { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, block, fields); }
         }
         if block == "ae2:molecular_assembler" {
             { let _s = crate::perf::sub("autocraft::assembler_tick"); crate::autocraft::assembler_tick(host, pos, fields); }
@@ -621,7 +620,7 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
             { let _s = crate::perf::sub("world::charger_tick"); crate::world::charger_tick(host, pos, fields); }
         }
         // polish: what the charger's and assembler's renderers draw, the accelerator's lit look.
-        { let _s = crate::perf::sub("effects::device_looks"); crate::effects::device_looks(host, pos, &block, fields); }
+        { let _s = crate::perf::sub("effects::device_looks"); crate::effects::device_looks(host, pos, block, fields); }
         if block == "ae2:annihilation_plane" {
             { let _s = crate::perf::sub("planes::annihilation_tick"); crate::planes::annihilation_tick(host, pos, fields); }
         }
@@ -642,22 +641,22 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
         if block == "ae2:chest" {
             { let _s = crate::perf::sub("me_chest::chest_tick"); crate::me_chest::chest_tick(host, pos, fields); }
         }
-        { let _s = crate::perf::sub("comparator::tick"); crate::comparator::tick(host, pos, &block, fields); }
+        { let _s = crate::perf::sub("comparator::tick"); crate::comparator::tick(host, pos, block, fields); }
         // [blocks] Gap-list item 8: monitors.
-        if crate::monitors::is_monitor(&block) {
+        if crate::monitors::is_monitor(block) {
             { let _s = crate::perf::sub("monitors::tick"); crate::monitors::tick(host, pos, fields); }
         }
-        if crate::links::is_toggle(&block) {
-            { let _s = crate::perf::sub("links::toggle_tick"); crate::links::toggle_tick(host, pos, &block); }
+        if crate::links::is_toggle(block) {
+            { let _s = crate::perf::sub("links::toggle_tick"); crate::links::toggle_tick(host, pos, block); }
         }
-        if crate::qnb::is_qnb(&block) {
-            { let _s = crate::perf::sub("qnb::tick"); crate::qnb::tick(host, pos, &block, fields); }
+        if crate::qnb::is_qnb(block) {
+            { let _s = crate::perf::sub("qnb::tick"); crate::qnb::tick(host, pos, block, fields); }
         }
         if block == crate::anchor::ANCHOR {
             { let _s = crate::perf::sub("anchor::tick"); crate::anchor::tick(host, pos, fields); }
         }
-        if crate::machines::is_machine(&block) {
-            { let _s = crate::perf::sub("machines::tick"); crate::machines::tick(host, pos, &block, fields); }
+        if crate::machines::is_machine(block) {
+            { let _s = crate::perf::sub("machines::tick"); crate::machines::tick(host, pos, block, fields); }
         }
 }
 
@@ -793,22 +792,20 @@ impl BlockEntityPart for Device {
 
     fn block_entity_tick(&self, event: &mut BlockEntityTickEvent<'_>) {
         let _perf = crate::perf::span(crate::perf::K::BeTick);
-        {
-            static SEEN: std::sync::Mutex<Option<std::collections::HashSet<[i32; 3]>>> = std::sync::Mutex::new(None);
-            if let Some(pos) = event.subject.with_view(|v| v.position())
-                && SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(pos)
-            {
-                crate::util::debug(&format!("block_entity_tick: first at {pos:?}"));
+        // Read the position and the cable's idle state together before copying any saved fields.
+        let Some((here_pos, idle_cable)) = event.subject.with_view(|v| {
+            (v.position(), v.nbt().contains_key(&java("cable")) && crate::bus::idle(v.nbt()))
+        }) else { return };
+        if crate::util::debug_on() {
+            static SEEN: std::sync::Mutex<Option<std::collections::HashSet<Pos>>> = std::sync::Mutex::new(None);
+            if SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(here_pos) {
+                crate::util::debug(&format!("block_entity_tick: first at {here_pos:?}"));
             }
         }
-        // W1: a cable bus with no part has nothing to tick (its looks, shapes and light follow events, `bus::refresh`):
-        // read in place, before any field is copied.
-        if event.subject.with_view(|v| v.nbt().contains_key(&java("cable")) && crate::bus::idle(v.nbt())) == Some(true) {
+        if idle_cable {
             return;
         }
-        // The entity's fields as they are, worked on as before and written back where they changed.
-        // TickManagerService: a device with nothing to do before a known tick sleeps until then (`ticks`).
-        let Some(here_pos) = event.subject.with_view(|v| v.position()) else { return };
+        // A device sleeps until its next requested tick or a wake from a relevant change.
         let dim = event.subject.host().dimension();
         let tick = crate::net::with_net(dim, |n| n.tick);
         if crate::ticks::sleeping(dim, here_pos, tick) {
@@ -852,6 +849,14 @@ impl BlockEntityPart for Device {
         // The view leaves the chunk as it was: what is saved changed (BlockEntity.setChanged, as the tick's reply did).
         if saved {
             let _ = handle.set_changed(event.subject.host());
+        }
+    }
+
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        if let BlockEntitySideScope::Server(scope) = &mut event.subject
+            && let Some(pos) = scope.with_view(|v| v.position())
+        {
+            crate::ticks::forget(scope.host().dimension(), pos);
         }
     }
 

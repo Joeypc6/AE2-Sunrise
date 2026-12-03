@@ -1,11 +1,38 @@
 # AE2 on Sunrise: status
 
-Pin: `54595dff3166aa779944dc17346e130f90ec637d` (main 8207f6d6aa, rollup 264, plus the #6984 tick fix).
-Branch `one-to-one`. What is left for 1:1 with Java AE2 is in `HANDOFF-1TO1.md`.
+## Current performance pass (public Dev 814d486)
 
-## Performance (budget: at most 0.1 ms per client frame and 0.1 ms per server tick, no hitch over 1 ms)
+The reference is AE2 15.4.15 at 3fcf44f on sdk-814d486, pinned to Sunrise Dev 2026-12-02
+and SDK 814d486a73389a36d02a4e5b1e04e43edd13a439. The budget is at most 0.1 ms added per
+client frame and server tick, with no AE2-attributable normal-play hitch over 1 ms.
 
-**Verdict: the client is within budget. The server is over it (about 0.21-0.25 ms per tick in the test world).**
+The Windows rig uses an Intel Core i9-10850K (10 cores, 20 threads), a GeForce RTX 5070 Ti,
+and 32 GiB RAM. The planned controlled comparison uses copies of AE2Cffe2 at 1280 × 720
+with 12 render chunks and 8 simulation chunks, with the game offscreen and all audio muted.
+Collect engine CPU frame and server-tick timings on both copies, and AE2 self-timing on the
+modded copy. Hold the camera and settings constant for idle, repeat a movement route, and
+sample the mod while its grid is transferring items. Mod blocks are missing in the no-AE2
+copy, so engine deltas also include the cost of rendering and ticking those blocks. AE2
+self-timing measures hooks and excludes engine overhead outside them.
+
+### Current evidence
+
+- The reference packed on the Linux VM against the public SDK.
+- The candidate removes a block-ID allocation from device runs and combines the position and
+  idle-cable reads. It caches the six cable-part keys used by the idle check and only tracks
+  first-tick diagnostics when debug logging is enabled.
+- A regression reproduced an old sleep deadline suppressing ticks after a world clock
+  restarted. The scheduler now resets on server stop and discards a new block entity's
+  predecessor's deadline on load. The regression passed after the fix. The Linux VM
+  all-targets check and all 291 JEI-enabled unit tests passed.
+- Current frame cost, idle and active server cost, hitch attribution, and in-game wake and
+  save/reload remain pending the exclusive Windows slot. No current budget or release
+  verdict follows from the older measurements below.
+
+## Historical performance (2026-11-29, earlier pin 54595dff31)
+
+The 0.020 ms/frame and 0.21–0.25 ms/tick figures below predate the tick scheduler
+and the public Dev 814d486 rebase. At that time the measured server average exceeded budget.
 
 ### Method
 
@@ -72,7 +99,7 @@ Branch `one-to-one`. What is left for 1:1 with Java AE2 is in `HANDOFF-1TO1.md`.
   Parts and facades keep their draw like plain cables (monitors excepted).
 - Worst tick went from 2.3-2.7 ms (Tiny TNT scan, plus the network pass every second) down to 0.5-0.65 ms.
 
-### What is left to meet the server budget
+### What still needed work at the time
 
 The port ticks every device and every part every tick: a field copy, about 30 checks, the cell's looks. Java's AE2
 puts idle grid nodes to sleep (`TickRates`, `TickingRequest.sleep`). Doing the same here is the remaining work:

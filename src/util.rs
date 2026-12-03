@@ -131,7 +131,7 @@ pub(crate) fn debug(line: &str) {
 
 /// Whether the `ae2-debug` flag file is in the game folder: looked up at most every 2 seconds (a file lookup on
 /// each line cost a file system call a frame on the hot paths that log).
-fn debug_on() -> bool {
+pub(crate) fn debug_on() -> bool {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     static ON: AtomicBool = AtomicBool::new(false);
     static NEXT: AtomicU64 = AtomicU64::new(0);

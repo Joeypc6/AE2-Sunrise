@@ -788,7 +788,9 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
 /// Whether a cable bus's saved compound holds no part: its tick has nothing to run (its arms, channels, shapes and
 /// light follow events: `refresh`). Read from the compound in place, before any field is copied.
 pub(crate) fn idle(nbt: &Compound) -> bool {
-    (0..6).all(|s| !nbt.contains_key(&java(&part_key(s))))
+    static KEYS: std::sync::OnceLock<[JavaString; 6]> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| std::array::from_fn(|s| java(&part_key(s))))
+        .iter().all(|key| !nbt.contains_key(key))
 }
 
 // ---- The cell's tick: each part's logic on its own fields

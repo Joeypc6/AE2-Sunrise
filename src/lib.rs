@@ -710,6 +710,7 @@ impl Hooks for Mod {
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        ticks::forget_all();
         net::forget_all();
         bus::forget_all();
         storage::forget_all();

@@ -43,8 +43,8 @@ fn with<R>(f: impl FnOnce(&mut HashMap<(&'static str, Pos), Entry>) -> R) -> R {
 pub(crate) fn sleeping(dim: &'static str, pos: Pos, tick: u64) -> bool {
     let wake = WAKE.load(Relaxed);
     let (asleep, last) = with(|m| match m.get(&(dim, pos)) {
-        Some(e) => (e.wake == wake && tick < e.due, Some(e.last)),
-        None => (false, None),
+        Some(e) if tick >= e.last => (e.wake == wake && tick < e.due, Some(e.last)),
+        _ => (false, None),
     });
     if !asleep {
         let elapsed = last.map_or(1, |l| tick.saturating_sub(l).max(1));
@@ -94,6 +94,18 @@ pub(crate) fn wake(dim: &'static str, pos: Pos) {
             e.due = 0;
         }
     });
+}
+
+/// A newly loaded block entity starts its own schedule.
+pub(crate) fn forget(dim: &'static str, pos: Pos) {
+    if let Some(m) = SCHED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(&(dim, pos));
+    }
+}
+
+/// A stopped server has no live block entities.
+pub(crate) fn forget_all() {
+    *SCHED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Every block entity runs on its next tick.
@@ -162,5 +174,15 @@ mod tests {
         ran(dim, pos);
         wake_all();
         assert!(!sleeping(dim, pos, 18));
+        request(40);
+        ran(dim, pos);
+        // A restarted world's clock begins before the previous run.
+        assert!(!sleeping(dim, pos, 1));
+        assert_eq!(elapsed(), 1);
+        request(30);
+        ran(dim, pos);
+        forget(dim, pos);
+        assert!(!sleeping(dim, pos, 2));
+        assert_eq!(elapsed(), 1);
     }
 }
