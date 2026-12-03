@@ -536,7 +536,7 @@ pub(crate) const CONFIRM_SIZE: [f32; 2] = [238.0, 206.0];
 
 /// A press over a terminal: a click on a craftable with none stored (or the middle button on any entry) asks the
 /// server for the amount menu (MEStorageMenu's AUTO_CRAFT: CraftAmountMenu.open with the terminal's locator).
-pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
+pub(crate) fn pressed(host: &mut dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
     crate::encoder::note_mouse(screen.mouse);
     // enc: the access terminal's creative copy (the middle button on a slot).
     if crate::access_term::is_open(screen) && button == 2 {
@@ -547,19 +547,21 @@ pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i3
         }
         return false;
     }
+    // The amount dialog takes every press, including when it covers the menu.
+    if let Some((rect, _)) = crate::encoder::dialog_frame(screen, crate::screens::gui()) {
+        crate::encoder::dialog_pressed(screen.mouse, rect);
+        crate::encoder::return_if_done(host);
+        return true;
+    }
     if !crate::screens::our_menu(screen) {
         return false;
-    }
-    // enc: the encoder's amount dialog takes every press; the middle button on a processing cell opens it.
-    if crate::encoder::dialog_open() {
-        crate::encoder::dialog_pressed(screen.mouse, screen.rect);
-        return true;
     }
     if button == 2
         && crate::bus::menu(screen.menu) == Some("ae2:pattern_encoding_terminal")
         && !with(|c| c.status_open)
         && crate::encoder::middle_click([screen.mouse[0] - screen.rect[0], screen.mouse[1] - screen.rect[1]], crate::screens::foot_now())
     {
+        crate::encoder::open_dialog_over_menu(host, screen);
         return true;
     }
     if with(|c| c.status_open) {
@@ -596,7 +598,7 @@ pub(crate) fn scrolled(screen: &ScreenView<'_>, dy: f64) -> bool {
             true
         });
     }
-    if crate::screens::our_menu(screen) && crate::encoder::dialog_open() {
+    if screen.mod_screen == Some(crate::encoder::AMOUNT_SCREEN) || (crate::screens::our_menu(screen) && crate::encoder::dialog_open()) {
         return true;
     }
     if crate::bus::menu(screen.menu) == Some("ae2:pattern_encoding_terminal")
@@ -631,11 +633,11 @@ pub(crate) fn confirm_scrolled(dy: f64) -> bool {
 /// Over a terminal: the encoder's amount dialog (SetProcessingPatternAmountScreen) and the crafting status.
 pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
     crate::encoder::note_mouse(screen.mouse);
-    if !crate::screens::our_menu(screen) {
+    if let Some((rect, icon)) = crate::encoder::dialog_frame(screen, d.size()) {
+        crate::encoder::dialog_draw(host, d, rect, &icon);
         return;
     }
-    if crate::encoder::dialog_open() {
-        crate::encoder::dialog_draw(host, d, screen.rect, &crate::screens::menu_block(screen));
+    if !crate::screens::our_menu(screen) {
         return;
     }
     if with(|c| c.status_open) {
@@ -1084,13 +1086,14 @@ fn error_click(at: [f32; 2]) -> bool {
 }
 
 /// Keys over a terminal: the encoder's amount dialog and the crafting status take them while open.
-pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
+pub(crate) fn key(host: &mut dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
+    if screen.mod_screen == Some(crate::encoder::AMOUNT_SCREEN) || (crate::screens::our_menu(screen) && crate::encoder::dialog_open()) {
+        crate::encoder::dialog_key(key);
+        crate::encoder::return_if_done(host);
+        return true;
+    }
     if !crate::screens::our_menu(screen) {
         return false;
-    }
-    if crate::encoder::dialog_open() {
-        crate::encoder::dialog_key(key);
-        return true;
     }
     if with(|c| c.status_open) {
         // Escape goes back to the terminal; other keys stay with the status.
@@ -1103,12 +1106,12 @@ pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
 }
 
 pub(crate) fn typed(screen: &ScreenView<'_>, ch: char) -> bool {
-    if !crate::screens::our_menu(screen) {
-        return false;
-    }
-    if crate::encoder::dialog_open() {
+    if screen.mod_screen == Some(crate::encoder::AMOUNT_SCREEN) || (crate::screens::our_menu(screen) && crate::encoder::dialog_open()) {
         crate::encoder::dialog_typed(ch);
         return true;
+    }
+    if !crate::screens::our_menu(screen) {
+        return false;
     }
     with(|c| c.status_open)
 }

@@ -4,8 +4,7 @@
 //! the two the server acts on (notify about finished jobs, clear the crafting grid on close) are told to it as a
 //! terminal opens and when they change.
 //!
-//! The fork opens no second screen over a menu's (as the crafting dialogs), so the settings are drawn over the terminal
-//! in `screen_render_post` and take its clicks and keys while open.
+//! The settings open as a client screen over the terminal, leaving its server menu open.
 
 use crate::cells::*;
 use crate::config::{self, S_AUTO_FOCUS, S_CLEAR_EXTERNAL, S_CLEAR_GRID, S_EXTERNAL_SEARCH, S_NOTIFY, S_PIN, S_REMEMBER_SEARCH, S_SYNC_EXTERNAL};
@@ -16,6 +15,8 @@ use crate::util::InventoryCopy;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
+
+pub(crate) const SETTINGS_SCREEN: &str = "ae2:terminal_settings";
 
 const TEXT: u32 = 0xFF40_4040;
 /// TerminalSettingsScreen's checkboxes (screens/terminals/terminal_settings.json): the setting, x, y, width, its
@@ -42,10 +43,15 @@ const NOTIFYING_ITEMS: [&str; 2] = ["ae2:wireless_terminal", "ae2:wireless_craft
 
 #[derive(Default)]
 struct Ui {
-    settings_open: bool,
+    settings: Option<SettingsScreen>,
     /// Finished jobs waiting for their toast (key, amount), and when the front one began showing.
     toasts: VecDeque<(AeKey, i64)>,
     shown: Option<Instant>,
+}
+
+struct SettingsScreen {
+    icon: String,
+    pending_open: bool,
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -61,12 +67,26 @@ fn inside(at: [f32; 2], r: [f32; 4]) -> bool {
 
 // ---- The settings screen
 
-pub(crate) fn open_settings() {
-    with(|u| u.settings_open = true);
+pub(crate) fn open_settings(block: &str) {
+    with(|u| u.settings = Some(SettingsScreen { icon: block.to_owned(), pending_open: true }));
+}
+
+/// The menu click callback only has a read-only host. Open on the next client tick.
+pub(crate) fn open_pending(host: &mut dyn ClientHost) {
+    if with(|u| u.settings.as_mut().is_some_and(|s| std::mem::take(&mut s.pending_open))) {
+        let _ = host.mod_screen_open_over_menu(SETTINGS_SCREEN);
+    }
 }
 
 pub(crate) fn settings_open() -> bool {
-    with(|u| u.settings_open)
+    with(|u| u.settings.is_some())
+}
+
+fn dismiss(host: &mut dyn ClientHost) {
+    closing();
+    if host.mod_screen() == Some(SETTINGS_SCREEN) {
+        host.mod_screen_close(SETTINGS_SCREEN);
+    }
 }
 
 /// The settings the server acts on: notify about finished jobs, clear the crafting grid on close.
@@ -134,7 +154,7 @@ fn draw_checkbox(d: &mut dyn DrawContext, at: [f32; 2], width: f32, text: &str, 
 
 /// TerminalSettingsScreen over the terminal.
 pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
-    if !settings_open() || !crate::screens::our_menu(screen) {
+    if !takes_input(screen) {
         return;
     }
     let s = config::config().settings;
@@ -157,7 +177,7 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
     // The back button: TabButton's BOX style with the terminal's icon.
     let [bx, by, bw, bh] = BACK;
     d.sprite("ae2:gui/states", [160.0, 192.0, bw, bh], [o[0] + bx, o[1] + by, bw, bh], None);
-    let icon = crate::screens::menu_block(screen);
+    let Some(icon) = with(|u| u.settings.as_ref().map(|s| s.icon.clone())) else { return };
     if let Some(st) = new_stack(host, &icon, 1) {
         d.gui_draw_item_with(&st, [o[0] + bx + 3.0, o[1] + by + 3.0], None);
     }
@@ -168,8 +188,8 @@ pub(crate) fn render_post(host: &dyn ClientHost, d: &mut dyn DrawContext, screen
 }
 
 /// A press while the settings are open: they take them all. A box changed is saved at once.
-pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
-    if !settings_open() || !crate::screens::our_menu(screen) {
+pub(crate) fn pressed(host: &mut dyn ClientHost, screen: &ScreenView<'_>, button: i32) -> bool {
+    if !takes_input(screen) {
         return false;
     }
     if button != 0 {
@@ -178,7 +198,7 @@ pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i3
     let o = origin(crate::screens::gui());
     let at = [screen.mouse[0] - o[0], screen.mouse[1] - o[1]];
     if inside(at, BACK) {
-        with(|u| u.settings_open = false);
+        dismiss(host);
         return true;
     }
     let mut s = config::config().settings;
@@ -207,22 +227,22 @@ pub(crate) fn pressed(host: &dyn ClientHost, screen: &ScreenView<'_>, button: i3
 }
 
 /// Keys while the settings are open: Escape goes back to the terminal, the rest stay here.
-pub(crate) fn key(screen: &ScreenView<'_>, key: &str) -> bool {
-    if !settings_open() || !crate::screens::our_menu(screen) {
+pub(crate) fn key(host: &mut dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
+    if !takes_input(screen) {
         return false;
     }
     if key == "key.keyboard.escape" {
-        with(|u| u.settings_open = false);
+        dismiss(host);
     }
     true
 }
 
 pub(crate) fn takes_input(screen: &ScreenView<'_>) -> bool {
-    settings_open() && crate::screens::our_menu(screen)
+    settings_open() && (screen.mod_screen == Some(SETTINGS_SCREEN) || crate::screens::our_menu(screen))
 }
 
 pub(crate) fn closing() {
-    with(|u| u.settings_open = false);
+    with(|u| u.settings = None);
 }
 
 // ---- The finished-job toast

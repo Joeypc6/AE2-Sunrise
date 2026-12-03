@@ -765,6 +765,7 @@ impl Hooks for Mod {
         cells::ids(&*host);
         wireless::client_tick(host);
         screens::client_tick(host);
+        term_ui::open_pending(host);
         part_screens::client_tick(host);
         bus::client_tick(host);
         craft_screens::client_tick(host);
@@ -957,7 +958,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -995,7 +996,15 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_closing(&self, _host: &dyn ClientHost, _event: &mut ScreenClosingEvent<'_>) {
+    fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        if event.screen.mod_screen == Some(term_ui::SETTINGS_SCREEN) {
+            term_ui::closing();
+            return;
+        }
+        if event.screen.mod_screen == Some(encoder::AMOUNT_SCREEN) {
+            encoder::close_dialog();
+            return;
+        }
         screens::closing();
         craft_screens::closing();
         encoder::closing();

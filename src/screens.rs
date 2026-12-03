@@ -844,7 +844,7 @@ pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, at: [f32; 2], rig
         if inside([b[0], b[1], 16.0, 16.0]) {
             if i == TOOL_SETTINGS {
                 with_client(|c| c.search_focus = false);
-                crate::term_ui::open_settings();
+                crate::term_ui::open_settings(block);
                 return Some(CLIENT_ONLY);
             }
             with_client(|c| {
