@@ -25,9 +25,23 @@ self-timing measures hooks and excludes engine overhead outside them.
   restarted. The scheduler now resets on server stop and discards a new block entity's
   predecessor's deadline on load. The regression passed after the fix. The Linux VM
   all-targets check and all 291 JEI-enabled unit tests passed.
-- Current frame cost, idle and active server cost, hitch attribution, and in-game wake and
-  save/reload remain pending the exclusive Windows slot. No current budget or release
-  verdict follows from the older measurements below.
+- The candidate passed the Git-backed Linux release-mode check for its current version
+  and the package fit check for 814d486. Its optional GuideME 0.1.6 integration compiled
+  on the VM.
+- The no-mod Windows run used the public Dev client and the copied rig at (2.5, 65, 37.5),
+  yaw 180, pitch 20. Idle frame CPU means were 0.595, 0.561 and 0.578 ms. The respective
+  tick-query means were 3.6, 3.4 and 3.6 ms. The two camera passes measured 1.628 and
+  1.577 ms frame CPU and about 3.27 ms per tick. These are whole-game baseline values.
+- Launcher 1.3.11 compiled the exact reference twice and rejected output verification
+  before the game started, even with JEI disabled in the profile. The retained DLL
+  carries the matching built-in SDK JEI stamp. The verifier's dependency identity
+  lookup only includes external mods. The exact Windows integration and release remain
+  blocked on a launcher fix.
+- A separate diagnostic pair omits only the optional JEI dependency from each test
+  package's manifest. It is intended to measure the core scheduler on the public build
+  once the exclusive Windows slot is available. The release candidate retains JEI.
+  Core frame/tick deltas, hitch attribution, and in-game wake and save/reload are
+  still pending. The older results below do not establish a current budget verdict.
 
 ## Historical performance (2026-11-29, earlier pin 54595dff31)
 
