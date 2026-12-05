@@ -7,9 +7,9 @@ Audited 2026-12-05 against Applied Energistics 2 15.4.12 (the Fabric jar), on th
 | Status | Rows |
 |---|---:|
 | Same | 394 |
-| Differs | 5 |
+| Differs | 4 |
 | Missing | 2 |
-| Engine-blocked | 1 |
+| Engine-blocked | 2 |
 | Untested | 32 |
 
 Statuses: **Same** works as in Java, from code and a recorded test. **Differs** works, but not quite as Java. **Missing** is not there. **Engine-blocked** needs something Sunrise doesn't offer yet. **Untested** is ported but has no recorded test, or changed since its last test.
@@ -485,7 +485,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Feature | Status | Notes |
 |---|---|---|
 | W guide (through the GuideME library) | Differs | 27 of 120 pages lack their box, line and diamond annotations |
-| JEI: recipe categories, terminal transfer, search sync | Differs | Transformation, entropy, certus growth and condenser pages are written from files and don't follow data packs |
+| JEI: recipe categories, terminal transfer, search sync | Engine-blocked | Builds for Dev 814d486 contain no JEI code: the engine never enables the `jei` feature for the built-in JEI ([sunrise#8081](https://github.com/sunrise-org/sunrise/issues/8081)). Apart from that, the transformation, entropy, certus growth and condenser pages are written from files and don't follow data packs |
 | Jade lines for parts, networks and machines | Same | Stage 7 bus checks |
 
 ## Config

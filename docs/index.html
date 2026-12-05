@@ -21,7 +21,7 @@
 <li>When its owner is online, a formation plane places blocks as AE2's default fake player instead of as its owner, because Sunrise makes no fake player for an online player. This matters for land-claim mods. Planes facing up or down may also turn signs, banners and skulls differently; Sunrise has fixed that on main (<a href="https://github.com/sunrise-org/sunrise/issues/7562">sunrise#7562</a>), but no Dev build includes it yet.</li>
 <li>The matter cannon's default ammo is built in: a data pack can add ammo but can't remove a default entry.</li>
 <li>27 of the 120 guide pages are missing their box, line and diamond annotations.</li>
-<li>JEI's in-world transformation, entropy, certus growth and condenser pages are written from files, so they don't show a data pack's changes.</li>
+<li>Builds for Sunrise Dev 814d486 have no JEI integration: the engine never turns on AE2's JEI code for Sunrise's built-in JEI (<a href="https://github.com/sunrise-org/sunrise/issues/8081">sunrise#8081</a>). Apart from that, JEI's in-world transformation, entropy, certus growth and condenser pages are written from files, so they don't show a data pack's changes.</li>
 <li>A crafting plan is worked out in one go (<code>craftingCalculationTimePerTick</code> has no effect), so a very large plan can pause the server briefly.</li>
 <li>The <code>craftingSimulatedExtraction</code> option has no effect (it is off by default in Java too).</li>
 <li>Spatial storage moves a region over a few ticks rather than in one, and entities in a spatial plot move only once the spatial dimension is active (<a href="https://github.com/sunrise-org/sunrise/issues/6121">sunrise#6121</a>, fixed on Sunrise main, in no Dev build yet).</li>
