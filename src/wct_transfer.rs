@@ -1,17 +1,16 @@
 //! jeix: JEI's "+" on the wireless crafting terminal (AE2's UseCraftingRecipeTransfer for WirelessCraftingTermMenu and
 //! FillCraftingGridFromRecipePacket), and Ctrl + "+" (craft what's missing), as `ct_transfer` does for the crafting
-//! terminal block. The item's screen is a mod screen with no menu, so JEI's `register_screen_transfer` calls
-//! `client_transfer`, which sends `jei <ctrl> <recipe id>` on the wireless channel (`wireless::NET_WIRELESS`).
+//! terminal block. The terminal is a menu (`wireless`), so JEI asks its part's `menu_transfer`, which keeps the
+//! recipe id for the player's tick, with Ctrl as the client last said (`ct_transfer::ctrl_held`).
 //!
-//! Server rules: the message waits in `wireless`'s INBOX for the player's tick (rate limited there), never handled in
-//! the payload handler. Then: the player holds the wireless crafting terminal with its screen open (the session's
-//! item in its slot, with its open tag), linked, powered and in range of a working access point (`wireless::checked`,
-//! which closes the screen on a failure); the recipe exists and is a crafting recipe that fits the 3x3 grid
-//! (`ct_transfer::layout`, by id: nothing but the id comes from the client). The grid's old contents go back first
-//! (into the network, the rest into the inventory; if some can't go anywhere they stay and nothing moves), then each
-//! cell takes one item its ingredient accepts from the network, else from the inventory. Every move is a storage
-//! insert/extract or an inventory transaction, and the item's grid is written in one edit; a failed write puts what
-//! was taken back, so nothing is made twice or lost, and no cell holds more than one.
+//! Server rules: in the player's tick the wireless crafting terminal's menu is open (its item in its slot), linked,
+//! powered and in range of a working access point (`wireless::checked`, which closes the menu on a failure); the
+//! recipe exists and is a crafting recipe that fits the 3x3 grid (`ct_transfer::layout`, by id: nothing but the id
+//! comes from the client). The grid's old contents go back first (into the network, the rest into the inventory; if
+//! some can't go anywhere they stay and nothing moves), then each cell takes one item its ingredient accepts from the
+//! network, else from the inventory. Every move is a storage insert/extract or an inventory transaction, and the
+//! grid (the menu's slots, which the item follows) is written in one transaction; a failed write puts what was taken
+//! back, so nothing is made twice or lost, and no cell holds more than one.
 
 use crate::cells::*;
 use crate::core::KeyType;
@@ -21,12 +20,10 @@ use mod_api::*;
 use crate::util::PlaceCopy;
 use std::collections::HashMap;
 
-/// The message's head on the wireless channel.
-pub(crate) const HEAD: &str = "jei";
-/// The longest recipe id sent (the wireless channel takes 128 bytes a message).
+/// The longest recipe id taken.
 pub(crate) const MAX_ID: usize = 120;
 
-/// A recipe id the client may send (pure): `namespace:path`, vanilla's id characters, not too long.
+/// A recipe id JEI may ask for (pure): `namespace:path`, vanilla's id characters, not too long.
 pub(crate) fn valid_recipe_id(id: &str) -> bool {
     let Some((ns, path)) = id.split_once(':') else {
         return false;
@@ -40,24 +37,6 @@ pub(crate) fn valid_recipe_id(id: &str) -> bool {
         && path
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-./".contains(c))
-}
-
-/// The message the client sends (pure).
-pub(crate) fn message(recipe: &str, ctrl: bool) -> Option<String> {
-    valid_recipe_id(recipe).then(|| format!("{HEAD} {} {recipe}", u8::from(ctrl)))
-}
-
-/// The message's words after its head (pure): Ctrl, and the recipe id, when both are well formed.
-pub(crate) fn parse(words: &[&str]) -> Option<(bool, String)> {
-    if words.len() != 3 || words[0] != HEAD {
-        return None;
-    }
-    let ctrl = match words[1] {
-        "0" => false,
-        "1" => true,
-        _ => return None,
-    };
-    valid_recipe_id(words[2]).then(|| (ctrl, words[2].to_owned()))
 }
 
 /// Where each cell's item comes from (pure): `(id, from the network)` per cell (None for an empty cell or one nothing
@@ -88,12 +67,12 @@ pub(crate) fn plan_cells(
     (plan, missing)
 }
 
-/// The wireless channel's `jei` message, in the player's tick.
+/// A kept "+" (`wireless`'s `menu_transfer`), in the player's tick.
 pub(crate) fn fill(host: &mut dyn ServerHost, player: u128, ctrl: bool, recipe: &str) {
     if !valid_recipe_id(recipe) {
         return;
     }
-    let Some((s, stack)) = wireless::checked(host, player) else {
+    let Some((s, _)) = wireless::checked(host, player) else {
         return;
     };
     if s.kind != Kind::WirelessCrafting {
@@ -105,10 +84,11 @@ pub(crate) fn fill(host: &mut dyn ServerHost, player: u128, ctrl: bool, recipe: 
     };
     let scope = Scope::Grid(wap);
 
-    // The old grid back: off the item in one edit, then into the network, the rest into the inventory.
-    let old = wireless::grid_of(&*host, &stack);
+    // The old grid back: out of the menu in one transaction, then into the network, the rest into the inventory.
+    let Some(old) = wireless::grid_now(host, player) else { return };
     if old.iter().any(Option::is_some) {
-        if !wireless::edit_held(host, player, &s, |st| wireless::set_grid(st, None)) {
+        let empty: Vec<Option<ItemStack>> = vec![None; 9];
+        if !wireless::set_grid_now(host, player, &empty) {
             return;
         }
         let mut left: Vec<Option<ItemStack>> = vec![None; 9];
@@ -125,8 +105,7 @@ pub(crate) fn fill(host: &mut dyn ServerHost, player: u128, ctrl: bool, recipe: 
         }
         if left.iter().any(Option::is_some) {
             // No room for all of it: what is left goes back into the grid, and nothing moves (as the block's).
-            let tag = wireless::grid_tag(&*host, &left);
-            if !wireless::edit_held(host, player, &s, |st| wireless::set_grid(st, tag)) {
+            if !wireless::set_grid_now(host, player, &left) {
                 for st in left.into_iter().flatten() {
                     wireless::give_back(host, player, st);
                 }
@@ -174,18 +153,15 @@ pub(crate) fn fill(host: &mut dyn ServerHost, player: u128, ctrl: bool, recipe: 
             None => missing.extend(cells.get(i).cloned().flatten()),
         }
     }
-    if grid.iter().any(Option::is_some) {
-        let tag = wireless::grid_tag(&*host, &grid);
-        if !wireless::edit_held(host, player, &s, |st| wireless::set_grid(st, tag)) {
-            // The item went (it was checked this tick: not expected): everything back where it can go.
-            for one in grid.into_iter().flatten() {
-                let key = key_of(&*host, &one);
-                if storage::insert(host, scope, None, &key, 1) < 1 {
-                    wireless::give_back(host, player, one);
-                }
+    if grid.iter().any(Option::is_some) && !wireless::set_grid_now(host, player, &grid) {
+        // The menu went (it was checked this tick: not expected): everything back where it can go.
+        for one in grid.into_iter().flatten() {
+            let key = key_of(&*host, &one);
+            if storage::insert(host, scope, None, &key, 1) < 1 {
+                wireless::give_back(host, player, one);
             }
-            return;
         }
+        return;
     }
     // Ctrl: the missing ingredients the network can craft, one plan after the other (CraftConfirmMenu).
     if ctrl && !missing.is_empty() {
@@ -197,41 +173,9 @@ pub(crate) fn fill(host: &mut dyn ServerHost, player: u128, ctrl: bool, recipe: 
             .map(|k| k.id().to_owned())
             .collect();
         let list = crate::ct_transfer::to_craft(&missing, &|id| craftables.contains(id));
-        if !list.is_empty() {
-            let mut text = format!("{}\n", crate::ct_transfer::CRAFT_LIST);
-            for (id, n) in list {
-                let Some(st) = new_stack(&*host, &id, 1) else {
-                    continue;
-                };
-                text.push_str(&format!("{n} {}\n", key_to_string(&key_of(&*host, &st))));
-            }
-            let _ = crate::util::send_to_player(
-                host,
-                player,
-                crate::autocraft::NET_PLAN,
-                text.as_bytes(),
-            );
-        }
-    }
-}
-
-// ---- Client
-
-/// JEI's question: is the open item screen the wireless crafting terminal's.
-pub(crate) fn client_open(host: &dyn ClientHost) -> bool {
-    wireless::open_kind_of(host) == Some(Kind::WirelessCrafting)
-}
-
-/// JEI's "+" on the wireless crafting terminal: the recipe id (and Ctrl, for craft missing) to the server. Shift
-/// (`_max`) moves one set, as AE2's terminal does.
-pub(crate) fn client_transfer(host: &mut dyn ClientHost, recipe: &str, _max: bool) {
-    if !client_open(&*host) {
-        return;
-    }
-    let ctrl = host.is_key_down("key.keyboard.left.control")
-        || host.is_key_down("key.keyboard.right.control");
-    if let Some(msg) = message(recipe, ctrl) {
-        let _ = crate::util::send_to_server(host, wireless::NET_WIRELESS, msg.as_bytes());
+        // CraftConfirmMenu.openWithCraftingList: the confirm menu for the first, the rest after it.
+        let keys: Vec<(crate::core::AeKey, i64)> = list.into_iter().filter_map(|(id, n)| Some((key_of(&*host, &new_stack(&*host, &id, 1)?), n))).collect();
+        crate::submenu::open_confirm_list(host, player, keys);
     }
 }
 
@@ -252,31 +196,9 @@ mod tests {
         assert!(!valid_recipe_id(":x"));
         assert!(!valid_recipe_id("Minecraft:Oak"));
         assert!(!valid_recipe_id("a:b c"));
-        assert!(!valid_recipe_id("a:../x\n"));
+        assert!(!valid_recipe_id("a:../x
+"));
         assert!(!valid_recipe_id(&format!("a:{}", "x".repeat(MAX_ID))));
-        // The longest message fits the wireless channel's 128 bytes.
-        let longest = format!("a:{}", "x".repeat(MAX_ID - 2));
-        assert!(message(&longest, true).is_some_and(|m| m.len() <= 128));
-    }
-
-    #[test]
-    fn message_round_trip() {
-        let m = message("minecraft:crafting_table", true).unwrap();
-        assert_eq!(m, "jei 1 minecraft:crafting_table");
-        let w: Vec<&str> = m.split_whitespace().collect();
-        assert_eq!(
-            parse(&w),
-            Some((true, "minecraft:crafting_table".to_owned()))
-        );
-        assert_eq!(
-            parse(&["jei", "0", "minecraft:stick"]),
-            Some((false, "minecraft:stick".to_owned()))
-        );
-        assert_eq!(parse(&["jei", "2", "minecraft:stick"]), None);
-        assert_eq!(parse(&["jei", "1"]), None);
-        assert_eq!(parse(&["jei", "1", "minecraft:stick", "x"]), None);
-        assert_eq!(parse(&["jei", "1", "bad id"]), None);
-        assert_eq!(message("bad", false), None);
     }
 
     /// Each cell takes one item, the network's first; what nothing has is missing; empty cells stay empty.

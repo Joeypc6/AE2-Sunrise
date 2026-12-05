@@ -46,4 +46,4 @@ You can interact with blocks behind hidden facades without having to remove the 
 
 Place the block you want the texture of in the middle of 4 <ItemLink id="cable_anchor" />s.
 
-![Facade Recipe](../assets/diagrams/facade_recipe.png)
+<Recipe id="ae2:hz_facade/stone_bricks" />

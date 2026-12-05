@@ -183,7 +183,7 @@ fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     let on = (0..6)
         .filter(|s| is(SIDE_NAMES[*s]))
         .fold(0u32, |m, s| m | 1 << s);
-    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(&event.entity.nbt));
+    let pieces = light_pieces(kind, color, on, is("x_core"), lights_in(event.entity.nbt()));
     // Drawn from the state and the block entity alone: the game keeps it until either changes.
     if draw_lights(&mut *event.draw, &pieces) {
         event.draw.keep();
@@ -245,12 +245,21 @@ impl BlockEntityPart for SmartCable {
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
         let mut out = Compound::new();
-        out.insert(java("lights"), Tag::Int(pack(lights_in(&event.entity.nbt))));
+        out.insert(java("lights"), Tag::Int(pack(lights_in(event.entity.nbt()))));
         Some(out)
     }
 
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::BeSubmit);
         submit(host, event);
+    }
+
+    /// W1: a smart cable block of a world saved before the single cable bus becomes one (`bus::migrate`).
+    fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
+        let Some((level, pos, state)) = event.subject.with_view(|v| (v.level(), v.position(), v.state())) else { return };
+        if let Some(block) = event.subject.host().state_block(state).map(|b| b.to_string()) {
+            crate::bus::note_loaded(level, pos, &block);
+        }
     }
 }
 
@@ -262,53 +271,8 @@ pub(crate) fn register(r: &mut dyn Registrar) {
         .expect("the smart cables' block entity type is native");
 }
 
-// ---- The server: the lights follow the network
-
-/// Smart cables found without their block entity (placed before this version): their state was set again once to
-/// make one (`LevelChunk.setBlockState` adds a missing block entity); never twice, so a refusal costs no re-mesh.
-static REMADE: Mutex<Option<HashSet<(&'static str, Pos)>>> = Mutex::new(None);
-
-/// After a rebuild: the smart cable at `p` (block `name`) shows `channels` on each side. Writes its block entity
-/// only when its lights change (each write sends the block entity to the clients that see it).
-pub(crate) fn apply(
-    host: &mut dyn ServerHost,
-    level: LevelRef,
-    dim: &'static str,
-    p: Pos,
-    name: &str,
-    channels: [u32; 6],
-) {
-    let Some((kind, _)) = smart(name) else { return };
-    let want = pack(std::array::from_fn(|s| lights_of(kind, channels[s])));
-    let Some(be) = host.block_entity(level, p) else {
-        let first = REMADE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashSet::new)
-            .insert((dim, p));
-        if first && let Some(core) = level.block_property(&*host, p, "x_core") {
-            // Clients only, shapes known: the arms stay as they are.
-            let other = if core == "true" { "false" } else { "true" };
-            host.set_block_property_with(p, "x_core", other, 2 | 16);
-            host.set_block_property_with(p, "x_core", &core, 2 | 16);
-            debug(&format!(
-                "smart cable lights: {p:?} had no block entity; state set again"
-            ));
-        }
-        return;
-    };
-    let have = be.data(&*host).map(|d| nbt_i64(&d, "lights"));
-    if have == Some(i64::from(want)) {
-        return;
-    }
-    let mut data = Compound::new();
-    data.insert(java("lights"), Tag::Int(want));
-    let _ = be.merge_data(host, data);
-    debug(&format!(
-        "smart cable lights: {p:?} {:?}",
-        unpack(i64::from(want))
-    ));
-}
+// ---- The server: W1 made every cable a cable bus, whose looks carry each side's channels (`bus::refresh`); a smart
+// cable block of an older world is converted after its chunk loads (`bus::migrate`).
 
 #[cfg(test)]
 mod tests {

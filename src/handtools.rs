@@ -75,7 +75,9 @@ impl ItemPart for Staff {
         let Some(player) = p.entity().uuid(host) else {
             return;
         };
-        let old = event.stack.clone();
+        let Some(old) = event.stack.project() else {
+            return;
+        };
         if item_power(&old) <= STAFF_AE {
             return;
         }
@@ -175,7 +177,7 @@ fn entropy_name(host: &dyn Host, level: LevelRef, pos: Pos) -> (String, String) 
     let id = crate::net::block_id(host, level, pos);
     let mut name = id.clone();
     if (name == "minecraft:water" || name == "minecraft:lava")
-        && level.block_property(host, pos, "level").as_deref() != Some("0")
+        && level.block_property(host, pos, "level").map(str::to_owned).as_deref() != Some("0")
     {
         name = name.replace("minecraft:", "minecraft:flowing_");
     }
@@ -302,7 +304,6 @@ fn smelt(
 
 /// TntBlock.onCaughtFire / TinyTNTBlock.startFuse: the block primed (the player its owner) and gone.
 fn prime(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, kind: &str) -> bool {
-    let dim = host.dimension();
     let mut nbt = Compound::new();
     nbt.insert(
         java("fuse"),
@@ -313,7 +314,7 @@ fn prime(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, kind: &str) -> bo
         f64::from(pos[1]),
         f64::from(pos[2]) + 0.5,
     ];
-    if host.summon(dim, kind, at, nbt).is_none() {
+    if !matches!(level.summon(host, kind, at, nbt), Ok(Some(_))) {
         return false;
     }
     if let Some(air) = host.block_state_id("minecraft:air") {
@@ -449,8 +450,12 @@ fn aimed_source(host: &dyn Host, level: LevelRef, player: u128) -> Option<(Pos, 
         eye[2] + look[2] * reach,
     ];
     let stop = level
-        .clip(host, eye, to, ClipBlock::Outline, ClipFluid::None)
-        .filter(|c| !c.miss)
+        .clip(host, eye, to, ClipBlock::Outline, ClipFluid::None, CollisionContext::Empty)
+        .ok()
+        .and_then(|o| match o {
+            ClipOutcome::Hit(c) if !c.miss => Some(c),
+            _ => None,
+        })
         .map_or(reach, |c| {
             ((c.location[0] - eye[0]).powi(2)
                 + (c.location[1] - eye[1]).powi(2)
@@ -474,7 +479,7 @@ fn aimed_source(host: &dyn Host, level: LevelRef, player: u128) -> Option<(Pos, 
             last = p;
             let b = crate::net::block_id(host, level, p);
             if (b == "minecraft:water" || b == "minecraft:lava")
-                && level.block_property(host, p, "level").as_deref() == Some("0")
+                && level.block_property(host, p, "level").map(str::to_owned).as_deref() == Some("0")
             {
                 let face = if SIDES.contains(&face) {
                     face
@@ -503,7 +508,7 @@ impl ItemPart for Entropy {
         let front = add(event.pos, event.face);
         let fb = crate::net::block_id(&*host, level, front);
         let source = (fb == "minecraft:water" || fb == "minecraft:lava")
-            && level.block_property(&*host, front, "level").as_deref() == Some("0");
+            && level.block_property(&*host, front, "level").map(str::to_owned).as_deref() == Some("0");
         let pos = if source { front } else { event.pos };
         let held = event.stack.clone();
         Some(entropy_use(
@@ -542,7 +547,9 @@ impl ItemPart for Entropy {
         let Some(player) = p.entity().uuid(host) else {
             return;
         };
-        let old = event.stack.clone();
+        let Some(old) = event.stack.project() else {
+            return;
+        };
         if item_power(&old) <= ENTROPY_AE {
             return;
         }
@@ -685,6 +692,11 @@ pub(crate) fn note_cube(host: &dyn ServerHost, dim: &str, pos: Pos, present: boo
         };
         c.dirty |= changed;
     });
+}
+
+/// The heights of the mysterious cubes known in a chunk of a level (CompassRegion's sections, `/ae2 compass`).
+pub(crate) fn cubes_in_chunk(host: &dyn ServerHost, dim: &str, chunk: [i32; 2]) -> Vec<i32> {
+    with_cubes(host, |c| c.at.get(dim).map(|s| s.iter().filter(|p| [p[0] >> 4, p[2] >> 4] == chunk).map(|p| p[1]).collect()).unwrap_or_default())
 }
 
 /// Mysterious cubes placed or gone (`block_changed` has no server host), noted at the level's tick end.
@@ -880,8 +892,8 @@ fn take_inbox(player: u128) -> Vec<Vec<u8>> {
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128, tick: u64) {
     for msg in take_inbox(player) {
         let text = String::from_utf8_lossy(&msg).to_string();
-        // A close always goes through; the rest is rate limited as the terminals' clicks.
-        if !text.starts_with("kclose") && !crate::storage::rate_ok(player) {
+        // Rate limited as the terminals' clicks.
+        if !crate::storage::rate_ok(player) {
             continue;
         }
         if let Some(rest) = text.strip_prefix("wheel ") {
@@ -903,7 +915,10 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, tick: u64) {
         note_cube(&*host, dim, pos, present);
     }
     if tick % 20 == 0 {
-        crate::tool_cells::refresh(&*host);
+        // The ammo table follows the tags: made again when they were updated (it was made every second).
+        if crate::tool_cells::STALE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            crate::tool_cells::refresh(&*host);
+        }
         save_cubes(&*host);
     }
 }
@@ -928,28 +943,24 @@ pub(crate) fn forget_all() {
     crate::knife::forget_all();
 }
 
-/// The server's messages: the compass's needle, the knife's screen.
-pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
+/// The server's messages: the compass's needle.
+pub(crate) fn from_server(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     if channel != NET_TOOLS {
         return false;
     }
     let text = String::from_utf8_lossy(data).to_string();
     let w: Vec<&str> = text.split_whitespace().collect();
-    match w.first().copied() {
-        Some("compass") => {
-            let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
-            let v = match w.get(1).copied() {
-                Some("here") => (Needle::Here, [0, 0]),
-                Some("none") | None => (Needle::None, [0, 0]),
-                _ => match (n(1), n(2), n(3), n(4)) {
-                    (Some(a), Some(b), Some(c), Some(d)) => (Needle::Toward([c, d]), [a, b]),
-                    _ => (Needle::None, [0, 0]),
-                },
-            };
-            *NEEDLE.lock().unwrap_or_else(|e| e.into_inner()) = v;
-        }
-        Some(k) if k.starts_with('k') => crate::knife::from_server(host, &text),
-        _ => {}
+    if w.first().copied() == Some("compass") {
+        let n = |i: usize| w.get(i).and_then(|v| v.parse::<i32>().ok());
+        let v = match w.get(1).copied() {
+            Some("here") => (Needle::Here, [0, 0]),
+            Some("none") | None => (Needle::None, [0, 0]),
+            _ => match (n(1), n(2), n(3), n(4)) {
+                (Some(a), Some(b), Some(c), Some(d)) => (Needle::Toward([c, d]), [a, b]),
+                _ => (Needle::None, [0, 0]),
+            },
+        };
+        *NEEDLE.lock().unwrap_or_else(|e| e.into_inner()) = v;
     }
     true
 }
@@ -970,7 +981,6 @@ pub(crate) fn send(host: &mut dyn ClientHost, msg: &str) {
 }
 
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
-    crate::knife::client_tick(host);
     let out = std::mem::take(&mut *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()));
     for m in out {
         send(host, &m);
@@ -991,10 +1001,7 @@ pub(crate) fn register(r: &mut dyn Registrar) {
     r.item_part(k, crate::cannon::Cannon);
     let k = r.item_key(crate::tool_cells::APPLICATOR);
     r.item_part(k, crate::applicator::Applicator);
-    for knife in crate::knife::KNIVES {
-        let k = r.item_key(knife);
-        r.item_part(k, crate::knife::Knife);
-    }
+    crate::knife::register(r);
     crate::paint::register(r);
 }
 

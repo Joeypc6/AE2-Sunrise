@@ -30,9 +30,9 @@ extract from the correct faces.
         (1) Pattern Provider: In its default configuration, with the relevant processing patterns.
 
         <Row>
-            ![Logic Pattern](../assets/diagrams/logic_pattern_small.png)
-            ![Calculation Pattern](../assets/diagrams/calculation_pattern_small.png)
-            ![Engineering Pattern](../assets/diagrams/engineering_pattern_small.png)
+            Logic pattern: <ItemLink id="printed_logic_processor" />, <ItemLink id="printed_silicon" /> and <ItemLink id="minecraft:redstone" /> make a <ItemLink id="logic_processor" />.
+            Calculation pattern: <ItemLink id="printed_calculation_processor" />, <ItemLink id="printed_silicon" /> and <ItemLink id="minecraft:redstone" /> make a <ItemLink id="calculation_processor" />.
+            Engineering pattern: <ItemLink id="printed_engineering_processor" />, <ItemLink id="printed_silicon" /> and <ItemLink id="minecraft:redstone" /> make an <ItemLink id="engineering_processor" />.
         </Row>
   </BoxAnnotation>
 
@@ -142,9 +142,9 @@ extract from the correct faces.
 
 * The <ItemLink id="pattern_provider" /> (1) is in its default configuration, with the relevant <ItemLink id="processing_pattern" />s.
 
-  ![Logic Pattern](../assets/diagrams/logic_pattern.png)
-  ![Calculation Pattern](../assets/diagrams/calculation_pattern.png)
-  ![Engineering Pattern](../assets/diagrams/engineering_pattern.png)
+  <RecipeFor id="logic_processor" />
+  <RecipeFor id="calculation_processor" />
+  <RecipeFor id="engineering_processor" />
 
 * The <ItemLink id="storage_bus" />ses (2, 17, 18, 20) are in their default configurations.
 * The <ItemLink id="export_bus" />ses (3-7) are filtered to the relevant ingredient. They have 2 <ItemLink id="speed_card" />s.

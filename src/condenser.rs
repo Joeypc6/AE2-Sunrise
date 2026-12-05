@@ -219,7 +219,7 @@ pub(crate) fn draw(host: &dyn ClientHost, data: &[i32], d: &mut dyn DrawContext,
     let line = if mode == 0 {
         tr(host, "gui.tooltips.ae2.Trash", "Destroy Items")
     } else if !enough {
-        "Needs a bigger storage component".to_owned()
+        tr(host, "gui.ae2.sunrise.CondenserNeedsComponent", "Needs a bigger storage component")
     } else {
         format!("{power} / {required}")
     };

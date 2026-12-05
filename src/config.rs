@@ -1,6 +1,6 @@
 //! AE2's options (AEConfig): `config/ae2/common.json` and `config/ae2/client.json`, AE2 15.4.12's sections, keys,
 //! defaults, ranges and comments (ConfigSection's shape: a `<key>_comment` beside a commented key). Read through the
-//! fork's `config_files` service when a server starts and when the client starts (`load`); a file that isn't JSON goes
+//! game's `config/` folder (`Host::config_dir`) when a server starts and when the client starts (`load`); a file that isn't JSON goes
 //! aside as `<file>.bak` and the defaults are written (AEConfig.makeBackupAndReset); missing keys are written back.
 //! The reader is upstream's (`../ae2-horizon/mixins/ae2/me.rs`, `ConfigReader`), nested in `load` so no
 //! `serde_json` type is in an injection point's signature.
@@ -28,6 +28,9 @@ pub(crate) struct AeConfig {
     pub(crate) spatial_power_multiplier: f64,
     pub(crate) spatial_power_exponent: f64,
     pub(crate) spatial_anchor_random_ticks: bool,
+    /// AEConfig.isDebugToolsEnabled (`general.unsupportedDeveloperTools`): the developer tools in the creative tab and
+    /// the test commands (`dev_tools`).
+    pub(crate) debug_tools: bool,
     pub(crate) charger_charge_rate: f64,
     pub(crate) wireless_terminal_battery: i32,
     pub(crate) charged_staff_battery: i32,
@@ -88,6 +91,7 @@ impl Default for AeConfig {
             spatial_power_multiplier: 1250.0,
             spatial_power_exponent: 1.35,
             spatial_anchor_random_ticks: true,
+            debug_tools: false,
             charger_charge_rate: 1.0,
             wireless_terminal_battery: 1_600_000,
             charged_staff_battery: 8000,
@@ -203,7 +207,7 @@ pub(crate) fn load(host: &dyn Host) {
     use mod_api::serde_json::{Map, Value};
 
     struct Reader<'a> {
-        files: &'a dyn ConfigFiles,
+        dir: &'a std::path::Path,
         path: &'static str,
         had: Value,
         fresh: bool,
@@ -211,25 +215,22 @@ pub(crate) fn load(host: &dyn Host) {
     }
 
     impl<'a> Reader<'a> {
-        fn open(files: &'a dyn ConfigFiles, path: &'static str) -> Self {
+        fn open(dir: &'a std::path::Path, path: &'static str) -> Self {
             let empty = Value::Object(Map::new());
-            let cp = ConfigPath::new(path).ok();
-            let bytes = cp.as_ref().and_then(|p| files.read(p).ok());
+            let bytes = read_file(dir, path);
             let (had, fresh) = match bytes.map(|b| mod_api::serde_json::from_slice::<Value>(&b)) {
                 None => (empty, true),
                 Some(Ok(doc)) if doc.is_object() => (doc, false),
                 Some(_) => {
                     // AEConfig.makeBackupAndReset: the broken file kept beside, the defaults used.
-                    if let (Some(p), Some(bak)) = (cp.as_ref(), ConfigPath::new(&format!("{path}.bak")).ok()) {
-                        if let Ok(b) = files.read(p) {
-                            let _ = files.write(&bak, &b);
-                        }
+                    if let Some(b) = read_file(dir, path) {
+                        write_file(dir, &format!("{path}.bak"), &b);
                     }
                     crate::util::debug(&format!("config: {path} isn't a JSON object: kept as {path}.bak, defaults used"));
                     (empty, true)
                 }
             };
-            Self { files, path, had, fresh, out: Map::new() }
+            Self { dir, path, had, fresh, out: Map::new() }
         }
 
         fn section(&mut self, section: &str) -> Option<&mut Map<String, Value>> {
@@ -295,20 +296,20 @@ pub(crate) fn load(host: &dyn Host) {
         /// ConfigFileManager.save, unless the file already holds exactly this.
         fn finish(self) {
             let out = Value::Object(self.out);
-            if self.fresh || out != self.had {
-                if let (Ok(p), Ok(text)) = (ConfigPath::new(self.path), mod_api::serde_json::to_string_pretty(&out)) {
-                    let _ = self.files.write(&p, text.as_bytes());
-                }
+            if (self.fresh || out != self.had)
+                && let Ok(text) = mod_api::serde_json::to_string_pretty(&out)
+            {
+                write_file(self.dir, self.path, text.as_bytes());
             }
         }
     }
 
-    let files = host.config_files();
-    let mut common = Reader::open(files, COMMON_PATH);
-    let mut client = Reader::open(files, CLIENT_PATH);
+    let dir = host.config_dir();
+    let mut common = Reader::open(dir, COMMON_PATH);
+    let mut client = Reader::open(dir, CLIENT_PATH);
 
-    // In the file as in AE2, with nothing to do in this port.
-    common.boolean("general", "unsupportedDeveloperTools", false, "");
+    // Platform.isDevelopmentEnvironment() is false outside AE2's own development runs.
+    let debug_tools = common.boolean("general", "unsupportedDeveloperTools", false, "");
     let spatial_anchor_random_ticks = common.boolean("general", "spatialAnchorEnableRandomTicks", true, "Whether Spatial Anchors should force random chunk ticks and entity spawning.");
     common.boolean("facades", "allowBlockEntities", false, "Unsupported: Allows whitelisting block entities as facades. Could work, have render issues, or corrupt your world. USE AT YOUR OWN RISK.");
     common.int("craftingCPU", "craftingCalculationTimePerTick", 5);
@@ -352,6 +353,7 @@ pub(crate) fn load(host: &dyn Host) {
         spatial_power_multiplier: common.double("spatialio", "spatialPowerMultiplier", 1250.0),
         spatial_power_exponent: common.double("spatialio", "spatialPowerExponent", 1.35),
         spatial_anchor_random_ticks,
+        debug_tools,
         charger_charge_rate: common.double_in("battery", "chargerChargeRate", 1.0, 0.1, 10.0, "The chargers charging rate factor, which is applied to the charged items charge rate. 2 means it charges everything twice as fast. 0.5 half as fast."),
         wireless_terminal_battery: common.int_in("battery", "wirelessTerminal", 1_600_000, 0, i32::MAX, ""),
         charged_staff_battery: common.int_in("battery", "chargedStaff", 8000, 0, i32::MAX, ""),
@@ -410,17 +412,30 @@ pub(crate) fn update_client(host: &dyn Host, change: impl FnOnce(&mut AeConfig))
         *guard = Arc::new(cfg.clone());
         cfg
     };
-    let files = host.config_files();
-    let Ok(path) = ConfigPath::new(CLIENT_PATH) else { return };
-    let mut doc = files
-        .read(&path)
-        .ok()
+    let dir = host.config_dir();
+    let mut doc = read_file(dir, CLIENT_PATH)
         .and_then(|b| mod_api::serde_json::from_slice::<mod_api::serde_json::Value>(&b).ok())
         .filter(mod_api::serde_json::Value::is_object)
         .unwrap_or_else(|| mod_api::serde_json::Value::Object(mod_api::serde_json::Map::new()));
     write_client_doc(&mut doc, &cfg.settings, cfg.power_tr);
+    if let Some(t) = doc.as_object_mut().and_then(|r| r.entry("terminals").or_insert_with(|| mod_api::serde_json::Value::Object(Default::default())).as_object_mut()) {
+        t.insert("terminalStyle".to_owned(), mod_api::serde_json::Value::from(TERMINAL_STYLES[usize::from(cfg.term_style.min(3))]));
+    }
     if let Ok(text) = mod_api::serde_json::to_string_pretty(&doc) {
-        let _ = files.write(&path, text.as_bytes());
+        write_file(dir, CLIENT_PATH, text.as_bytes());
+    }
+}
+
+/// A file under the game's `config/` folder (`Host::config_dir`), by its relative path.
+pub(crate) fn read_file(dir: &std::path::Path, path: &str) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(path)).ok()
+}
+
+/// Writes a file under the game's `config/` folder, making its folder (`config/ae2/`) first.
+pub(crate) fn write_file(dir: &std::path::Path, path: &str, bytes: &[u8]) {
+    let path = dir.join(path);
+    if let Err(e) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, bytes)) {
+        crate::util::debug(&format!("config: {} not written: {e}", path.display()));
     }
 }
 

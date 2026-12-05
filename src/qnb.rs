@@ -219,7 +219,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
         .into_iter()
         .filter(|(k, v)| {
             level
-                .block_property(&*host, pos, k)
+                .block_property(&*host, pos, k).map(str::to_owned)
                 .is_some_and(|now| &now != v)
         })
         .map(|(k, v)| (pos, k, v))
@@ -251,7 +251,7 @@ pub(crate) fn formed_ends(
     for (p, b) in blocks {
         if b != LINK
             || is_hosted(*p)
-            || level.block_property(host, *p, "qnb").as_deref() != Some("link")
+            || level.block_property(host, *p, "qnb").map(str::to_owned).as_deref() != Some("link")
         {
             continue;
         }
@@ -326,7 +326,6 @@ pub(crate) fn link_use(
         return None;
     }
     let entity = host.block_entity(level, click.pos)?;
-    crate::devices::pad_slots(host, entity, LINK);
     let _ = player.open_menu(host, entity);
     Some(InteractionResult::SuccessServer)
 }

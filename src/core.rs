@@ -711,6 +711,12 @@ impl CellType {
         Self::basic(tier, KeyType::Items, 63)
     }
 
+    /// The portable item cells (`ae2:portable_item_cell_1k`...): `63 - tier.index() * 9` types (AEItems.makePortableItemCell),
+    /// so 54 at 1k down to 18 at 256k.
+    pub fn portable_item_cell(tier: StorageTier) -> Self {
+        Self::basic(tier, KeyType::Items, 63 - i32::from(tier.index) * 9)
+    }
+
     /// The fluid cells (`ae2:fluid_storage_cell_1k`...): 18 types.
     pub fn fluid_cell(tier: StorageTier) -> Self {
         Self::basic(tier, KeyType::Fluids, 18)

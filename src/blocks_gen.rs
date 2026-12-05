@@ -1,6 +1,7 @@
 // Written by tools/make_fork_content.py from the content's block declarations: don't edit.
 
-/// Every AE2 block whose template has a vanilla block entity, and that template.
+/// Every AE2 block with a block entity type of its own (a template with a vanilla block entity, or an energy
+/// block's plain one), and that template.
 pub(crate) const BE_BLOCKS: &[(&str, &str)] = &[
     ("16k_crafting_storage", "minecraft:barrel"),
     ("1k_crafting_storage", "minecraft:barrel"),
@@ -23,13 +24,18 @@ pub(crate) const BE_BLOCKS: &[(&str, &str)] = &[
     ("crafting_terminal", "minecraft:shulker_box"),
     ("crafting_unit", "minecraft:barrel"),
     ("crank", "minecraft:beacon"),
-    ("creative_energy_cell", "minecraft:barrel"),
+    ("creative_energy_cell", "minecraft:iron_block"),
     ("crystal_resonance_generator", "minecraft:shulker_box"),
     ("dark_monitor", "minecraft:shulker_box"),
-    ("dense_energy_cell", "minecraft:barrel"),
+    ("debug_chunk_loader", "minecraft:barrel"),
+    ("debug_cube_gen", "minecraft:barrel"),
+    ("debug_energy_gen", "minecraft:barrel"),
+    ("debug_item_gen", "minecraft:barrel"),
+    ("debug_phantom_node", "minecraft:barrel"),
+    ("dense_energy_cell", "minecraft:iron_block"),
     ("drive", "minecraft:beacon"),
-    ("energy_acceptor", "minecraft:barrel"),
-    ("energy_cell", "minecraft:barrel"),
+    ("energy_acceptor", "minecraft:iron_block"),
+    ("energy_cell", "minecraft:iron_block"),
     ("energy_level_emitter", "minecraft:shulker_box"),
     ("export_bus", "minecraft:shulker_box"),
     ("fe_p2p_tunnel", "minecraft:shulker_box"),

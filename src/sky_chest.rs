@@ -25,8 +25,10 @@ pub(crate) fn is_sky_chest(block: &str) -> bool {
 }
 
 /// Blocks of this file with a block entity that ticks (the chests, for their lid).
-pub(crate) fn ticks(block: &str) -> bool {
-    is_sky_chest(block)
+/// Whether its block entity ticks on the server: no (Java's sky chests tick on the client alone, for the lid; the
+/// lid's state follows opens and closes, `refresh_open`, and the comparator reads the container, `analog_output`).
+pub(crate) fn ticks(_block: &str) -> bool {
+    false
 }
 
 pub(crate) fn has_screen(block: &str) -> bool {
@@ -132,6 +134,33 @@ fn viewers(host: &dyn Host, dim: &'static str, pos: Pos) -> usize {
     count
 }
 
+/// ChestLidController's server half (ContainerOpenersCounter.openerCountChanged), on an open or a close instead of a
+/// tick (Java's sky chest has no server ticker): `open` on the block entity while anyone has it open (its update tag
+/// carries it to clients, which swing the lid), with the chest's sounds as it opens and shuts.
+pub(crate) fn refresh_open(host: &mut dyn ServerHost, dim: &'static str, pos: Pos) {
+    let Some(level) = host.level(dim) else { return };
+    let Some(be) = host.block_entity(level, pos) else { return };
+    let open = viewers(&*host, dim, pos) > 0;
+    let was = be.data(&*host).is_some_and(|d| nbt_i64(&d, "open") != 0);
+    if open == was {
+        return;
+    }
+    let mut set = Compound::new();
+    set.insert(java("open"), Tag::Byte(i8::from(open)));
+    let _ = be.merge_data(host, set);
+    let sound = if open { "minecraft:block.chest.open" } else { "minecraft:block.chest.close" };
+    let at = [f64::from(pos[0]) + 0.5, f64::from(pos[1]) + 0.5, f64::from(pos[2]) + 0.5];
+    let pitch = 0.9 + 0.1 * ((pos[0] ^ pos[2] ^ dim.len() as i32).rem_euclid(10) as f32 / 10.0);
+    let _ = level.play_sound(host, sound, at, SoundSource::Blocks, 0.5, pitch, None);
+}
+
+/// A player's menu closed (or they left): their chest record goes, and the chest shuts when no one else has it open.
+pub(crate) fn closed(host: &mut dyn ServerHost, player: u128) {
+    if let Some(((dim, pos), _, _)) = with_openers(|o| o.by_player.remove(&player)) {
+        refresh_open(host, dim, pos);
+    }
+}
+
 /// The chest's tick: open while anyone has it open (its update tag carries `open` to clients, which swing the lid), with
 /// the chest's sounds as it opens and shuts; its comparator reading.
 pub(crate) fn chest_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
@@ -212,7 +241,7 @@ pub(crate) fn lid_step(was: f32, target: f32, then: f64, now: f64) -> f32 {
 
 /// SkyChestTESR: the lid (`ae2:hz_<chest>_lid`) swings open about its back edge, eased as vanilla's chest lid.
 pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let open = nbt_i64(&event.entity.nbt, "open") != 0;
+    let open = nbt_i64(event.entity.nbt(), "open") != 0;
     let now = event.draw.game_time() as f64 + f64::from(event.draw.partial());
     let lid = {
         let mut g = LIDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,7 +257,7 @@ pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     let eased = 1.0 - (1.0 - lid).powi(3);
     let lid_block = if event.block == "ae2:smooth_sky_stone_chest" { "ae2:hz_smooth_sky_stone_chest_lid" } else { "ae2:hz_sky_stone_chest_lid" };
     let Some(key) = host.block_key(lid_block) else { return };
-    let facing = host.level(host.dimension()).and_then(|l| l.block_property(host, event.pos, "facing")).unwrap_or_else(|| "north".to_owned());
+    let facing = host.level(host.dimension()).and_then(|l| l.block_property(host, event.pos, "facing").map(str::to_owned)).unwrap_or_else(|| "north".to_owned());
     let draw = &mut *event.draw;
     let c = [0.5, 0.5, 0.5];
     draw.push();
@@ -240,19 +269,18 @@ pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     }
     // The hinge: the lid's back edge (y 10, z 15 of 16), the front lifting.
     draw.rotate_about([1.0, 0.0, 0.0], 90.0 * eased, [0.5, 10.0 / 16.0, 15.0 / 16.0]);
-    draw.block(key, &[]);
+    let _ = crate::util::state_of(host, key, &[]).is_some_and(|s| draw.block(s));
     draw.pop();
 }
 
 /// SkyStoneTankBlockEntityRenderer: the fluid's still texture in a box inside the glass, from the floor up to its fill.
 pub(crate) fn tank_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some((fluid, amount)) = tank_fluid(&event.entity.nbt) else { return };
+    let Some((fluid, amount)) = tank_fluid(event.entity.nbt()) else { return };
     let (lo, hi) = (0.0635_f32, 0.9365_f32);
     let fill = lo + (hi - lo) * (amount as f32 / TANK_MB as f32).clamp(0.0, 1.0);
     let draw = &mut *event.draw;
-    if let Some(key) = host.fluid_key(&fluid)
-        && draw.fluid_box(&FluidStack::new(key, amount.max(1) as u32), [lo, lo, lo, hi, fill, hi], FluidBoxOptions::new(true, 0.0)).is_ok()
-    {
+    if let Some(key) = host.fluid_key(&fluid) {
+        draw.fluid_box(&FluidStack::new(key, amount.max(1) as u32), [lo, lo, lo, hi, fill, hi], FluidBoxOptions::new(true, 0.0));
         return;
     }
     // Another mod's fluid: its still sprite by name (left out when it has none).

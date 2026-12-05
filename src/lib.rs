@@ -14,6 +14,8 @@
 #![allow(dead_code)]
 
 mod commands_menu;
+mod perf;
+mod ticks;
 mod autocraft;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
@@ -37,6 +39,8 @@ mod part_screens;
 mod parts;
 mod screens;
 mod storage;
+// AE2's sub-menus (CraftAmountMenu, CraftConfirmMenu, PriorityMenu, SetStockAmountMenu) as real menus.
+mod submenu;
 mod term_ui;
 mod util;
 mod spatial;
@@ -85,6 +89,9 @@ mod ext_cache; // fixA: the storage bus's cached container
 mod xlink; // fixA: quantum bridges across levels
 mod anchor;
 mod tiny_tnt;
+// F15: AE2's developer tools and test commands.
+mod dev_tools;
+mod testworld;
 // polish: visuals and sounds, commands, advancements, JEI extras.
 mod effects;
 mod commands;
@@ -108,6 +115,8 @@ const CELL_TINT: &str = "ae2:cell_status";
 struct FromClient(&'static str);
 impl IPayloadHandler for FromClient {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
+        // A screen's action may change a device's settings: sleeping devices (`ticks`) run on their next tick.
+        ticks::wake_all();
         let Ok(player) = cx.player() else { return Ok(()) };
         let player = player.uuid();
         let Ok(host) = cx.server_host() else { return Ok(()) };
@@ -134,7 +143,7 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
-        if priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(channel, data) {
+        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
             return Ok(());
         }
         if !part_screens::from_server(channel, data) {
@@ -188,6 +197,10 @@ impl Mod {
     /// five view cells, the crafting terminal's grid (slot 10, its result, is no slot: the server crafts on a click).
     /// Hoppers reach none of them.
     fn container_of(block: &str) -> Option<ModContainer> {
+        // F15: the item generator's endless slots.
+        if let Some(c) = dev_tools::container_of(block) {
+            return Some(c);
+        }
         // The inscriber, IO port and condenser (`machines`).
         if let Some(c) = machines::container_of(block) {
             return Some(c);
@@ -388,8 +401,6 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // `/<ns>` commands menu: the client's side of its channel.
         commands_menu::register_payload(r);
-        // Item entities in water (`entity_tick_post`): told after each one's own tick.
-        r.entity_tick_each("minecraft:item");
         // AE2's machine recipes, read with `recipes_of_type`: Sunrise refuses a recipe file whose serializer no mod
         // registered, so each type and its serializer (the files' `type`, the same id) are declared here.
         // [tools] `ae2:matter_cannon`: the matter cannon's ammo (a data pack's; AE2's own are in `tool_cells`).
@@ -420,6 +431,7 @@ impl Hooks for Mod {
                 storage::NET_EXTRAS,
                 tool::NET_STATUS,
                 priority::NET_PRIORITY,
+                submenu::NET_SUB,
             ] {
                 reg.play_to_client(PayloadId(ch.into()), Some(Arc::new(FromServer(ch))));
             }
@@ -428,6 +440,7 @@ impl Hooks for Mod {
         world::register(r);
         powered::register(r);
         wireless::register(r);
+        submenu::register(r);
         meteor::register(r);
         handtools::register(r);
         anchor::register(r);
@@ -435,6 +448,15 @@ impl Hooks for Mod {
         effects::register(r); // polish
         rules::register(r); // polish
         cell_icons::register(r); // polish
+        dev_tools::register(r); // F15
+    }
+
+    /// F15: the developer tools in AE2's tab while `unsupportedDeveloperTools` is on (both sides build it).
+    fn build_creative_mode_tab_contents(&self, host: HostSide, event: &mut BuildCreativeModeTabContentsEvent<'_>) {
+        match host {
+            HostSide::Server(h) => dev_tools::creative_tab(&*h, event),
+            HostSide::Client(h) => dev_tools::creative_tab(&*h, event),
+        }
     }
 
     /// The storage cells' tooltip icons (cell_icons.rs, StorageCellTooltipComponent).
@@ -449,38 +471,48 @@ impl Hooks for Mod {
     /// fixF: the cells other levels wrote for this level's drives and chests go onto them before anything here uses
     /// them (`storage::flush_held`).
     fn level_tick_pre(&self, host: HostSide, event: &mut LevelTickPreEvent) {
+        let _perf = crate::perf::span(crate::perf::K::LevelPre);
         if let HostSide::Server(host) = host {
             storage::flush_held(host, event.level);
         }
     }
 
     fn level_tick_post(&self, host: HostSide, event: &mut LevelTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::LevelPost);
         if let HostSide::Server(host) = host {
             // polish: `/ae2 tickmonitor` times AE2's level tick.
             let timer = commands::monitoring().then(std::time::Instant::now);
-            screens::server_thread_here();
-            cells::ids(&*host);
-            net::level_tick(host, event.level);
-            bus::level_tick(host, event.level);
-            storage::level_tick(host, event.level);
+            { let _s = crate::perf::sub("thread_here"); screens::server_thread_here(); }
+            { let _s = crate::perf::sub("cells_ids"); cells::ids(&*host); }
+            { let _s = crate::perf::sub("net"); net::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("bus"); bus::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("storage"); storage::level_tick(host, event.level); }
+            // The formation planes' uses that couldn't run where their items were taken (a player's turn).
+            { let _s = crate::perf::sub("planes"); planes::level_tick(host, event.level); }
             let dim = host.dimension();
             let tick = net::with_net(dim, |n| n.tick);
-            world::transform_scan(host, event.level, dim, tick);
-            parts::level_tick(host, event.level);
-            spatial::level_tick(host, event.level);
-            autocraft::level_tick(host, event.level);
-            meteor::level_tick(host, event.level);
-            comparator::level_tick(host, event.level);
-            inscriber::export_pending(host, event.level);
-            craft_cards::level_tick(host, event.level);
-            paint::level_tick(host, event.level);
-            handtools::level_tick(host, tick);
-            misc_blocks::level_tick(host, event.level);
-            anchor::level_tick(host, event.level);
-            tiny_tnt::level_tick(host, event.level);
-            advancements::level_tick(host, event.level); // polish
+            { let _s = crate::perf::sub("world"); world::transform_scan(host, event.level, dim, tick); }
+            { let _s = crate::perf::sub("parts"); parts::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("spatial"); spatial::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("autocraft"); autocraft::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("meteor"); meteor::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("comparator"); comparator::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("inscriber"); inscriber::export_pending(host, event.level); }
+            { let _s = crate::perf::sub("craft_cards"); craft_cards::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("paint"); paint::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("handtools"); handtools::level_tick(host, tick); }
+            { let _s = crate::perf::sub("misc_blocks"); misc_blocks::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("anchor"); anchor::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("tiny_tnt"); tiny_tnt::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("advancements"); advancements::level_tick(host, event.level); } // polish
+            { let _s = crate::perf::sub("dev_tools"); dev_tools::level_tick(host, event.level); } // F15
             if let Some(t) = timer {
                 commands::tick_timed(t.elapsed().as_nanos() as u64);
+            }
+            if dim == "minecraft:overworld" {
+                // After the span: the timing's own log line isn't AE2's tick.
+                drop(_perf);
+                crate::perf::tick();
             }
         }
     }
@@ -497,8 +529,11 @@ impl Hooks for Mod {
 
     // ---- polish: AE2's commands (`/ae2`, `/ae2debug`) and the chunk logger.
 
-    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+    fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        // F15: the test commands follow `unsupportedDeveloperTools`, which the files may not have been read for yet.
+        config::load(&*host);
         commands::register(event);
+        testworld::register_commands(event); // F15: `/ae2 compass`, `/ae2 setuptestworld`
         event.commands.push(commands_menu::command());
         // ETA (agent eta): `/ae2debug eta`.
         ae2debug::register(event);
@@ -507,6 +542,23 @@ impl Hooks for Mod {
     fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
         commands::chunk_logged(event.dimension, event.chunk, true);
         meteor::chunk_loaded(&*host, event.dimension, event.chunk); // fixA: older meteorites for the compass
+        // W1: a chunk saved before the single cable bus: its old cable blocks are converted (`bus::migrate`).
+        if !event.new {
+            bus::note_chunk(event.dimension, event.chunk);
+        }
+    }
+
+    /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
+    fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        meteor::level_load(&*host, event.dimension);
+    }
+
+    /// A `/reload`: the meteorites' biome table is built again on the overworld's next tick.
+    fn tags_updated(&self, _context: &dyn ReloadContext, event: &mut TagsUpdatedEvent) {
+        tool_cells::STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if matches!(event.cause, TagsUpdateCause::ServerDataLoad { reload: true }) {
+            meteor::tags_reloaded();
+        }
     }
 
     fn chunk_unload(&self, _host: &mut dyn ServerHost, event: &mut ChunkUnloadEvent<'_>) {
@@ -524,6 +576,7 @@ impl Hooks for Mod {
             // [tools] The meteorite compass's mysterious cubes.
             handtools::block_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
             anchor::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
+            dev_tools::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new); // F15
             if bus::is_cell_block(&old) && !bus::is_cell_block(&new) {
                 misc_blocks::note_cell([event.pos.x, event.pos.y, event.pos.z], &Default::default());
             }
@@ -551,11 +604,6 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// [blocks] The spatial anchors' saved chunk tickets.
-    fn validate_tickets(&self, host: &mut dyn ServerHost, event: &mut ValidateTicketsEvent<'_>) {
-        anchor::validate(host, event);
-    }
-
     /// [blocks] A blast's items: AE2's explosion transforms (entangled singularities).
     fn explosion_detonate(&self, host: &mut dyn ServerHost, event: &mut ExplosionDetonateEvent<'_>) {
         world::explosion_transform(host, event.entities);
@@ -576,47 +624,59 @@ impl Hooks for Mod {
         if bus::is_drawn_cell(event.pos) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
-        bus::draw_outline(host, event);
-        // [blocks] The spatial anchors' overlay.
-        anchor::draw_overlay(host, event);
-    }
-
-    fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
-        // AE2's clearGridOnClose (a terminal setting the player's client told the server): the crafting grid back
-        // into the network.
-        if let Some((dim, pos, block)) = storage::menu_closed(event.uuid, event.window)
-            && block == "ae2:crafting_terminal"
-            && autocraft::clears_grid(event.uuid)
+    fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
         {
-            storage::clear_grid_on_close(host, dim, pos);
+            let _perf = crate::perf::span(crate::perf::K::Geometry);
+            bus::draw_outline(host, event.draw);
+            bus::draw_placement_preview(host, event.draw);
+            // [blocks] The spatial anchors' overlay.
+            anchor::draw_overlay(host, event.draw);
         }
+        // After the span: the timing's own log line isn't AE2's frame.
+        crate::perf::frame();
     }
 
-    /// PlayerContainerEvent.Close: main tells `menu_closed` only of menus a mod opened with no block, so a block's
-    /// menu (a terminal, a drive, a hosted part's) ends its record here (AE2's menus' `removed`).
+    /// PlayerContainerEvent.Close (AE2's menus' `removed`): a block's menu (a terminal, a drive, a hosted part's) ends
+    /// its record by its block, a menu a mod opened with no block by its window. AE2's clearGridOnClose (a terminal
+    /// setting the player's client told the server): the crafting grid back into the network.
     fn player_container_close(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerCloseEvent<'_>) {
-        let Some(pos) = event.pos else { return };
-        if let Some((dim, pos, block)) = storage::container_closed(event.player, event.dimension, pos)
+        ticks::wake_all();
+        let player = event.player.uuid();
+        sky_chest::closed(host, player);
+        util::debug(&format!("container close: {:?} at {:?} window {:?}", event.menu_type, event.pos, event.menu.and_then(|m| m.container_id(&*host))));
+        // A sub-menu's own close is its `menu_removed`'s (`submenu`); the host's menu closing as a sub-menu opens
+        // keeps its record (the sub-menu's host, which it returns to).
+        if submenu::is_sub_menu(event.menu_type) || submenu::keeps_host(player) {
+            return;
+        }
+        let closed = match event.pos {
+            Some(pos) => storage::container_closed(player, host.dimension(), pos),
+            None => event.menu.and_then(|m| m.container_id(&*host)).and_then(|w| storage::menu_closed(player, w)),
+        };
+        if let Some((dim, pos, block)) = closed
             && block == "ae2:crafting_terminal"
-            && autocraft::clears_grid(event.player)
+            && autocraft::clears_grid(player)
         {
             storage::clear_grid_on_close(host, dim, pos);
         }
     }
 
-    fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {
-        if event.stacks.iter().flatten().any(|s| cells::sid(s) == storage::MOVED) {
-            storage::sweep_moved(host, event.player, event.stacks);
-        }
+    /// A sub-menu installed (its window, for the messages from its screen).
+    fn player_container_open(&self, host: &mut dyn ServerHost, event: &mut PlayerContainerOpenEvent<'_>) {
+        ticks::wake_all();
+        let window = event.menu.and_then(|m| m.container_id(&*host));
+        util::debug(&format!("container open: {:?} window {window:?}, {:?} slots", event.menu_type, event.menu.and_then(|m| m.slot_count(&*host))));
+        submenu::container_open(event.player, event.menu_type, window);
     }
 
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::PlayerTick);
         if let HostSide::Server(host) = host
             && let Some(player) = event.player.entity().uuid(host)
         {
             storage::player_tick(host, player);
             wireless::player_tick(host, player);
+            submenu::player_tick(host, player);
             access_term::player_tick(host, player);
             ct_transfer::player_tick(host, player);
             let tick = net::with_net(host.dimension(), |n| n.tick);
@@ -624,8 +684,10 @@ impl Hooks for Mod {
         }
     }
 
-    fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+    fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        sky_chest::closed(host, event.player);
         wireless::logged_out(event.player);
+        submenu::logged_out(event.player);
         handtools::logged_out(event.player);
     }
 
@@ -640,19 +702,16 @@ impl Hooks for Mod {
     /// client.json (and common.json) for the client's own options (config files aren't readable during Setup).
     fn client_player_logging_in(&self, host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingInEvent) {
         config::load(&*host);
-        // AE2's EncodePatternTransferHandler: "+" on these categories while a pattern encoding terminal's screen is
-        // open writes the recipe into its cells (the server's `menu_transfer`, `transfer.rs`). A terminal hosted on
-        // a cable bus shares the bus's menu type with every other part, so "+" is registered for the block only.
-        mod_api::if_installed!(host, jei, {
-            for category in transfer::JEI_CATEGORIES {
-                jei::api::register_transfer("ae2:pattern_encoding_terminal", category);
-            }
-            // polish: P2P attunement, catalysts, descriptions.
-            crate::jei_extra::register();
-        });
+    }
+
+    #[cfg(feature = "jei")]
+    #[subscribe]
+    fn on_jei_plugins(&self, host: &mut dyn ClientHost, event: &mut jei::RegisterJeiPluginsEvent) {
+        event.register(std::sync::Arc::new(jei_extra::Plugin::new(host)));
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        ticks::forget_all();
         net::forget_all();
         bus::forget_all();
         storage::forget_all();
@@ -666,6 +725,7 @@ impl Hooks for Mod {
         craft_cards::forget_all();
         wrench::forget_all();
         wireless::forget_all();
+        submenu::forget_all();
         access_term::forget_all();
         ct_transfer::forget_all();
         handtools::forget_all();
@@ -674,6 +734,7 @@ impl Hooks for Mod {
         anchor::forget_all();
         tiny_tnt::forget_all();
         advancements::forget_all(); // polish
+        dev_tools::forget_all(); // F15
     }
 
     /// An annihilation plane placed: its item's enchantments onto it.
@@ -684,40 +745,45 @@ impl Hooks for Mod {
     }
 
     /// Items lying in water (AE2's in-world transformation).
-    /// Told after each item entity's own tick (`entity_tick_each("minecraft:item")` in `register`).
+    /// Told after each entity's own tick.
     fn entity_tick_post(&self, host: HostSide, event: &mut EntityTickPostEvent<'_>) {
         let HostSide::Server(host) = host else { return };
         world::POST_TICKS.store(true, std::sync::atomic::Ordering::Relaxed);
-        for (&entity, &kind) in event.entities.iter().zip(event.kinds) {
-            if kind == "minecraft:item" || kind == "item" {
-                world::item_entity_tick(host, event.dimension, entity, 1);
-            }
+        if event.kind == "minecraft:tnt" {
+            let _perf = crate::perf::span(crate::perf::K::EntityTick);
+            tiny_tnt::tnt_ticked(host, event.dimension, event.entity);
+        }
+        if event.kind == "minecraft:item" || event.kind == "item" {
+            let _perf = crate::perf::span(crate::perf::K::EntityTick);
+            world::item_entity_tick(host, event.dimension, event.entity, 1);
         }
     }
 
     // ---- Client
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        let _perf = crate::perf::span(crate::perf::K::ClientTick);
         cells::ids(&*host);
         wireless::client_tick(host);
         screens::client_tick(host);
+        term_ui::open_pending(host);
         part_screens::client_tick(host);
         bus::client_tick(host);
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
-        priority::client_tick(host);
         handtools::client_tick(host);
-        // JEI's search text, for the terminal's "Use JEI" and "Sync with JEI search" settings.
+        // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
-            screens::external_search(jei::api::search_text());
+            jei_extra::sync_search();
         });
     }
 
-    fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
-        screens::gui_size(event.batch.size());
-        // FinishedJobToast.
-        if !event.gui_hidden {
-            term_ui::hud(host, event.batch);
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        let _perf = crate::perf::span(crate::perf::K::Gui);
+        screens::gui_size(event.draw.size());
+        // FinishedJobToast (not under F1).
+        if host.hud_mode() == HudMode::AllVisible {
+            term_ui::hud(host, event.draw);
         }
     }
 
@@ -728,8 +794,8 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// The charger's use, claimed at the first phase of the click (its beacon template would answer the block's own
-    /// use before the charger's Part): ChargerBlock.useItemOn / useWithoutItem, on the server.
+    /// AE2's block uses claimed at the block's phase of the click, on the server (the client predicts them through
+    /// `devices::predict_use`): the charger, tank, WAP, quantum link, tiny TNT, crank and controller.
     fn use_item_on_block(&self, host: HostSide, event: &mut UseItemOnBlockEvent<'_>) -> Flow {
         let HostSide::Server(host) = host else { return Flow::Continue };
         let Some(level) = util::here(&*host) else { return Flow::Continue };
@@ -775,7 +841,9 @@ impl Hooks for Mod {
             *event.cancellation_result = answer;
             return Flow::Cancel;
         }
-        if net::block_id(&*host, level, event.click.pos) != "ae2:charger" {
+        // The charger's (ChargerBlock.onActivated) in the block's phase: the held item's own first use (a wrench, a
+        // memory card) comes before it, as onItemUseFirst does in Java.
+        if event.phase != UsePhase::Block || net::block_id(&*host, level, event.click.pos) != "ae2:charger" {
             return Flow::Continue;
         }
         util::debug(&format!("charger: use_item_on_block {:?}", event.phase));
@@ -789,14 +857,21 @@ impl Hooks for Mod {
     }
 
     /// The crafting overlays (amount, plan) take the clicks while open; a click on a craftable entry opens them.
-    fn screen_mouse_button_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+    fn screen_mouse_button_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) {
-            knife::pressed(host, event.screen, event.button);
-            event.cancelled = true;
-            return Flow::Cancel;
+        if event.screen.menu.is_some_and(|m| m.starts_with("ae2:")) {
+            let menu = host.local_player().and_then(|p| p.container_menu(host));
+            let window = menu.and_then(|m| m.container_id(host));
+            util::debug(&format!(
+                "client: press {} on {:?} (window {window:?}, menu slots {:?}) of {} slots at {:?}",
+                event.button,
+                event.screen.menu,
+                menu.and_then(|m| m.slot_count(host)),
+                event.screen.slots,
+                event.screen.mouse
+            ));
         }
         if tool::is_open(host) {
             if tool::pressed(host, event.screen, event.button) {
@@ -805,22 +880,6 @@ impl Hooks for Mod {
             }
             return Flow::Continue;
         }
-        // An item's screen (wireless terminals, portable cells, the toolbox): the terminal's overlays first.
-        if let Some(view) = wireless::view(host, event.screen) {
-            let _ = term_ui::pressed(host, &view, event.button)
-                || wireless::portable_middle(host, event.button)
-                || craft_screens::pressed(host, &view, event.button)
-                || wireless::pressed(host, &view, event.button);
-            event.cancelled = true;
-            return Flow::Cancel;
-        }
-        // polish: the inscriber screen's arrow opens its JEI recipes.
-        mod_api::if_installed!(host, jei, {
-            if crate::jei_extra::pressed(event.screen, event.button) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-        });
         // The upgrade toolbelt beside a machine's screen.
         if let Some(msg) = toolbox::belt_pressed(host, event.screen, event.button) {
             if !msg.is_empty() {
@@ -829,7 +888,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if priority::pressed(event.screen) || term_ui::pressed(host, event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
+        if term_ui::pressed(host, event.screen, event.button) || wireless::portable_middle(event.screen, event.button) || craft_screens::pressed(host, event.screen, event.button) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -837,27 +896,16 @@ impl Hooks for Mod {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
-        if knife::is_open(host) {
-            knife::draw(host, event.draw, event.screen);
-            return;
-        }
+        let _perf = crate::perf::span(crate::perf::K::Screen);
         if tool::is_open(host) {
             tool::draw(host, event.draw, event.screen);
             return;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            wireless::draw(host, event.draw, &view);
-            craft_screens::render_post(host, event.draw, &view);
-            term_ui::render_post(host, event.draw, &view);
-            screens::panels_frame_end();
-            return;
-        }
         craft_screens::render_post(host, event.draw, event.screen);
         term_ui::render_post(host, event.draw, event.screen);
-        priority::render_post(host, event.draw, event.screen);
         toolbox::belt_draw(host, event.draw, event.screen);
         mod_api::if_installed!(host, jei, {
-            crate::jei_extra::render_post(host, event.draw, event.screen); // polish
+            jei_extra::inscriber_tooltip(host, event.draw, event.screen);
         });
         screens::panels_frame_end();
     }
@@ -867,7 +915,7 @@ impl Hooks for Mod {
         event.areas.extend(screens::extra_areas(host, event.screen));
     }
 
-    fn screen_mouse_scrolled_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+    fn screen_mouse_scrolled_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -875,29 +923,21 @@ impl Hooks for Mod {
             tool::scrolled(event.scroll[1]);
             return Flow::Cancel;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            let _ = term_ui::takes_input(&view) || craft_screens::scrolled(&view, event.scroll[1]) || screens::scrolled(host, &view, event.scroll[1]);
-            event.cancelled = true;
-            return Flow::Cancel;
-        }
-        if term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
+        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
             event.cancelled = true;
             return Flow::Cancel;
         }
         Flow::Continue
     }
 
-    fn screen_mouse_dragged_pre(&self, host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
+    fn screen_mouse_dragged_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
-        }
-        if let Some(view) = wireless::view(host, event.screen) {
-            return if screens::dragged(&view) { Flow::Cancel } else { Flow::Continue };
         }
         if access_term::dragged(host, event.screen) || screens::dragged(event.screen) { Flow::Cancel } else { Flow::Continue }
     }
 
-    fn screen_mouse_button_released_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
+    fn screen_mouse_button_released_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -907,7 +947,7 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_key_pressed_pre(&self, host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
+    fn screen_key_pressed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -915,31 +955,30 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            if term_ui::key(&view, event.key) || craft_screens::key(&view, event.key) || screens::key(&view, event.key) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-            // jeix: JEI's R and U over the item screen's stacks (it has no item panel to press them on).
+        if submenu::key(host, event.screen, event.key) {
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
+        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
+        // jeix: JEI's R and U over an item menu's terminal entries (its slots are JEI's own).
+        if wireless::is_item_menu(event.screen.menu) {
             #[allow(unused_mut)]
             let mut shown = false;
             mod_api::if_installed!(host, jei, {
-                shown = crate::jei_extra::lookup(host, &view, event.key);
+                shown = crate::jei_extra::lookup(host, event.screen, event.key, event.modifiers);
             });
             if shown {
                 event.cancelled = true;
                 return Flow::Cancel;
             }
-            return Flow::Continue;
-        }
-        if priority::key(event.screen, event.key) || term_ui::key(event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
-            event.cancelled = true;
-            return Flow::Cancel;
         }
         Flow::Continue
     }
 
-    fn screen_char_typed_pre(&self, host: &dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
+    fn screen_char_typed_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
@@ -947,12 +986,9 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if let Some(view) = wireless::view(host, event.screen) {
-            if term_ui::takes_input(&view) || craft_screens::typed(&view, event.c) || screens::typed(&view, event.c) {
-                event.cancelled = true;
-                return Flow::Cancel;
-            }
-            return Flow::Continue;
+        if submenu::typed(event.screen, event.c) {
+            event.cancelled = true;
+            return Flow::Cancel;
         }
         if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
             event.cancelled = true;
@@ -961,7 +997,26 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_closing(&self, _host: &dyn ClientHost, _event: &mut ScreenClosingEvent<'_>) {
+    fn screen_init_post(&self, _host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+        craft_screens::confirm_visible(event.screen.menu == Some(submenu::CRAFT_CONFIRM));
+    }
+
+    fn screen_closing(&self, _host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
+        if event.screen.mod_screen == Some(craft_screens::ERROR_SCREEN) {
+            craft_screens::close_error();
+            return;
+        }
+        if event.screen.menu == Some(submenu::CRAFT_CONFIRM) {
+            craft_screens::confirm_visible(false);
+        }
+        if event.screen.mod_screen == Some(term_ui::SETTINGS_SCREEN) {
+            term_ui::closing();
+            return;
+        }
+        if event.screen.mod_screen == Some(encoder::AMOUNT_SCREEN) {
+            encoder::close_dialog();
+            return;
+        }
         screens::closing();
         craft_screens::closing();
         encoder::closing();
@@ -969,7 +1024,6 @@ impl Hooks for Mod {
         term_ui::closing();
         part_screens::closing();
         screens::panels_clear();
-        priority::closing();
     }
 
     /// CellState.getStateColor on the cell's light (StorageCellItem's colour handler).
@@ -1024,10 +1078,13 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    /// An energy cell drops with its charge (EnergyCellBlockEntity's DISMANTLE_ITEM settings).
+    /// An energy cell drops with its charge (EnergyCellBlockEntity's DISMANTLE_ITEM settings), an annihilation plane
+    /// with its enchantments.
     fn block_drops(&self, level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
         if let Some(block) = level.state_block(event.state) {
-            handtools::block_drops(event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z], block, &mut event.drops);
+            let (dim, pos) = (event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
+            handtools::block_drops(dim, pos, block, &mut event.drops);
+            planes::block_drops(dim, pos, block, event.block_entity_data, &mut event.drops);
         }
         Flow::Continue
     }

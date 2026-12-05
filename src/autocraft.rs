@@ -23,11 +23,12 @@ use std::sync::{Arc, Mutex};
 #[path = "eta.rs"]
 pub(crate) mod eta;
 
-/// Client to server: `plan <entry> <amount>`, `start`, `close`; the terminal's crafting status tab (`status auto|<n>|off`,
-/// `cpucancel <n>`); the player's terminal settings the server acts on (`prefs <notify> <clear grid>`).
+/// Client to server: `close`; the sub-menus' `subopen` and `sub` (`submenu`); the terminal's crafting status tab
+/// (`status auto|<n>|off`, `cpucancel <n>`); the player's terminal settings the server acts on (`prefs <notify> <clear
+/// grid>`).
 pub(crate) const NET_CRAFT: &str = "ae2:craft";
-/// Server to client: a crafting plan, or `#started` / `#error <why>`; `#jobdone <amount> <key>` when a job the player
-/// asked for finished.
+/// Server to client: a crafting plan, or `#started` / `#error <StartError>`, and CraftConfirmMenu's CPU fields
+/// (`#cpusel`); `#jobdone <amount> <key>` when a job the player asked for finished.
 pub(crate) const NET_PLAN: &str = "ae2:plan";
 /// Server to client: the open crafting CPU's status.
 pub(crate) const NET_CPU: &str = "ae2:cpu";
@@ -981,8 +982,10 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         send_screens(host, level, dim);
     }
     for (d, p) in with_state(|s| std::mem::take(&mut s.syncs)) {
-        if d == dim {
-            host.block_entity_sync(p);
+        if d == dim
+            && let Some(be) = host.block_entity(level, p)
+        {
+            let _ = be.sync(host);
         }
     }
     // CraftingServiceStorage: the keys any CPU waits for.
@@ -1177,25 +1180,12 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
     let text = String::from_utf8_lossy(data).to_string();
     let mut words = text.split_whitespace();
     match words.next() {
-        Some("plan") => {
-            let index: usize = words.next().and_then(|w| w.parse().ok()).unwrap_or(usize::MAX);
-            let amount: i64 = words.next().and_then(|w| w.parse().ok()).unwrap_or(0).clamp(1, i64::from(i32::MAX));
-            let reply = make_plan(host, player, index, amount).unwrap_or_else(|e| format!("#error {e}"));
-            debug(&format!("plan {index} x{amount}: {}", reply.lines().collect::<Vec<_>>().join(" | ")));
-            let _ = crate::util::send_to_player(host, player, NET_PLAN, reply.as_bytes());
-        }
-        Some("start") => {
-            let chosen: usize = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
-            let reply = match start(host, player, chosen) {
-                Ok(n) => format!("#started {n}"),
-                Err(e) => format!("#error {e}"),
-            };
-            debug(&format!("start: {reply}"));
-            let _ = crate::util::send_to_player(host, player, NET_PLAN, reply.as_bytes());
-        }
         Some("close") => {
             with_state(|s| s.plans.remove(&player));
         }
+        // The sub-menus: `subopen <what> ...` from a host's screen, `sub <window> <action> ...` from a sub-menu's.
+        Some("subopen") => crate::submenu::open_message(host, player, &mut words),
+        Some("sub") => crate::submenu::message(host, player, &mut words),
         // enc: the encoder's amount dialog, and the crafting terminal's Ctrl for JEI's "+".
         Some("encamt") => {
             let cell = words.next().and_then(|w| w.parse().ok());
@@ -1299,13 +1289,15 @@ pub(crate) fn clears_grid(player: u128) -> bool {
     with_state(|s| s.prefs.get(&player).is_some_and(|p| p.1))
 }
 
-fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64) -> Result<String, String> {
+/// The plan's text for the client (`#plan` and the rows), kept for `start`: CraftConfirmMenu.planJob with `strategy`
+/// on the terminal the player has open (or a sub-menu of it: its host).
+pub(crate) fn plan_for(host: &mut dyn ServerHost, player: u128, key: &AeKey, amount: i64, strategy: CalculationStrategy) -> Result<String, String> {
+    let key = key.clone();
     let (pos, block, chest) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
     if chest || !storage::is_terminal(&block) {
         return Err("not a terminal".into());
     }
     let dim = host.dimension();
-    let key = storage::viewer_key(player, index).ok_or("no such entry")?;
     // fixD: the grid over every level it reaches.
     let parts = joint_grids(dim, pos);
     if parts.is_empty() {
@@ -1317,7 +1309,7 @@ fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64)
         stock.add(&k, n);
     }
     crafting::limit_calculation(1_000_000, None);
-    let plan = crafting::calculate(&book, &stock, &key, amount, CalculationStrategy::ReportMissingItems).map_err(|e| e.to_string())?;
+    let plan = crafting::calculate(&book, &stock, &key, amount, strategy).map_err(|e| e.to_string())?;
     let mut crafts = KeyCounter::new();
     for (p, times) in &plan.pattern_times {
         for o in &p.outputs {
@@ -1332,14 +1324,7 @@ fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64)
             }
         }
     }
-    // fixD: the grid's free CPUs in every level, by the numbers its terminals show.
-    let cpus = joint_cpus(dim, &parts);
-    let mut free: Vec<usize> = with_state(|s| {
-        cpus.iter().filter(|(k, _)| s.cpus.get(k).is_some_and(|c| !c.cpu.has_job() && c.cpu.storage_bytes >= plan.bytes)).map(|(_, n)| *n).collect()
-    });
-    free.sort();
-    let list: Vec<String> = free.iter().map(usize::to_string).collect();
-    let mut out = format!("#plan {} {} {} {}\n#cpus {} {}\n", plan.bytes, u8::from(plan.simulation), plan.final_output.amount, key_to_string(&plan.final_output.what), free.len(), list.join(" "));
+    let mut out = format!("#plan {} {} {} {}\n", plan.bytes, u8::from(plan.simulation), plan.final_output.amount, key_to_string(&plan.final_output.what));
     for k in keys {
         out.push_str(&format!("{}\t{}\t{}\t{}\n", plan.used_items.get(&k), crafts.get(&k), plan.missing_items.get(&k), key_to_string(&k)));
         if out.len() > 28_000 {
@@ -1350,28 +1335,152 @@ fn make_plan(host: &mut dyn ServerHost, player: u128, index: usize, amount: i64)
     Ok(out)
 }
 
-/// CraftConfirmMenu.startJob: the plan goes to a free CPU on the terminal's network big enough for it (most
-/// co-processors first, then the smallest storage).
-fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> Result<usize, String> {
-    let req = with_state(|s| s.plans.remove(&player)).ok_or("no plan")?;
-    let (pos, _, _) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
+/// The player's plan, if one is made: whether it is a simulation (missing ingredients) and the bytes it needs.
+pub(crate) fn plan_state(player: u128) -> Option<(bool, i64)> {
+    with_state(|s| s.plans.get(&player).map(|r| (r.plan.simulation, r.plan.bytes)))
+}
+
+/// CraftAmountMenu.confirm's craftMissingAmount: how much of `key` the network of the player's terminal holds
+/// (`getCachedInventory().get`); None without one.
+pub(crate) fn stored_amount(host: &mut dyn ServerHost, player: u128, key: &AeKey) -> Option<i64> {
+    let (pos, block, chest) = storage::viewer_for_button(&*host, player)?;
+    if chest || !storage::is_terminal(&block) || joint_grids(host.dimension(), pos).is_empty() {
+        return None;
+    }
+    Some(storage::contents(host, Scope::Grid(pos), None).into_iter().find(|(k, _)| k == key).map_or(0, |(_, n)| n))
+}
+
+/// A CPU of the terminal's grid as CraftConfirmMenu's cycler sees it (CraftingCPURecord): where it is, the number
+/// the port's start takes, its available storage and co-processors.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CpuRow {
+    pub(crate) loc: Loc,
+    pub(crate) number: usize,
+    pub(crate) bytes: i64,
+    pub(crate) co: i64,
+}
+
+/// CraftConfirmMenu.cpuMatches over the grid's CPUs (`ICraftingService.getCpus`, every level of the grid): with a
+/// plan, the free ones with storage for it; before it, all of them.
+pub(crate) fn confirm_cpus(host: &dyn Host, player: u128, bytes: Option<i64>) -> Vec<CpuRow> {
+    let Some((pos, _, _)) = storage::viewer_for_button(host, player) else { return Vec::new() };
+    let dim = host.dimension();
+    let cpus = joint_cpus(dim, &joint_grids(dim, pos));
+    with_state(|s| {
+        cpus.iter()
+            .filter_map(|(loc, number)| {
+                let c = s.cpus.get(loc)?;
+                let fits = bytes.is_none_or(|b| !c.cpu.has_job() && c.cpu.storage_bytes >= b);
+                fits.then(|| CpuRow { loc: *loc, number: *number, bytes: c.cpu.storage_bytes, co: i64::from(c.cpu.co_processors) })
+            })
+            .collect()
+    })
+}
+
+/// CraftConfirmMenu.startJob: the plan goes to the CPU the player picked (`chosen`, its number), or to a free CPU on
+/// the terminal's network big enough for it (findSuitableCraftingCPU). The CPU's number, or why not (CraftErrorScreen).
+pub(crate) fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> Result<usize, StartError> {
+    let req = with_state(|s| s.plans.remove(&player)).ok_or_else(|| StartError::Other("no plan".into()))?;
+    let r = submit(host, player, &req, chosen);
+    // CraftConfirmMenu keeps its plan when the submit fails (CraftErrorScreen, then Retry or Replan).
+    if r.is_err() {
+        with_state(|s| {
+            s.plans.entry(player).or_insert(req);
+        });
+    }
+    r
+}
+
+/// A player's plan dropped (its CraftConfirmMenu closed).
+pub(crate) fn drop_plan(player: u128) {
+    with_state(|s| s.plans.remove(&player));
+}
+
+/// ICraftingSubmitResult's error (CraftingSubmitErrorCode with its details), and the port's own refusals as text.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StartError {
+    IncompletePlan,
+    NoCpuFound,
+    /// UnsuitableCpus: offline, busy, too small, excluded by their selection mode.
+    NoSuitableCpu { offline: u32, busy: u32, too_small: u32, excluded: u32 },
+    CpuBusy,
+    CpuOffline,
+    CpuTooSmall,
+    /// The ingredient that could not be extracted, and how much of it.
+    MissingIngredient(Option<(AeKey, i64)>),
+    Other(String),
+}
+
+impl StartError {
+    /// The `#error` line's words.
+    pub(crate) fn encode(&self) -> String {
+        match self {
+            StartError::IncompletePlan => "incomplete".into(),
+            StartError::NoCpuFound => "nocpu".into(),
+            StartError::NoSuitableCpu { offline, busy, too_small, excluded } => format!("nosuitable {offline} {busy} {too_small} {excluded}"),
+            StartError::CpuBusy => "busy".into(),
+            StartError::CpuOffline => "offline".into(),
+            StartError::CpuTooSmall => "toosmall".into(),
+            StartError::MissingIngredient(Some((k, n))) => format!("missing {n} {}", key_to_string(k)),
+            StartError::MissingIngredient(None) => "missing".into(),
+            StartError::Other(why) => format!("other {why}"),
+        }
+    }
+
+    pub(crate) fn decode(text: &str) -> StartError {
+        let (code, rest) = text.split_once(' ').unwrap_or((text, ""));
+        let n = |i: usize| rest.split(' ').nth(i).and_then(|w| w.parse::<u32>().ok()).unwrap_or(0);
+        match code {
+            "incomplete" => StartError::IncompletePlan,
+            "nocpu" => StartError::NoCpuFound,
+            "nosuitable" => StartError::NoSuitableCpu { offline: n(0), busy: n(1), too_small: n(2), excluded: n(3) },
+            "busy" => StartError::CpuBusy,
+            "offline" => StartError::CpuOffline,
+            "toosmall" => StartError::CpuTooSmall,
+            "missing" => StartError::MissingIngredient(rest.split_once(' ').and_then(|(n, k)| Some((key_from_string(k)?, n.parse().ok()?)))),
+            "other" => StartError::Other(rest.to_owned()),
+            _ => StartError::Other(text.to_owned()),
+        }
+    }
+}
+
+impl From<crate::execution::SubmitError> for StartError {
+    fn from(e: crate::execution::SubmitError) -> Self {
+        use crate::execution::SubmitError as E;
+        match e {
+            E::IncompletePlan => StartError::IncompletePlan,
+            E::CpuBusy => StartError::CpuBusy,
+            E::CpuOffline => StartError::CpuOffline,
+            E::CpuTooSmall => StartError::CpuTooSmall,
+            E::MissingIngredient(g) => StartError::MissingIngredient(Some((g.what, g.amount))),
+        }
+    }
+}
+
+fn submit(host: &mut dyn ServerHost, player: u128, req: &PlanReq, chosen: usize) -> Result<usize, StartError> {
+    let (pos, _, _) = storage::viewer_for_button(&*host, player).ok_or_else(|| StartError::Other("no terminal".into()))?;
     let dim = host.dimension();
     if pos != req.terminal || dim != req.dim {
-        return Err("another terminal".into());
+        return Err(StartError::Other("another terminal".into()));
     }
+    // CraftingService.submitJob.
     if req.plan.simulation {
-        return Err("Missing ingredients".into());
+        return Err(StartError::IncompletePlan);
     }
     // fixD: a CPU in any level of the grid; it runs there (its level's ticks), its storage the grid's.
     let parts = joint_grids(dim, pos);
     if parts.is_empty() {
-        return Err("Network offline".into());
+        return Err(StartError::Other("Network offline".into()));
     }
     let cpus = joint_cpus(dim, &parts);
-    let pick = with_state(|s| pick_cpu(s, &cpus, req.plan.bytes, chosen, true));
-    let (cd, key) = pick.ok_or_else(|| "No CPU is free and big enough".to_owned())?;
+    let (cd, key) = if chosen != 0 {
+        // The selected CPU (its cluster's submitJob checks it); one gone since counts as offline.
+        cpus.iter().find(|(_, n)| *n == chosen).map(|(k, _)| *k).ok_or(StartError::CpuOffline)?
+    } else {
+        with_state(|s| pick_cpu(s, &cpus, req.plan.bytes, 0, true).ok_or_else(|| unsuitable(s, &cpus, req.plan.bytes, true)))?
+    };
     let number = cpus.iter().find(|(k, _)| *k == (cd, key)).map_or(0, |(_, n)| *n);
-    let mut c = with_state(|s| s.cpus.remove(&(cd, key))).ok_or("CPU gone")?;
+    let mut c = with_state(|s| s.cpus.remove(&(cd, key))).ok_or(StartError::CpuOffline)?;
     let busy = with_state(|s| s.assembling.keys().copied().collect());
     let mut net = CpuNet::new(host, cd, key, tick_of(cd), joint_patterns(&joint_grids(cd, key)), busy);
     debug(&format!("start on CPU {cd} {key:?}: providers {:?}", net.provs.iter().map(|(p, v)| (*p, v.priority, v.craft_free, v.proc_free)).collect::<Vec<_>>()));
@@ -1386,12 +1495,35 @@ fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> Result<usize
             s.requesters.insert(*id, (player, what.0, what.1));
         }
     });
-    r.map(|_| number).map_err(|e| format!("{e:?}"))
+    r.map(|_| number).map_err(StartError::from)
 }
 
-/// findSuitableCraftingCPU: of the grid's free CPUs big enough, not kept for the other kind of request (CpuSelectionMode
-/// 1 players' only, 2 automation's only), one kept for this kind first, then the most co-processors, then the least
-/// storage that fits. `chosen` (a player's CPU button, its number) picks that one instead.
+/// findSuitableCraftingCPU found none: NO_CPU_FOUND without CPUs, else NO_SUITABLE_CPU_FOUND with how many were
+/// offline, busy, too small and excluded (counted in that order, each CPU once).
+fn unsuitable(s: &State, cpus: &[(Loc, usize)], bytes: i64, player: bool) -> StartError {
+    let other = if player { 2 } else { 1 };
+    let (mut offline, mut busy, mut too_small, mut excluded) = (0, 0, 0, 0);
+    for c in cpus.iter().filter_map(|(k, _)| s.cpus.get(k)) {
+        if !c.cpu.active {
+            offline += 1;
+        } else if c.cpu.has_job() {
+            busy += 1;
+        } else if c.cpu.storage_bytes < bytes {
+            too_small += 1;
+        } else if c.mode == other {
+            excluded += 1;
+        }
+    }
+    if offline + busy + too_small + excluded == 0 {
+        StartError::NoCpuFound
+    } else {
+        StartError::NoSuitableCpu { offline, busy, too_small, excluded }
+    }
+}
+
+/// findSuitableCraftingCPU: of the grid's online, free CPUs big enough, not kept for the other kind of request
+/// (CpuSelectionMode 1 players' only, 2 automation's only), one kept for this kind first, then the most co-processors,
+/// then the least storage that fits. `chosen` (a CPU's number) picks that one instead.
 ///
 /// fixD: over `cpus`, the grid's CPUs in every level with the numbers its terminals show (`joint_cpus`): a CPU in
 /// another level of the grid is as good as one here (AE2's one grid).
@@ -1400,7 +1532,7 @@ fn pick_cpu(s: &State, cpus: &[(Loc, usize)], bytes: i64, chosen: usize, player:
     let mut free: Vec<(Loc, &Cpu)> = cpus
         .iter()
         .filter_map(|(k, n)| Some((*k, *n, s.cpus.get(k)?)))
-        .filter(|(_, _, c)| !c.cpu.has_job() && c.cpu.storage_bytes >= bytes)
+        .filter(|(_, _, c)| c.cpu.active && !c.cpu.has_job() && c.cpu.storage_bytes >= bytes)
         .filter(|(_, n, c)| if chosen == 0 { c.mode != other } else { *n == chosen })
         .map(|(k, _, c)| (k, c))
         .collect();
@@ -1604,6 +1736,26 @@ fn job_stall(dim: &'static str, key: Pos, left: f64, tick: u64) -> u8 {
     }
 }
 
+/// CraftingCPUCluster.updateName: a CPU's name is the custom name of its first block renamed in an anvil (Java's
+/// `myName.copy().append(..)` keeps only the first).
+pub(crate) fn cpu_name(host: &dyn Host, loc: Loc) -> Option<String> {
+    let blocks = with_state(|s| s.cpus.get(&loc).map(|c| c.blocks.clone()))?;
+    let level = host.level(loc.0)?;
+    blocks.iter().find_map(|p| host.block_entity(level, *p).and_then(|b| b.name(host)))
+}
+
+/// `#name <number> <name>` for each named CPU of `cpus` (CraftingCPURecord's name).
+fn name_lines<'a>(host: &dyn Host, cpus: impl Iterator<Item = &'a (Loc, usize)>) -> String {
+    let mut out = String::new();
+    for (loc, number) in cpus {
+        if let Some(name) = cpu_name(host, *loc) {
+            let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).take(64).collect();
+            out.push_str(&format!("#name {number} {name}\n"));
+        }
+    }
+    out
+}
+
 /// The status lines past CraftingCPUMenu's: the stall reason, the CPU's selection mode, whether it can't store its
 /// contents.
 fn cpu_extra(dim: &'static str, key: Pos, left: f64, tick: u64) -> String {
@@ -1642,6 +1794,7 @@ fn terminal_status(host: &mut dyn ServerHost, dim: &'static str, player: u128, p
     }
     let Some(view) = with_state(|s| s.status_view.get(&player).copied()) else { return out };
     out.push_str(&list);
+    out.push_str(&name_lines(&*host, cpus.iter()));
     if cpus.is_empty() {
         out.push_str("#none\n");
         return out;
@@ -2362,5 +2515,29 @@ mod xlink_craft_tests {
         assert_eq!(net.pushed.len(), 4);
         assert_eq!(ore_total(&cpu, &net), 4);
         forget([OVER, NETHER]);
+    }
+}
+
+#[cfg(test)]
+mod start_error_tests {
+    use super::*;
+
+    #[test]
+    fn start_errors_round_trip() {
+        let water = AeKey::fluid("minecraft:water", "");
+        for e in [
+            StartError::IncompletePlan,
+            StartError::NoCpuFound,
+            StartError::NoSuitableCpu { offline: 1, busy: 2, too_small: 3, excluded: 4 },
+            StartError::CpuBusy,
+            StartError::CpuOffline,
+            StartError::CpuTooSmall,
+            StartError::MissingIngredient(Some((water, 250))),
+            StartError::MissingIngredient(None),
+            StartError::Other("Network offline".into()),
+        ] {
+            assert_eq!(StartError::decode(&e.encode()), e);
+        }
+        assert_eq!(StartError::decode("something else"), StartError::Other("something else".into()));
     }
 }

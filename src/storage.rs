@@ -7,7 +7,7 @@
 //!   transaction (the block entity a hook has out of the world comes in as `own`);
 //! - a click on the item grid is a menu button (`menu_button`, with the player and the cursor stack); a shift-click
 //!   from the inventory is taken by `menu_quick_move` and made at the level's tick end, through `ItemPlace::PlayerSlot`
-//!   in a transaction (the hook can't say the whole stack moved);
+//!   in a transaction;
 //! - the list goes to the viewer on the `ae2:items` channel (only what changed, at most 29 000 bytes a message), and
 //!   the crafting terminal's result on `ae2:extras`;
 //! - the crafting grid's result is worked out by the game's own recipe matcher (`LevelRef::recipe_for`).
@@ -153,7 +153,7 @@ pub(crate) struct Viewer {
     pub(crate) chest_term: bool,
     /// The menu's window id.
     window: Option<i32>,
-    /// A wireless terminal's (`wireless`): no menu and no reach to the block; the wireless session checks the item,
+    /// A wireless terminal's (`wireless`): an item's menu, no reach to the block; the wireless session checks the item,
     /// the range and the power instead (`wireless::session_ok`).
     pub(crate) remote: bool,
     /// The store's tick when it opened.
@@ -220,7 +220,7 @@ pub(crate) fn remount(dim: &'static str) {
 // ---- Opening storage
 
 /// Where storage is asked for: a grid (by any of its nodes), or an ME chest's own cell.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Grid(Pos),
     Chest(Pos),
@@ -517,6 +517,8 @@ pub(crate) fn close(host: &mut dyn ServerHost, o: Opened, own: &mut Own<'_>) -> 
         if !wrote {
             debug(&format!("fixF: cell {d} {pos:?} slot {slot} held for its level's tick"));
         }
+        // `ticks`: a sleeping drive shows its cell's new state (its lights) on its next tick.
+        crate::ticks::wake(d, pos);
         with_store(|s| {
             after_write(&mut s.held, (d, pos, slot), stack, wrote);
             s.syncs.insert((d, pos));
@@ -649,9 +651,23 @@ pub(crate) fn with_storage_in<R>(
     host: &mut dyn ServerHost,
     dim: &'static str,
     scope: Scope,
-    mut own: Own<'_>,
+    own: Own<'_>,
     f: impl FnOnce(&mut NetworkStorage<Cell>) -> R,
 ) -> Option<R> {
+    let (result, refunds) = with_storage_refunds(host, dim, scope, own, f)?;
+    crate::planes::queue_back(refunds);
+    Some(result)
+}
+
+/// `with_storage_in`, with what the formation planes it closed gave back (`planes::RefundFrame`) for the caller to answer.
+fn with_storage_refunds<R>(
+    host: &mut dyn ServerHost,
+    dim: &'static str,
+    scope: Scope,
+    mut own: Own<'_>,
+    f: impl FnOnce(&mut NetworkStorage<Cell>) -> R,
+) -> Option<(R, Vec<crate::planes::Refund>)> {
+    let refunds = crate::planes::RefundFrame::open();
     // CraftingServiceStorage: what goes in here is noted for the CPUs of this grid.
     let watch_grid = match scope {
         Scope::Grid(p) => crate::net::device_state(dim, p).0.unwrap_or(usize::MAX),
@@ -679,7 +695,7 @@ pub(crate) fn with_storage_in<R>(
     // The storage buses move items live (`parts::ExtStore`), through this host.
     let result = crate::ext_cache::with_host(host, || f(&mut o.mounted.storage));
     close(host, o, &mut own);
-    Some(result)
+    Some((result, refunds.close()))
 }
 
 /// A storage bus saw its container change from outside: the level's terminals list again.
@@ -748,19 +764,24 @@ pub(crate) fn pay_moved(dim: &'static str, pos: Pos, key: &AeKey, moved: i64) {
 }
 
 /// A powered insert into `scope`'s storage: how much went in.
+///
+/// A formation plane whose use took nothing gives its item back to this call (`planes::RefundFrame`): it counts as
+/// never stored and costs no power, so the caller keeps it, as Java's placeInWorld answering 0 left it at the source.
 pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
     crate::parts::note_max_stack(&*host, key);
-    crate::planes::note_key(&*host, key);
     let dim = host.dimension();
     let at = scope_pos(scope);
-    with_storage(host, scope, own, |st| {
+    let Some((done, refunds)) = with_storage_refunds(host, dim, scope, own, |st| {
         let fits = st.insert(key, amount, Actionable::Simulate);
         let want = power_allows(dim, at, key, fits);
-        let done = if want > 0 { st.insert(key, want, Actionable::Modulate) } else { 0 };
-        pay_moved(dim, at, key, done);
-        done
-    })
-    .unwrap_or(0)
+        if want > 0 { st.insert(key, want, Actionable::Modulate) } else { 0 }
+    }) else {
+        debug(&format!("insert into {scope:?}: its storage could not be opened (network off, or already being asked)"));
+        return 0;
+    };
+    let done = done - crate::planes::settle_refunds(refunds, key, done);
+    pay_moved(dim, at, key, done);
+    done
 }
 
 /// A powered extraction from `scope`'s storage: how much came out.
@@ -780,7 +801,6 @@ pub(crate) fn extract(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key
 /// How much of `key` `scope` would take (`insert`) or give (`!insert`), power aside.
 pub(crate) fn simulate(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64, insert: bool) -> i64 {
     crate::parts::note_max_stack(&*host, key);
-    crate::planes::note_key(&*host, key);
     with_storage(host, scope, own, |st| if insert { st.insert(key, amount, Actionable::Simulate) } else { st.extract(key, amount, Actionable::Simulate) }).unwrap_or(0)
 }
 
@@ -838,12 +858,21 @@ pub(crate) fn holder_tick(dim: &'static str, pos: Pos, block: &str, fields: &mut
 // ---- Viewers
 
 /// A player opened a terminal, drive or chest menu.
+///
+/// A window of 0 is the player's inventory menu: the open was queued (`open_menu` inside a transaction, as a cable
+/// bus's part screen opens at the level tick), so the menu's own window is learnt later (`viewer_checked`).
 pub(crate) fn opened(player: u128, window: Option<i32>, dim: &'static str, pos: Pos, block: &str, chest_term: bool) {
     debug(&format!("opened {block} at {pos:?} window {window:?}"));
+    let window = window.filter(|w| *w != 0);
     with_store(|s| {
         let opened_tick = s.tick;
         s.viewers.insert(player, Viewer { dim, pos, block: block.to_owned(), chest_term, window, remote: false, opened_tick, sent: Sent::default() });
     });
+}
+
+/// Whether a player has the screen of the block or part at `pos` open (`ticks`: it doesn't sleep then).
+pub(crate) fn viewed(dim: &'static str, pos: Pos) -> bool {
+    with_store(|s| s.viewers.values().any(|v| !v.remote && v.dim == dim && v.pos == pos))
 }
 
 /// A player opened a wireless terminal: they view the grid `pos` (an access point of it) is on, as `block`'s screen.
@@ -998,8 +1027,24 @@ pub(crate) fn viewer_for_button(host: &dyn Host, player: u128) -> Option<(Pos, S
         return crate::wireless::session_ok(player).then_some((pos, block, false));
     }
     let at = host.player(player)?.entity().position(host)?;
-    let d2: f64 = (0..3).map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2)).sum();
+    // A hosted part's record names its virtual position (past the world's top): the reach is to its cable bus's
+    // block, as `viewer_checked`'s.
+    let near = real(pos);
+    let d2: f64 = (0..3).map(|i| (at[i] - f64::from(near[i]) - 0.5).powi(2)).sum();
     (d2 <= 64.0).then_some((pos, block, chest))
+}
+
+/// The player's viewer record, as a sub-menu's host (ISubMenuHost: the menu it returns to): its level, position (a
+/// hosted part's virtual one; a wireless terminal's access point), block, whether it is an ME chest's own terminal and
+/// whether it is a wireless terminal's.
+pub(crate) fn viewer_host(player: u128) -> Option<(&'static str, Pos, String, bool, bool)> {
+    with_store(|s| s.viewers.get(&player).map(|v| (v.dim, v.pos, v.block.clone(), v.chest_term, v.remote)))
+}
+
+/// A sub-menu's host check each tick (AEBaseMenu.stillValid on the host): the record's block still there, in this
+/// level and within reach; a failed check drops the record.
+pub(crate) fn viewer_alive(host: &dyn Host, player: u128) -> bool {
+    viewer_checked(host, player).is_some()
 }
 
 /// The key a player's terminal list has at `index` (as the server sent it).
@@ -1028,7 +1073,12 @@ pub(crate) fn rate_ok(player: u128) -> bool {
 /// `menu_button` on a terminal or the ME chest: the grid's clicks (MEStorageMenu.handleNetworkInteraction) and the
 /// crafting terminal's buttons.
 pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id: i32, entity: &mut Fields, carried: &mut Option<ItemStack>) {
-    debug(&format!("menu_button {id} at {pos:?} by {player:x} in {}", host.dimension()));
+    debug(&format!(
+        "menu_button {id} at {pos:?} by {player:x} in {}; the server's open window {:?}, cursor {:?}",
+        host.dimension(),
+        host.player(player).and_then(|p| p.container_menu(&*host)).and_then(|m| m.container_id(&*host)),
+        carried.as_ref().map(|s| (sid(s).to_owned(), s.count()))
+    ));
     if !rate_ok(player) {
         return;
     }
@@ -1080,32 +1130,20 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
             if own_holder { Some((pos, &mut *entity)) } else { None }
         };
     }
-    // A bucket on the cursor: a fluid in or out (AE2 Fabric's fluid terminal handling, a bucket at a time).
-    if let Some(stack) = carried.clone() {
-        let item = sid(&stack);
-        if let Some(fluid) = bucket_fluid(item) {
-            let key = AeKey::fluid(&fluid, "");
-            if simulate(host, scope, own!(), &key, 1000, true) == 1000
-                && insert(host, scope, own!(), &key, 1000) == 1000
-            {
-                swap_cursor(host, player, dim, pos, carried, &stack, "minecraft:bucket");
-            }
-            refresh(player);
-            return;
-        }
-        if item == "minecraft:bucket"
-            && let Some((key, _)) = entry.as_ref().filter(|(k, _)| k.key_type() == KeyType::Fluids)
-        {
-            let bucket = fluid_bucket(key.id());
-            if item_key(&*host, &bucket).is_some()
-                && simulate(host, scope, own!(), key, 1000, false) == 1000
-                && extract(host, scope, own!(), key, 1000) == 1000
-            {
-                swap_cursor(host, player, dim, pos, carried, &stack, &bucket);
-            }
-            refresh(player);
-            return;
-        }
+    // MEStorageMenu.handleNetworkInteraction: a fluid container on the cursor, through its item's fluid handler
+    // (FluidContainerItemStrategy): a click on a fluid fills it (FILL_ITEM; with shift, into the inventory), a right
+    // click with a filled one empties it (EMPTY_ITEM), whatever is under it.
+    let (right, shift) = (action & RIGHT != 0, action & SHIFT != 0);
+    let plain = action < MOVE_REGION;
+    if plain && !right && let Some((key, _)) = entry.as_ref().filter(|(k, _)| k.key_type() == KeyType::Fluids) {
+        fill_carried(host, player, dim, pos, scope, own!(), carried, key, shift);
+        refresh(player);
+        return;
+    }
+    if plain && right && !shift && let Some(stack) = carried.clone() && contained_fluid(host, &stack).is_some() {
+        empty_carried(host, player, dim, pos, scope, own!(), carried, &stack);
+        refresh(player);
+        return;
     }
     match action {
         ROLL_DOWN => {
@@ -1166,6 +1204,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
                 // PICKUP_OR_SET_DOWN / SPLIT_OR_PLACE_SINGLE with a stack: all of it, or one, goes in.
                 let key = key_of(&*host, &stack);
                 let n = insert(host, scope, own!(), &key, if right { 1 } else { i64::from(stack.count()) });
+                debug(&format!("  grid insert {} x{}: {n} stored", sid(&stack), stack.count()));
                 *carried = with_count(&stack, stack.count() - n as u32);
             } else if let Some((key, _)) = entry.filter(|(k, n)| k.key_type() == KeyType::Items && *n > 0) {
                 let Some(one) = stack_of(&*host, &key, 1) else { return };
@@ -1189,15 +1228,111 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
     refresh(player);
 }
 
-/// The cursor's bucket swapped for `to` (one of a stack: the rest stays, the new one goes to the inventory).
-fn swap_cursor(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, carried: &mut Option<ItemStack>, stack: &ItemStack, to: &str) {
-    let Some(new) = new_stack(&*host, to, 1) else { return };
-    if stack.count() > 1 {
-        *carried = with_count(stack, stack.count() - 1);
-        with_store(|s| s.gives.push((player, dim, pos, new)));
+/// FluidContainerItemStrategy's one container: a copy of one of `stack` (`copyStackWithSize(stack, 1)`) with its
+/// item's fluid handler, given to `f`; what `f` answered and the container afterwards. None where the item has no
+/// fluid handler or `f` answers None (nothing changed then).
+fn with_container<T>(
+    host: &mut dyn ServerHost,
+    stack: &ItemStack,
+    f: impl FnOnce(&mut dyn ServerHost, &TransactionContext, &dyn ResourceHandler<FluidResource>) -> Option<T>,
+) -> Option<(T, Option<ItemStack>)> {
+    let one = with_count(stack, 1)?;
+    host.scratch_stack(one, |host, tx, place| {
+        let h = place.capability(host, &ITEM_FLUIDS).ok_or(())?;
+        f(host, tx, &*h).ok_or(())
+    })
+    .ok()
+}
+
+/// GenericContainerHelper.getContainedFluidStack: the fluid and amount the container holds (its first tank with any).
+fn contained_fluid(host: &mut dyn ServerHost, stack: &ItemStack) -> Option<(FluidResource, u32)> {
+    with_container(host, stack, |host, _, h| (0..h.size(host)).find_map(|i| h.resource(host, i).map(|r| (r, h.amount(host, i))).filter(|(_, n)| *n > 0))).map(|(c, _)| c)
+}
+
+/// FluidContainerItemStrategy.CarriedContext: the cursor's stack one less, the changed container onto the emptied
+/// cursor, else into the inventory (placeItemBackInInventory).
+fn put_container(player: u128, dim: &'static str, pos: Pos, carried: &mut Option<ItemStack>, stack: &ItemStack, container: Option<ItemStack>) {
+    *carried = with_count(stack, stack.count().saturating_sub(1));
+    let Some(c) = container else { return };
+    if carried.is_none() {
+        *carried = Some(c);
     } else {
-        *carried = Some(new);
+        with_store(|s| s.gives.push((player, dim, pos, c)));
     }
+}
+
+/// FluidSoundHelper: the fluid's bucket sound, for the player alone (playNotifySound, SoundSource.PLAYERS).
+fn fluid_sound(host: &mut dyn ServerHost, player: u128, fluid: &FluidResource, fill: bool) {
+    let Some(key) = fluid.fluid().key() else { return };
+    let sound = {
+        let states = host.block_states();
+        if fill { key.pickup_sound(&states) } else { key.empty_sound(&states) }
+    };
+    if let (Some(sound), Some(p)) = (sound, host.player(player)) {
+        let _ = p.play_sound(host, sound, SoundSource::Players, 1.0, 1.0);
+    }
+}
+
+/// MEStorageMenu.tryFillContainerItem: an empty bucket taken from the network for an empty cursor (put back if it
+/// stays empty), then AEBaseMenu.handleFillingHeldItem: as much of `key` as the container takes, from the network;
+/// with shift a container that changed goes into the inventory.
+#[allow(clippy::too_many_arguments)]
+fn fill_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, scope: Scope, mut own: Own<'_>, carried: &mut Option<ItemStack>, key: &AeKey, to_player: bool) {
+    let Some(resource) = crate::parts::fluid_resource(&*host, key) else { return };
+    let Some(bucket) = new_stack(&*host, "minecraft:bucket", 1).map(|b| key_of(&*host, &b)) else { return };
+    let mut grabbed = false;
+    if carried.is_none()
+        && host.fluid_key(key.id()).is_some_and(|k| k.bucket(&host.block_states()).is_some())
+        && extract(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &bucket, 1) >= 1
+    {
+        *carried = new_stack(&*host, "minecraft:bucket", 1);
+        grabbed = true;
+    }
+    let before = carried.as_ref().map(|c| sid(c).to_owned());
+    if let Some(stack) = carried.clone() {
+        let can_pull = simulate(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(u32::MAX), false).clamp(0, i64::from(u32::MAX)) as u32;
+        let allowed = if can_pull > 0 { with_container(host, &stack, |host, tx, h| h.insert(host, tx, &resource, can_pull).ok()).map_or(0, |(n, _)| n) } else { 0 };
+        if allowed > 0 {
+            let got = extract(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(allowed)).clamp(0, i64::from(allowed)) as u32;
+            if got > 0
+                && let Some((n, container)) = with_container(host, &stack, |host, tx, h| h.insert(host, tx, &resource, got).ok().filter(|n| *n > 0))
+            {
+                put_container(player, dim, pos, carried, &stack, container);
+                fluid_sound(host, player, &resource, true);
+                if n < got {
+                    insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got - n));
+                }
+            } else if got > 0 {
+                insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got));
+            }
+        }
+    }
+    if grabbed && let Some(c) = carried.clone().filter(|c| sid(c) == "minecraft:bucket") {
+        let n = insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &bucket, i64::from(c.count()));
+        *carried = with_count(&c, c.count().saturating_sub(n as u32));
+    }
+    if to_player && carried.as_ref().map(|c| sid(c).to_owned()) != before && let Some(c) = carried.take() {
+        with_store(|s| s.gives.push((player, dim, pos, c)));
+    }
+}
+
+/// AEBaseMenu.handleEmptyHeldItem: the container's fluid, as much as the network takes, out of it and in.
+#[allow(clippy::too_many_arguments)]
+fn empty_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, scope: Scope, mut own: Own<'_>, carried: &mut Option<ItemStack>, stack: &ItemStack) {
+    let Some((resource, amount)) = contained_fluid(host, stack) else { return };
+    let Some(id) = crate::parts::fluid_id(&*host, &resource) else { return };
+    let key = AeKey::fluid(&id, "");
+    let can_insert = simulate(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &key, i64::from(amount), true).clamp(0, i64::from(amount)) as u32;
+    if can_insert == 0 {
+        return;
+    }
+    let Some((_, container)) = with_container(host, stack, |host, tx, h| h.extract(host, tx, &resource, can_insert).ok().filter(|n| *n == can_insert)) else { return };
+    put_container(player, dim, pos, carried, stack, container);
+    let n = insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), &key, i64::from(can_insert));
+    if n < i64::from(can_insert) {
+        debug(&format!("terminal: {id} drained from a container, {} of {can_insert} into the network", n));
+    }
+    fluid_sound(host, player, &resource, false);
 }
 
 /// The viewer's list goes again at once (a click changed it).
@@ -1269,13 +1404,9 @@ fn crafting_result(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<ItemSta
     level.recipe_for(host, &crafting, &RecipeInput::Crafting { width: 3, height: 3, slots: cells }).ok().flatten().map(|m| m.output)
 }
 
-/// The stand-in a shift-click leaves in the clicked slot when all of it went into the network (`menu_quick_move`'s
-/// stack can't be empty); the player's inventory check takes it out the same tick (`sweep_moved`).
-pub(crate) const MOVED: &str = "ae2:hz_moved";
-
 /// `menu_quick_move` on a terminal: a shift-click from the inventory goes into the network (MEStorageMenu.
 /// quickMoveStack), made in the hook with the player's state swapped in: the clicked stack is the hook's `stack`, which
-/// keeps what didn't fit (or the stand-in). Other slots route as the game does.
+/// keeps what didn't fit (`None` when all of it goes). Other slots route as the game does.
 pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, container_slots: usize, entity: &mut Fields, source: &mut Option<ItemStack>) -> bool {
     if slot < container_slots {
         return false;
@@ -1295,9 +1426,6 @@ pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, conta
     let pattern = sid(stack) == "ae2:blank_pattern" || crate::autocraft::is_pattern(sid(stack));
     if pattern && here(&*host).is_some_and(|l| crate::net::block_id(&*host, l, pos) == "ae2:pattern_encoding_terminal") {
         return false;
-    }
-    if sid(stack) == MOVED {
-        return true;
     }
     let scope = if chest { Scope::Chest(pos) } else { Scope::Grid(pos) };
     let own: Own<'_> = if chest { Some((pos, entity)) } else { None };
@@ -1322,23 +1450,6 @@ pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, conta
     with_store(|s| s.moves.push(PendingMove { player, dim, pos, chest, slot: inv, stack: stack.clone(), accept }));
     *source = with_count(stack, count - accept);
     true
-}
-
-/// `player_inventory_changed`: the stand-ins go (their items went into the network already).
-pub(crate) fn sweep_moved(host: &mut dyn ServerHost, player: u128, stacks: &[Option<ItemStack>]) {
-    let marked: Vec<(i32, ItemStack)> = stacks
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| s.as_ref().filter(|s| sid(s) == MOVED).map(|s| (i, s.clone())))
-        .map(|(i, s)| (match i { 36..=39 => 100 + (i as i32 - 36), 40 => -106, _ => i as i32 }, s))
-        .collect();
-    for (slot, s) in marked {
-        let place = ItemPlace::PlayerSlot { player, slot };
-        let _ = host.transaction(|host, tx| match place.extract(host, tx, &ItemResource::of(&s), s.count()).unwrap_or(0) {
-            n if n == s.count() => Ok(()),
-            _ => Err(()),
-        });
-    }
 }
 
 /// `player_tick_post` (the player's state in place): stacks for their inventory from the terminal's shift-clicks.
@@ -1396,23 +1507,22 @@ fn settle_moves(host: &mut dyn ServerHost, player: u128) {
     }
 }
 
-/// A stack into the player's inventory (Inventory.add: onto the same item first, then an empty slot); what doesn't
-/// fit goes back into the network, or at their feet.
-fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, stack: ItemStack) {
-    let res = ItemResource::of(&stack);
+/// Inventory.add's plan for `stack` in `player`'s main inventory: onto the same item first, then empty slots, the
+/// selected slot first each time. The slots with how many each takes, and what doesn't fit.
+fn inventory_plan(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> (Vec<(i32, u32)>, u32) {
     let mut left = stack.count();
     let selected = host.player(player).and_then(|p| p.selected_slot(&*host)).unwrap_or(0) as i32;
     let order: Vec<i32> = std::iter::once(selected).chain(0..36).collect();
     let current: Vec<(i32, Option<ItemStack>)> = order.iter().map(|s| (*s, ItemPlace::PlayerSlot { player, slot: *s }.stack_owned(host))).collect();
     let mut plan: Vec<(i32, u32)> = Vec::new();
-    let most = max_stack(&*host, &stack);
+    let most = max_stack(&*host, stack);
     for pass in 0..2 {
         for (slot, now) in &current {
             if left == 0 || plan.iter().any(|(s, _)| s == slot) {
                 continue;
             }
             let room = match now {
-                Some(s) if pass == 0 && s.is_stackable_with(&stack) => most.saturating_sub(s.count()),
+                Some(s) if pass == 0 && s.is_stackable_with(stack) => most.saturating_sub(s.count()),
                 None if pass == 1 => most,
                 _ => 0,
             };
@@ -1423,7 +1533,19 @@ fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, st
             }
         }
     }
-    let _ = host.transaction(|host, tx| {
+    (plan, left)
+}
+
+/// How much of `stack` fits in `player`'s main inventory.
+pub(crate) fn inventory_room(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> u32 {
+    stack.count() - inventory_plan(host, player, stack).1
+}
+
+/// `stack` into `player`'s main inventory (Inventory.add): what didn't go in (all of it when the write was refused).
+pub(crate) fn add_to_inventory(host: &mut dyn ServerHost, player: u128, stack: &ItemStack) -> u32 {
+    let (plan, left) = inventory_plan(host, player, stack);
+    let res = ItemResource::of(stack);
+    let wrote = host.transaction(|host, tx| {
         for (slot, n) in &plan {
             if (ItemPlace::PlayerSlot { player, slot: *slot }).insert(host, tx, &res, *n).unwrap_or(0) != *n {
                 return Err(());
@@ -1431,6 +1553,13 @@ fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, st
         }
         Ok(())
     });
+    if wrote.is_ok() { left } else { stack.count() }
+}
+
+/// A stack into the player's inventory (Inventory.add: onto the same item first, then an empty slot); what doesn't
+/// fit goes back into the network, or at their feet.
+fn give(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos: Pos, stack: ItemStack) {
+    let left = add_to_inventory(host, player, &stack);
     if left == 0 {
         return;
     }
@@ -1462,7 +1591,9 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         here.into_iter().map(|(_, p)| p).collect()
     });
     for p in syncs {
-        host.block_entity_sync(p);
+        if let Some(be) = host.block_entity(level, p) {
+            let _ = be.sync(host);
+        }
     }
     stream(host, level, tick);
 }

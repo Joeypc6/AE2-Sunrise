@@ -338,7 +338,7 @@ pub(crate) fn note_max_stack(host: &dyn Host, key: &AeKey) {
     }
 }
 
-fn max_stack_of(key: &AeKey) -> i64 {
+pub(crate) fn max_stack_of(key: &AeKey) -> i64 {
     if key.key_type() == KeyType::Fluids {
         return i64::MAX;
     }
@@ -382,19 +382,31 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
                 let filter = bus_filter(block, fields);
                 let priority = nbt_i64(&fields.nbt, "priority") as i32;
                 with_state(|s| s.storage_buses.insert((dim, pos), (filter, priority)));
-                storage_bus_tick(host, level, dim, pos, active); // fixA: the cached container
+                // fixA: the cached container. `ticks`: asleep until its sweep's wait is over.
+                match storage_bus_tick(host, level, dim, pos, active) {
+                    Some(wait) => crate::ticks::request(crate::ticks::now() + u64::from(wait) + 1),
+                    None => crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE),
+                }
             } else if active {
                 io_bus(host, level, dim, pos, block, fields, k == Kind::Import);
+                // `ticks`: asleep until its TickRates due tick (`io_bus` keeps it).
+                let due = with_state(|s| s.rates.get(&(dim, pos)).map(|r| r.1));
+                crate::ticks::request(due.unwrap_or(crate::ticks::now() + 1));
+            } else {
+                crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE);
             }
         }
         Kind::Interface => {
             fields.data.resize(2, 0);
             fields.data[0] = i32::from(active);
             fields.data[1] = if cards(block, fields, "ae2:fuzzy_card") > 0 { nbt_i64(&fields.nbt, "fuzzy") as i32 } else { -1 };
-            if active && net_tick(dim) % 5 == 0 {
+            let now = net_tick(dim);
+            if active && now % 5 == 0 {
                 interface_stock(host, pos, block, fields);
                 crate::iface_fluids::tick(host, pos, block, fields);
             }
+            // `ticks`: asleep until its next stocking tick (TickRates.Interface's fastest, as it ran before).
+            crate::ticks::request(if active { now + 5 - now % 5 } else { now + crate::ticks::IDLE });
         }
         Kind::LevelEmitter | Kind::EnergyEmitter => emitter_tick(host, dim, pos, block, fields, active),
         Kind::P2p => p2p_tick(host, level, dim, pos, block, fields),
@@ -631,8 +643,10 @@ fn import_items(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Po
         }
         let stored = storage::insert(host, scope, None, &key, i64::from(got));
         if stored < i64::from(got) {
-            let back = got - stored as u32;
-            let _ = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0)));
+            let back = got - stored.max(0) as u32;
+            let put = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0))).unwrap_or(0);
+            // What the container no longer takes back waits at the bus to go into the network: never lost.
+            crate::planes::hold(host.dimension(), pos, key.clone(), i64::from(back.saturating_sub(put)));
         }
         moved += stored;
     }
@@ -671,8 +685,10 @@ fn import_fluids(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: P
         }
         let stored = storage::insert(host, scope, None, &key, i64::from(got));
         if stored < i64::from(got) {
-            let back = got - stored as u32;
-            let _ = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0)));
+            let back = got - stored.max(0) as u32;
+            let put = host.transaction(|host, tx| Ok::<u32, ()>(h.insert_at(host, tx, i, &res, back).unwrap_or(0))).unwrap_or(0);
+            // What the container no longer takes back waits at the bus to go into the network: never lost.
+            crate::planes::hold(host.dimension(), pos, key.clone(), i64::from(back.saturating_sub(put)));
         }
         moved_mb += stored;
     }
@@ -702,7 +718,10 @@ fn export_items(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Po
     }
     let went = host.transaction(|host, tx| h.insert(host, tx, &res, got as u32).map_err(|_| ())).unwrap_or(0);
     if i64::from(went) < got {
-        storage::insert(host, scope, None, key, got - i64::from(went));
+        // Back into the network; what it answers as not stored (a formation plane that refunds) waits at the bus.
+        let left = got - i64::from(went);
+        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
 }
@@ -726,7 +745,9 @@ fn export_fluid_mb(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target:
     }
     let went = host.transaction(|host, tx| h.insert(host, tx, &res, got as u32).map_err(|_| ())).unwrap_or(0);
     if i64::from(went) < got {
-        storage::insert(host, scope, None, key, got - i64::from(went));
+        let left = got - i64::from(went);
+        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
 }
@@ -865,23 +886,32 @@ fn facing_interface(host: &dyn Host, level: LevelRef, target: Pos, f: Pos) -> Op
 
 /// The storage bus's tick (StorageBusPart.tickingRequest): a step of the sweep over its container, at its pace; a
 /// change from outside lists the terminals again.
-fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos, active: bool) {
+/// The bus's sweep step; the ticks until its next (`None`: no container to sweep, or not active).
+fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Pos, active: bool) -> Option<u32> {
     if !active {
-        return;
+        return None;
     }
     let (target, face, f) = bus_target(&*host, level, pos);
     if facing_interface(&*host, level, target, f).is_some_and(|(_, configured)| !configured) {
         with_caches(|c| c.remove(&(dim, pos)));
-        return;
+        return None;
     }
     let mut cache = with_caches(|c| c.remove(&(dim, pos))).unwrap_or_default();
+    // `ticks`: the ticks it slept count down its sweeps' wait, as one call a tick did.
+    let slept = crate::ticks::elapsed().saturating_sub(1).min(u64::from(u32::MAX)) as u32;
+    cache.items.slept(slept);
+    cache.fluids.slept(slept);
     let be = host.block_entity(level, target);
     if cache.target != Some((target, be)) {
         cache = BusCache { target: Some((target, be)), ..BusCache::default() };
     }
     let mut changed = false;
+    let mut found = false;
     match level.capability(host, &ITEMS, target, Some(face)) {
-        Some(h) => changed |= cache.items.tick(&mut LiveItems { h: &h, host, tx: None }),
+        Some(h) => {
+            found = true;
+            changed |= cache.items.tick(&mut LiveItems { h: &h, host, tx: None });
+        }
         None if cache.items.len() > 0 => {
             cache.items = Default::default();
             changed = true;
@@ -889,7 +919,10 @@ fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static st
         None => {}
     }
     match level.capability(host, &FLUIDS, target, Some(face)) {
-        Some(h) => changed |= cache.fluids.tick(&mut LiveFluids { h: &h, host, tx: None }),
+        Some(h) => {
+            found = true;
+            changed |= cache.fluids.tick(&mut LiveFluids { h: &h, host, tx: None });
+        }
         None if cache.fluids.len() > 0 => {
             cache.fluids = Default::default();
             changed = true;
@@ -899,7 +932,10 @@ fn storage_bus_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static st
     if changed {
         storage::bump_generation(dim);
     }
+    // Nothing to sweep (no container in front): idle until one is placed (a neighbour change wakes it).
+    let wait = found.then(|| cache.items.wait().min(cache.fluids.wait()));
     with_caches(|c| c.insert((dim, pos), cache));
+    wait
 }
 
 /// A storage bus's container as mounted for one storage call: the cache (taken out of the bus's keeping) and the
@@ -1292,6 +1328,12 @@ fn p2p_tick(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: 
 
 /// The tunnel kind an item attunes a tunnel to (AE2's `ae2:p2p_attunements/*` tags, and InitP2PAttunements' items
 /// with an energy or fluid storage).
+/// Whether `p2p_use` takes a click on tunnel `block` with `stack` (read on either side): a memory card, or an item
+/// that attunes it to another kind.
+pub(crate) fn p2p_takes(host: &dyn Host, stack: &ItemStack, block: &str) -> bool {
+    sid(stack) == "ae2:memory_card" || attunement(host, stack).is_some_and(|kind| kind != block)
+}
+
 fn attunement(host: &dyn Host, stack: &ItemStack) -> Option<&'static str> {
     let item = sid(stack);
     for kind in P2P_KINDS {
@@ -1299,7 +1341,7 @@ fn attunement(host: &dyn Host, stack: &ItemStack) -> Option<&'static str> {
         let tags = host.tags();
         if let Ok(id) = Identifier::parse(&format!("ae2:p2p_attunements/{name}"))
             && let Some(tag) = tags.key(&id)
-            && tags.is_in_tag(stack.item(), tag) == Some(true)
+            && tags.is_in_tag(stack.item(), tag.typed::<ItemKey>()) == Some(true)
         {
             return Some(kind);
         }
@@ -1322,7 +1364,7 @@ fn convert_tunnel(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str
         crate::net::mark_dirty(dim);
         return;
     }
-    let f = level.block_property(&*host, pos, "facing").unwrap_or_else(|| "north".to_owned());
+    let f = level.block_property(&*host, pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
     let Some(state) = host.block_state_id(&format!("{to}[facing={f}]")) else { return };
     let dim = host.dimension();
     with_state(|s| s.p2p_pending.insert((dim, pos), (freq, output)));
@@ -1365,9 +1407,10 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
     let player = click.player;
     let e = host.player(player)?.entity();
     let sneaking = e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false);
-    let say = |host: &mut dyn ServerHost, t: &str| {
+    // MemoryCardItem.notifyUser: PlayerMessages' line on the action bar.
+    let say = |host: &mut dyn ServerHost, key: &str| {
         if let Some(p) = host.player(player) {
-            let _ = p.action_bar(host, Text::literal(t));
+            let _ = p.action_bar(host, Text::translate(key, Vec::new()));
         }
     };
     let own = crate::bus::nbt_at(&*host, level, pos).unwrap_or_default();
@@ -1385,7 +1428,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
             d.remove(&java("ae2:p2p_freq"));
         });
         replace_held(host, player, &stack, card);
-        say(host, "Settings saved to memory card.");
+        say(host, "chat.ae2.SavedSettings");
         debug(&format!("memory card: saved {block} at {pos:?}"));
         return Some(InteractionResult::SuccessServer);
     }
@@ -1394,7 +1437,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
         return None;
     };
     if from.to_string_lossy() != menu {
-        say(host, "Invalid memory card settings for this machine.");
+        say(host, "chat.ae2.InvalidMachine");
         return Some(InteractionResult::SuccessServer);
     }
     let mut out = own;
@@ -1409,7 +1452,7 @@ pub(crate) fn memory_card_use(host: &mut dyn ServerHost, held: &ItemStack, click
         }
     }
     crate::bus::set_nbt_at(host, level, pos, out);
-    say(host, "Settings loaded from memory card.");
+    say(host, "chat.ae2.LoadedSettings");
     debug(&format!("memory card: loaded onto {block} at {pos:?}"));
     Some(InteractionResult::SuccessServer)
 }
@@ -1420,16 +1463,24 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
     let dim = host.dimension();
     let player = click.player;
     let (freq, output) = crate::net::p2p_info(dim, pos).map_or((0, false), |i| (i.freq, i.output));
-    let say = |host: &mut dyn ServerHost, t: String| {
+    // MemoryCardItem.notifyUser: PlayerMessages' line on the action bar.
+    let say = |host: &mut dyn ServerHost, key: &str| {
         if let Some(p) = host.player(player) {
-            let _ = p.action_bar(host, Text::literal(&t));
+            let _ = p.action_bar(host, Text::translate(key, Vec::new()));
         }
     };
     if sid(&stack) == "ae2:memory_card" {
         let e = host.player(player)?.entity();
         let sneaking = e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false);
         if sneaking {
-            let freq = if freq != 0 && !output {
+            // P2PTunnelPart.onPartShiftActivate: a new frequency for an output, an unset one, or the one the card
+            // already holds (SETTINGS_RESET); else the tunnel's own (SETTINGS_SAVED).
+            let stored = custom_data(&stack).and_then(|d| match d.get(&java("ae2:p2p_freq")) {
+                Some(Tag::Long(f)) => Some(*f),
+                _ => None,
+            });
+            let renew = output || freq == 0 || stored == Some(freq);
+            let freq = if !renew {
                 freq
             } else {
                 (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as i64) & 0x7FFF_FFFF_FFFF) | 1
@@ -1441,11 +1492,16 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
                 d.insert(java("ae2:p2p_kind"), Tag::String(java(block)));
             });
             replace_held(host, player, &stack, card);
-            say(host, format!("P2P input, frequency {:04X}", freq & 0xFFFF));
+            say(host, if renew { "chat.ae2.ResetSettings" } else { "chat.ae2.SavedSettings" });
             return Some(InteractionResult::SuccessServer);
         }
-        let data = custom_data(&stack)?;
-        let Some(Tag::Long(f)) = data.get(&java("ae2:p2p_freq")).cloned() else { return None };
+        let data = custom_data(&stack);
+        let Some(Tag::Long(f)) = data.as_ref().and_then(|d| d.get(&java("ae2:p2p_freq"))).cloned() else {
+            // A card holding no tunnel's settings: INVALID_MACHINE.
+            say(host, "chat.ae2.InvalidMachine");
+            return Some(InteractionResult::SuccessServer);
+        };
+        let data = data.cloned().unwrap_or_default();
         let kind = match data.get(&java("ae2:p2p_kind")) {
             Some(Tag::String(j)) => j.to_string_lossy(),
             _ => block.to_owned(),
@@ -1455,13 +1511,13 @@ pub(crate) fn p2p_use(host: &mut dyn ServerHost, click: &BlockClick<'_>, block: 
         } else {
             with_state(|s| s.p2p_pending.insert((dim, pos), (f, true)));
         }
-        say(host, format!("P2P output, frequency {:04X}", f & 0xFFFF));
+        say(host, "chat.ae2.LoadedSettings");
         return Some(InteractionResult::SuccessServer);
     }
     match attunement(&*host, &stack) {
         Some(kind) if kind != block => {
+            // Attunement says nothing (P2PTunnelPart.onPartActivate).
             convert_tunnel(host, level, pos, kind, freq, output);
-            say(host, format!("Attuned: {}", kind.trim_start_matches("ae2:").replace('_', " ")));
             Some(InteractionResult::SuccessServer)
         }
         _ => None,
@@ -2012,6 +2068,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             }
             _ => cells[cell] = None,
         }
+        crate::util::debug(&format!("part {block}: ghost cell {cell} action {action} -> {:?}", cells[cell].as_ref().map(|(k, a)| (crate::util::pos_text(pos), format!("{k:?}"), *a))));
         set_ghosts(&mut fields.nbt, &cells);
         return;
     }

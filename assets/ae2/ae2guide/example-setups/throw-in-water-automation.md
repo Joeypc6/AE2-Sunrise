@@ -22,7 +22,7 @@ This setup is meant to be used in combination with [charger automation](charger-
 <BoxAnnotation color="#dddddd" min="2 0 1" max="3 1 2">
         (1) Pattern Provider: In its default configuration, with the relevant processing patterns.
 
-        ![Fluix Pattern](../assets/diagrams/fluix_pattern_small.png) ![Flawed Budding Pattern](../assets/diagrams/flawed_budding_pattern_small.png)
+        Fluix pattern: <ItemLink id="charged_certus_quartz_crystal" />, <ItemLink id="minecraft:redstone" /> and <ItemLink id="minecraft:quartz" /> make 2 <ItemLink id="fluix_crystal" />. Budding pattern: makes <ItemLink id="flawed_budding_quartz" />.
   </BoxAnnotation>
 
 <BoxAnnotation color="#dddddd" min="1.7 0 1" max="2 1 2">
@@ -58,12 +58,12 @@ This setup is meant to be used in combination with [charger automation](charger-
 * The <ItemLink id="pattern_provider" /> (1) is in its default configuration, with the relevant <ItemLink id="processing_pattern" />s
   * For <ItemLink id="fluix_crystal" /> the default recipe from JEI/REI works fine:
 
-    ![Fluix Pattern](../assets/diagrams/fluix_pattern.png)
+    <Recipe id="ae2:transform/fluix_crystals" />
 
   * For <ItemLink id="flawed_budding_quartz" /> it's probably best to make it directly from <ItemLink id="quartz_block" />,
     which avoids issues with the input of one recipe being the output of another, causing the storage bus to not be able to filter:
 
-    ![Flawed Budding Pattern](../assets/diagrams/flawed_budding_pattern.png)
+    <RecipeFor id="flawed_budding_quartz" />
 
 * The <ItemLink id="interface" /> (2) is in its default configuration.
 * The <ItemLink id="formation_plane" /> (3) is set to drop inputs as items.

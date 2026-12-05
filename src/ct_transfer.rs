@@ -51,6 +51,11 @@ pub(crate) fn ctrl_message(player: u128, down: bool) {
     });
 }
 
+/// Whether the player's client last said Ctrl is down (the wireless crafting terminal's "+" asks too).
+pub(crate) fn ctrl_held(player: u128) -> bool {
+    with(|p| p.ctrl.get(&player).copied().unwrap_or(false))
+}
+
 /// The recipe's nine cells' choices (item ids), if it is a crafting recipe that fits the 3x3 grid.
 pub(crate) fn layout(host: &dyn Host, recipe: &str) -> Option<Vec<Option<Vec<String>>>> {
     let e = crate::transfer::encoding_of(host, recipe)?;
@@ -199,14 +204,9 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
             .map(|k| k.id().to_owned())
             .collect();
         let list = to_craft(&missing, &|id| craftables.contains(id));
-        if !list.is_empty() {
-            let mut text = format!("{CRAFT_LIST}\n");
-            for (id, n) in list {
-                let Some(st) = new_stack(&*host, &id, 1) else { continue };
-                text.push_str(&format!("{n} {}\n", key_to_string(&key_of(&*host, &st))));
-            }
-            let _ = crate::util::send_to_player(host, player, crate::autocraft::NET_PLAN, text.as_bytes());
-        }
+        // CraftConfirmMenu.openWithCraftingList: the confirm menu for the first, the rest after it.
+        let keys: Vec<(crate::core::AeKey, i64)> = list.into_iter().filter_map(|(id, n)| Some((key_of(&*host, &new_stack(&*host, &id, 1)?), n))).collect();
+        crate::submenu::open_confirm_list(host, player, keys);
     }
 }
 

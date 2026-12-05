@@ -8,6 +8,7 @@
 //! the lines to say.
 
 use crate::util::*;
+use mod_api::text::{TextClick, TextStyle};
 use mod_api::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -70,9 +71,14 @@ pub(crate) fn register(event: &mut RegisterCommandsEvent<'_>) {
         "ae2 spatial info <plot:integer>",
         "ae2 spatial tp <plot:integer>",
         "ae2 spatial tpback",
+        "ae2 spatial tpback <plot:integer>",
         "ae2 spatial givecell <plot:integer>",
         "ae2 testmeteorites [radius:integer]",
     ] {
+        // F15: Commands.TEST_METEORITES is a test command (`test`: only with `unsupportedDeveloperTools` on).
+        if usage.starts_with("ae2 testmeteorites") && !crate::dev_tools::enabled() {
+            continue;
+        }
         event.commands.push(Command::op(usage, 4).executes(|host, source, c| run(host, source, c).then_some(1).ok_or_else(|| Box::new(Text::literal("")))));
     }
     for usage in [
@@ -90,8 +96,14 @@ pub(crate) fn register(event: &mut RegisterCommandsEvent<'_>) {
     }
 }
 
+/// CommandSourceStack.sendSuccess(.., true), as AE2's subcommands send their lines (the operators told too).
 fn say(host: &mut dyn ServerHost, line: &str) {
-    let _ = host.commands().feedback(Text::literal(line));
+    let _ = host.commands().feedback(Text::literal(line), true);
+}
+
+/// `sendSuccess(.., true)` of AE2's translated line `key` with `args` (PlayerMessages, `commands.ae2.*`).
+fn say_tr(host: &mut dyn ServerHost, key: &str, args: Vec<Text>) {
+    let _ = host.commands().feedback(Text::translate(key, args), true);
 }
 
 fn int_arg(c: &CommandInvocation, name: &str) -> Option<i32> {
@@ -158,7 +170,7 @@ pub(crate) fn run(
 
 fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation, words: &[&str]) {
     match words {
-        [] => say(host, USAGE),
+        [] => say_tr(host, "commands.ae2.usage", Vec::new()),
         ["list"] => say(
             host,
             "reloadconfig, chunklogger, tickmonitor, channelmode, spatial, testmeteorites",
@@ -169,7 +181,12 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["reloadconfig"] => {
             let was = crate::grid::channel_factor();
+            let tools = crate::dev_tools::enabled();
             crate::config::load(&*host);
+            // F15: the test commands appear or go with `unsupportedDeveloperTools` (AECommand's `requires`).
+            if crate::dev_tools::enabled() != tools {
+                host.commands().refresh_commands();
+            }
             if crate::grid::channel_factor() != was {
                 crate::net::mark_all_dirty();
             }
@@ -177,14 +194,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["chunklogger"] => {
             let on = !CHUNK_LOGGER.fetch_xor(true, Ordering::Relaxed);
-            say(
-                host,
-                if on {
-                    "Chunk Logging is now on"
-                } else {
-                    "Chunk Logging is now off"
-                },
-            );
+            say_tr(host, if on { "commands.ae2.ChunkLoggerOn" } else { "commands.ae2.ChunkLoggerOff" }, Vec::new());
         }
         ["tickmonitor"] => {
             let on = match c.argument("enable") {
@@ -199,11 +209,8 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
         }
         ["channelmode"] => match word_arg(c, "mode") {
             None => {
-                let line = format!(
-                    "Current channel mode: {}",
-                    channel_mode_name(crate::grid::channel_factor())
-                );
-                say(host, &line);
+                let name = channel_mode_name(crate::grid::channel_factor());
+                say_tr(host, "chat.ae2.ChannelModeCurrent", vec![Text::literal(name)]);
             }
             Some(mode) => match channel_mode(mode) {
                 None => say(host, &format!("Unknown channel mode: {mode}")),
@@ -212,13 +219,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
                     crate::grid::CHANNEL_MODE.store(f, Ordering::Relaxed);
                     save_channel_mode(&*host, channel_mode_name(f));
                     let grids = crate::net::mark_all_dirty();
-                    say(
-                        host,
-                        &format!(
-                            "Channel mode set to {}. Updated {grids} grids.",
-                            channel_mode_name(f)
-                        ),
-                    );
+                    say_tr(host, "chat.ae2.ChannelModeSet", vec![Text::literal(channel_mode_name(f)), Text::literal(grids.to_string())]);
                 }
             },
         },
@@ -230,7 +231,7 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
             if found.is_empty() {
                 say(
                     host,
-                    &format!("No meteorites waiting to be placed within {radius} blocks."),
+                    &format!("No meteorites known within {radius} blocks."),
                 );
             }
             for (center, r, y) in found {
@@ -244,20 +245,15 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
                 );
             }
         }
-        _ => say(host, USAGE),
+        _ => say_tr(host, "commands.ae2.usage", Vec::new()),
     }
 }
 
 /// `general.channels` written into common.json (the file's other keys kept).
 fn save_channel_mode(host: &dyn Host, name: &str) {
     use mod_api::serde_json::{Map, Value};
-    let files = host.config_files();
-    let Ok(path) = ConfigPath::new(crate::config::COMMON_PATH) else {
-        return;
-    };
-    let mut doc = files
-        .read(&path)
-        .ok()
+    let dir = host.config_dir();
+    let mut doc = crate::config::read_file(dir, crate::config::COMMON_PATH)
         .and_then(|b| mod_api::serde_json::from_slice::<Value>(&b).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Map::new()));
@@ -270,7 +266,7 @@ fn save_channel_mode(host: &dyn Host, name: &str) {
         }
     }
     if let Ok(text) = mod_api::serde_json::to_string_pretty(&doc) {
-        let _ = files.write(&path, text.as_bytes());
+        crate::config::write_file(dir, crate::config::COMMON_PATH, text.as_bytes());
     }
 }
 
@@ -281,112 +277,174 @@ fn spatial(
     c: &CommandInvocation,
     words: &[&str],
 ) {
+    let plots = crate::spatial::plot_infos(&*host);
     let last = crate::spatial::last_plot(&*host);
     let plot = int_arg(c, "plot");
     let player = match source {
         CommandSource::Player { player, .. } => Some(*player),
         _ => None,
     };
+    // SpatialStorageCommand.getPlot: a plot id never given out is PlotNotFound.
     let known = |p: i32| p >= 1 && p <= last;
+    let info = |p: i32| plots.get(&p).cloned().unwrap_or_default();
+    // CommandSourceStack.getPlayerOrException.
+    let need_player = |host: &mut dyn ServerHost| {
+        let _ = host.commands().failure(Text::translate("permissions.requires.player", Vec::new()));
+    };
+    let fail = |host: &mut dyn ServerHost, key: &str, args: Vec<Text>| {
+        let _ = host.commands().failure(Text::translate(format!("chat.ae2.{key}"), args));
+    };
     match (words, plot) {
+        // SpatialStorageCommand.call: up to 5 plots, the most recently filled first.
         ([], _) => {
-            say(host, &format!("{last} spatial storage plots in use."));
-            for p in 1..=last.min(20) {
+            if last < 1 {
+                say_tr(host, "chat.ae2.NoSpatialIOPlots", Vec::new());
+                return;
+            }
+            let mut ids: Vec<i32> = (1..=last).collect();
+            ids.sort_by_key(|p| std::cmp::Reverse(plots.get(p).and_then(|i| i.last.as_ref()).map_or(0, |l| l.time)));
+            for p in ids.into_iter().take(5) {
                 let o = crate::spatial::plot_origin(p);
-                say(
-                    host,
-                    &format!("Plot {p}: origin {} {} {}", o[0], o[1], o[2]),
-                );
+                let s = info(p).size;
+                let info_link = Text::translate("chat.ae2.Plot", Vec::new())
+                    .append(Text::literal(format!(" #{p}")))
+                    .with_style(command_link(&format!("/ae2 spatial info {p}"), "ClickToShowDetails"));
+                let tp_link = Text::translate("chat.ae2.Origin", Vec::new())
+                    .append(Text::literal(format!(": {},{},{}", o[0], o[1], o[2])))
+                    .with_style(command_link(&format!("/ae2 spatial tp {p}"), "ClickToTeleport"));
+                let line = Text::literal("")
+                    .append(info_link)
+                    .append(Text::literal(" "))
+                    .append(Text::translate("chat.ae2.Size", Vec::new()))
+                    .append(Text::literal(format!(": {}x{}x{} ", s[0], s[1], s[2])))
+                    .append(tp_link);
+                let _ = host.commands().feedback(line, true);
             }
         }
+        // SpatialStorageCommand.showPlotInfo.
         (["info"], Some(p)) if known(p) => {
+            let i = info(p);
             let o = crate::spatial::plot_origin(p);
-            say(
+            key_value(host, "PlotID", Text::literal(p.to_string()));
+            let owner = match i.owner {
+                None => Text::translate("chat.ae2.Unknown", Vec::new()),
+                Some(u) => match host.player(u).and_then(|pl| pl.name(&*host).map(str::to_owned)) {
+                    Some(name) => Text::translate("chat.ae2.PlayerConnected", vec![Text::literal(name)]),
+                    None => Text::translate("chat.ae2.MinecraftProfile", vec![Text::literal(uuid_text(u))]),
+                },
+            };
+            key_value(host, "Owner", owner);
+            key_value(host, "Size", Text::literal(format!("{}x{}x{}", i.size[0], i.size[1], i.size[2])));
+            key_value(
                 host,
-                &format!(
-                    "Plot {p} in {}: origin {} {} {}",
-                    crate::spatial::DIMENSION,
-                    o[0],
-                    o[1],
-                    o[2]
-                ),
+                "Origin",
+                Text::literal(format!("{},{},{}", o[0], o[1], o[2])).with_style(command_link(&tp_command(crate::spatial::DIMENSION, o), "ClickToTeleport")),
             );
-        }
-        (["tp"], Some(p)) if known(p) => {
-            let Some(uuid) = player.and_then(|pl| pl.entity().uuid(host)) else {
-                say(host, "Only a player can be teleported.");
-                return;
-            };
-            let o = crate::spatial::plot_origin(p);
-            let line = format!(
-                "execute in {} run tp {} {} {} {}",
-                crate::spatial::DIMENSION,
-                uuid_text(uuid),
-                o[0],
-                o[1],
-                o[2]
-            );
-            let _ = host.commands().run_command(&line);
-            say(host, &format!("Teleporting to plot {p}."));
-        }
-        (["tpback"], _) => {
-            let Some(pl) = player else {
-                say(host, "Only a player can be teleported.");
-                return;
-            };
-            let Some(uuid) = pl.entity().uuid(host) else {
-                return;
-            };
-            // The player's spawn point, else the world's.
-            let (dim, at) = match pl.respawn_config(&*host).flatten() {
-                Some(cfg) => {
-                    let p = cfg.position.pos();
-                    (cfg.position.dimension().to_string(), [p.x, p.y, p.z])
+            key_value(host, "RegionFile", Text::literal(crate::spatial::region_file(o)));
+            match &i.last {
+                Some(l) => {
+                    let mut header = TextStyle::default();
+                    header.underlined = Some(true);
+                    header.bold = Some(true);
+                    let _ = host.commands().feedback(Text::translate("chat.ae2.LastTransition", Vec::new()).with_style(header), true);
+                    let link = Text::translate(
+                        "chat.ae2.SourceLink",
+                        vec![
+                            Text::literal(l.dim.clone()),
+                            Text::literal(format!("{},{},{}", l.min[0], l.min[1], l.min[2])),
+                            Text::literal(format!("{},{},{}", l.max[0], l.max[1], l.max[2])),
+                        ],
+                    )
+                    .with_style(command_link(&tp_command(&l.dim, [l.min[0], l.min[1] + 1, l.min[2]]), "ClickToTeleport"));
+                    key_value(host, "Source", link);
+                    key_value(host, "When", Text::literal(crate::spatial::iso_instant(l.time)));
                 }
-                // The world spawn, in the level `/setworldspawn` ran in.
-                None => host
-                    .level("minecraft:overworld")
-                    .and_then(|l| l.respawn_data(&*host))
-                    .map(|r| {
-                        let p = r.position.pos();
-                        (r.position.dimension().to_string(), [p.x, p.y, p.z])
-                    })
-                    .unwrap_or_else(|| ("minecraft:overworld".to_owned(), [0, 64, 0])),
-            };
-            let line = format!(
-                "execute in {dim} run tp {} {} {} {}",
-                uuid_text(uuid),
-                at[0],
-                at[1],
-                at[2]
-            );
-            let _ = host.commands().run_command(&line);
-            say(host, "Teleporting back.");
+                None => say_tr(host, "chat.ae2.LastTransitionUnknown", Vec::new()),
+            }
         }
-        (["givecell"], Some(p)) if known(p) => {
-            let Some(pl) = player else {
-                say(host, "Only a player can be given a cell.");
-                return;
+        // SpatialStorageCommand.teleportToPlot.
+        (["tp"], Some(p)) if known(p) => {
+            if player.is_none() {
+                return need_player(host);
+            }
+            run_as(host, player, &tp_command(crate::spatial::DIMENSION, crate::spatial::plot_origin(p)));
+        }
+        // SpatialStorageCommand.teleportBack: a given plot, else the plot the player stands in (in the spatial level).
+        (["tpback"], p) if p.is_none_or(known) => {
+            let Some(pl) = player else { return need_player(host) };
+            let target = match p {
+                Some(p) => p,
+                None => {
+                    let in_level = pl.entity().level(&*host).is_some_and(|l| host.level(crate::spatial::DIMENSION) == Some(l));
+                    if !in_level {
+                        return fail(host, "NotInSpatialStorageLevel", Vec::new());
+                    }
+                    let at = pl.entity().block_position(&*host).unwrap_or([0, 0, 0]);
+                    let found = (1..=last).find(|q| {
+                        let (o, s) = (crate::spatial::plot_origin(*q), info(*q).size);
+                        at[0] >= o[0] && at[0] <= o[0] + s[0] && at[2] >= o[2] && at[2] <= o[2] + s[2]
+                    });
+                    let Some(q) = found else { return fail(host, "PlotNotFoundForCurrentPosition", Vec::new()) };
+                    q
+                }
             };
-            let Some(mut cell) = crate::cells::new_stack(&*host, "ae2:spatial_storage_cell_128", 1)
-            else {
-                return;
+            let Some(l) = info(target).last else { return fail(host, "NoLastTransition", Vec::new()) };
+            run_as(host, player, &tp_command(&l.dim, [l.min[0], l.min[1] + 1, l.min[2]]));
+        }
+        // SpatialStorageCommand.giveCell: the smallest cell the plot's longest side fits, holding the plot.
+        (["givecell"], Some(p)) if known(p) => {
+            let Some(pl) = player else { return need_player(host) };
+            let size = info(p).size;
+            let longest = size.into_iter().max().unwrap_or(0);
+            let id = if longest <= 2 {
+                "ae2:spatial_storage_cell_2"
+            } else if longest <= 16 {
+                "ae2:spatial_storage_cell_16"
+            } else {
+                "ae2:spatial_storage_cell_128"
+            };
+            let Some(mut cell) = crate::cells::new_stack(&*host, id, 1) else {
+                return fail(host, "NotStorageCell", Vec::new());
             };
             crate::cells::edit_custom_data(&mut cell, |d| {
                 d.insert(java("ae2:plot_id"), Tag::Int(p));
+                d.insert(java("ae2:spatial_size"), Tag::IntArray(size.to_vec()));
             });
-            let Some(uuid) = pl.entity().uuid(host) else {
-                return;
-            };
+            let Some(uuid) = pl.entity().uuid(host) else { return };
             crate::wireless::give_back(host, uuid, cell);
-            say(host, &format!("Gave a spatial storage cell of plot {p}."));
         }
-        (_, Some(p)) => say(
-            host,
-            &format!("There is no spatial storage plot with id {p}."),
-        ),
+        (_, Some(p)) => fail(host, "PlotNotFound", vec![Text::literal(p.to_string())]),
         _ => say(host, help("spatial")),
     }
+}
+
+/// SpatialStorageCommand.getTeleportCommand: `pos` one block up, in `dim`, for the command's player.
+fn tp_command(dim: &str, pos: [i32; 3]) -> String {
+    format!("/execute in {dim} run tp @s {} {} {}", pos[0], pos[1] + 1, pos[2])
+}
+
+/// SpatialStorageCommand.runCommandFor: `command` as the player who ran this one.
+fn run_as(host: &mut dyn ServerHost, player: Option<PlayerRef>, command: &str) {
+    let Some(uuid) = player.and_then(|pl| pl.entity().uuid(host)) else { return };
+    let line = format!("execute as {} run {}", uuid_text(uuid), command.trim_start_matches('/'));
+    let _ = host.commands().run_command(&line);
+}
+
+/// SpatialStorageCommand.makeCommandLink: runs `command` on a click, `tooltip` (a PlayerMessages key) on hover.
+fn command_link(command: &str, tooltip: &str) -> TextStyle {
+    let mut s = TextStyle::default();
+    s.click = Some(TextClick::RunCommand(command.to_owned()));
+    s.hover = Some(TextHover::Text(Box::new(Text::translate(format!("chat.ae2.{tooltip}"), Vec::new()))));
+    s.underlined = Some(true);
+    s
+}
+
+/// SpatialStorageCommand.sendKeyValuePair: "Label: value", the label bold.
+fn key_value(host: &mut dyn ServerHost, label: &str, value: Text) {
+    let mut bold = TextStyle::default();
+    bold.bold = Some(true);
+    let line = Text::translate(format!("chat.ae2.{label}"), Vec::new()).append(Text::literal(": ")).with_style(bold).append(value);
+    let _ = host.commands().feedback(line, true);
 }
 
 fn debug(

@@ -1,24 +1,21 @@
-//! The network tool's toolbox (NetworkToolItem, ToolboxMenu): nine slots of upgrade cards carried on the tool, opened by
-//! its use in the air (`wireless`'s item screen), and the upgrade toolbelt (ToolboxPanel): the same nine slots beside a
+//! The network tool's toolbox (NetworkToolItem, NetworkToolMenuHost, ToolboxMenu): nine slots of upgrade cards carried
+//! on the tool, opened by its use in the air (`wireless`'s item menu, its owned slots mirroring these), and the upgrade toolbelt (ToolboxPanel): the same nine slots beside a
 //! machine's upgrade panel while the player carries a network tool, so cards go from the tool to the machine through
 //! the cursor. Upstream's `toolbox_of`, `toolbox_tick`, `network_tool_slot`, `toolbelt_draw` and `toolbelt_click`
 //! (`../ae2-horizon/mixins/ae2/me.rs`).
 //!
-//! The cards are on the tool (`ae2:toolbox` in its custom data, a stack's NBT a slot). Every click is the server's: the
-//! tool is read from the player's slot, changed and written in one edit, and only then is the cursor given what came
-//! out; a slot takes upgrade cards only, up to a stack.
+//! The cards are on the tool (`ae2:toolbox` in its custom data, a stack's NBT a slot). The toolbelt's clicks are the
+//! server's: the tool and the cursor change in one transaction; a slot takes upgrade cards only, up to a stack.
 
 use crate::cells::*;
 use crate::screens::{spr, tr};
 use crate::util::*;
-use crate::wireless::{Kind, Session, edit_held, give_back, pickup, put_cursor};
+use crate::wireless::pickup;
 use mod_api::*;
 
 const TOOL: &str = "ae2:network_tool";
 const KEY: &str = "ae2:toolbox";
 const TEXT: u32 = 0xFF40_4040;
-/// toolbox.png's slots (as a dispenser's: three by three from 62, 17).
-const SLOTS: [f32; 2] = [62.0, 17.0];
 /// The toolbelt's size beside a machine's screen, and its first slot inside it.
 const BELT: [f32; 2] = [68.0, 68.0];
 const BELT_INSET: f32 = 7.0;
@@ -57,14 +54,14 @@ pub(crate) fn items_of(host: &dyn Host, tool: &ItemStack) -> Vec<Option<ItemStac
 }
 
 /// The slots as saved on the tool (made before the tool is edited: the edit holds the host).
-fn toolbox_tag(host: &dyn Host, items: &[Option<ItemStack>]) -> Option<Tag> {
+pub(crate) fn toolbox_tag(host: &dyn Host, items: &[Option<ItemStack>]) -> Option<Tag> {
     if items.iter().all(Option::is_none) {
         return None;
     }
     Some(Tag::List((0..9).map(|i| Tag::Compound(items.get(i).cloned().flatten().and_then(|s| s.to_nbt(host)).unwrap_or_default())).collect()))
 }
 
-fn set_toolbox(tool: &mut ItemStack, tag: Option<Tag>) {
+pub(crate) fn set_toolbox(tool: &mut ItemStack, tag: Option<Tag>) {
     edit_custom_data(tool, |d| match tag {
         Some(t) => {
             d.insert(java(KEY), t);
@@ -73,77 +70,6 @@ fn set_toolbox(tool: &mut ItemStack, tag: Option<Tag>) {
             d.remove(&java(KEY));
         }
     });
-}
-
-/// Cards from a shift-click in the inventory into the toolbox (onto the same card first, then empty slots, a stack each).
-/// How many went in.
-pub(crate) fn store(host: &mut dyn ServerHost, player: u128, s: &Session, st: &ItemStack) -> u32 {
-    if s.kind != Kind::Toolbox || !is_card(sid(st)) {
-        return 0;
-    }
-    let Some(tool) = crate::wireless::held(host, player, s) else { return 0 };
-    let mut items = items_of(&*host, &tool);
-    let most = max_stack(&*host, st).min(64);
-    let mut left = st.count();
-    for pass in 0..2 {
-        for slot in items.iter_mut() {
-            if left == 0 {
-                break;
-            }
-            match slot {
-                Some(x) if pass == 0 && x.is_stackable_with(st) => {
-                    let add = left.min(most.saturating_sub(x.count()));
-                    if add > 0 {
-                        *slot = with_count(x, x.count() + add);
-                        left -= add;
-                    }
-                }
-                None if pass == 1 => {
-                    let add = left.min(most);
-                    *slot = with_count(st, add);
-                    left -= add;
-                }
-                _ => {}
-            }
-        }
-    }
-    let stored = st.count() - left;
-    if stored == 0 {
-        return 0;
-    }
-    let tag = toolbox_tag(&*host, &items);
-    if edit_held(host, player, s, |t| set_toolbox(t, tag)) { stored } else { 0 }
-}
-
-/// A click on a toolbox slot of the open toolbox screen: PICKUP with the cursor (cards only), or with shift the slot's
-/// stack into the inventory.
-pub(crate) fn slot_click(host: &mut dyn ServerHost, player: u128, i: usize, right: bool, shift: bool) {
-    let Some((s, tool)) = crate::wireless::checked(host, player) else { return };
-    if s.kind != Kind::Toolbox {
-        return;
-    }
-    let mut items = items_of(&*host, &tool);
-    if shift {
-        let Some(out) = items[i].take() else { return };
-        let tag = toolbox_tag(&*host, &items);
-        if edit_held(host, player, &s, |t| set_toolbox(t, tag)) {
-            give_back(host, player, out);
-        }
-        return;
-    }
-    let Ok(cursor) = crate::wireless::take_cursor(host, player) else { return };
-    let may = cursor.as_ref().is_none_or(|c| is_card(sid(c)));
-    let (cur, new) = pickup(&*host, cursor.clone(), items[i].clone(), right, 64, may);
-    if new != items[i] {
-        items[i] = new;
-        let tag = toolbox_tag(&*host, &items);
-        if !edit_held(host, player, &s, |t| set_toolbox(t, tag)) {
-            put_cursor(host, player, cursor);
-            return;
-        }
-    }
-    put_cursor(host, player, cur);
-    crate::wireless::send_cursor(host, player);
 }
 
 /// NetworkToolItem.findNetworkToolInv: the first network tool the player carries.
@@ -193,34 +119,11 @@ pub(crate) fn belt_click(host: &mut dyn ServerHost, player: u128, i: usize, righ
 
 // ---- Client
 
-/// The toolbox slot at `at` on its screen.
-pub(crate) fn slot_at(at: [f32; 2]) -> Option<usize> {
-    let (x, y) = (at[0] - SLOTS[0], at[1] - SLOTS[1]);
-    if x < 0.0 || y < 0.0 || x >= 54.0 || y >= 54.0 || x % 18.0 >= 16.0 || y % 18.0 >= 16.0 {
-        return None;
-    }
-    Some((y / 18.0) as usize * 3 + (x / 18.0) as usize)
-}
-
-/// The toolbox screen (NetworkToolScreen over toolbox.png): its nine slots, the title.
-pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], tool: Option<&ItemStack>, at: [f32; 2], tip: &mut Option<Vec<Text>>) {
+/// The toolbox's window (NetworkToolScreen over toolbox.png): its slots are the menu's, drawn by the game.
+pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
     spr(d, "ae2:gui/toolbox", o, [0.0, 0.0], [0.0, 0.0, 176.0, 166.0]);
     d.text(&tr(host, "gui.ae2.NetworkTool", "Network Tool"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
     d.text(&tr(host, "container.inventory", "Inventory"), [o[0] + 8.0, o[1] + 166.0 - 93.0], TEXT, false);
-    let items = tool.map(|t| items_of(host, t)).unwrap_or_default();
-    for (i, s) in items.iter().enumerate() {
-        let p = [SLOTS[0] + (i % 3) as f32 * 18.0, SLOTS[1] + (i / 3) as f32 * 18.0];
-        if let Some(s) = s {
-            let label = (s.count() > 1).then(|| s.count().to_string());
-            d.gui_draw_item_with(s, [o[0] + p[0], o[1] + p[1]], label.as_deref());
-            if at[0] >= p[0] && at[0] < p[0] + 16.0 && at[1] >= p[1] && at[1] < p[1] + 16.0 {
-                *tip = Some(vec![Text::literal(crate::screens::key_name(host, &key_of(host, s)))]);
-            }
-        }
-        if slot_at(at) == Some(i) {
-            d.fill([o[0] + p[0], o[1] + p[1], 16.0, 16.0], 0x80FF_FFFF);
-        }
-    }
 }
 
 /// The network tool the local player carries (the toolbelt shows only then).
@@ -296,10 +199,6 @@ mod tests {
 
     #[test]
     fn toolbox_slots() {
-        assert_eq!(slot_at([62.0, 17.0]), Some(0));
-        assert_eq!(slot_at([62.0 + 36.0, 17.0 + 36.0]), Some(8));
-        assert_eq!(slot_at([62.0 + 17.0, 17.0]), None);
-        assert_eq!(slot_at([61.0, 17.0]), None);
         assert!(is_card("ae2:energy_card") && is_card("ae2:speed_card") && !is_card("ae2:network_tool") && !is_card("minecraft:card"));
     }
 }

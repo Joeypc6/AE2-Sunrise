@@ -129,7 +129,7 @@
   ],
   "size": [
     150,
-    72
+    132
   ],
   "arrow": [
     52,
@@ -151,8 +151,8 @@
   ],
   "texts": [
     {
-      "x": 2,
-      "y": 30,
+      "x": 0,
+      "y": 28,
       "text": "%s",
       "args": [
         "n0"
@@ -160,11 +160,13 @@
       "tr_args": [
         0
       ],
-      "needs": "n0"
+      "needs": "n0",
+      "wrap": true,
+      "center": true
     },
     {
-      "x": 2,
-      "y": 42,
+      "x": 0,
+      "y": 70,
       "text": "%s",
       "args": [
         "n1"
@@ -172,11 +174,13 @@
       "tr_args": [
         0
       ],
-      "needs": "n1"
+      "needs": "n1",
+      "wrap": true,
+      "center": true
     },
     {
-      "x": 2,
-      "y": 54,
+      "x": 0,
+      "y": 112,
       "text": "%s",
       "args": [
         "n2"
@@ -184,7 +188,9 @@
       "tr_args": [
         0
       ],
-      "needs": "n2"
+      "needs": "n2",
+      "wrap": true,
+      "center": true
     }
   ]
 }

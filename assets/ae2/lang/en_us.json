@@ -1956,5 +1956,10 @@
   "block.ae2.hz_fcb2_253": "AE2 Cable and/or Bus",
   "block.ae2.hz_fcb2_254": "AE2 Cable and/or Bus",
   "block.ae2.hz_fcb2_255": "AE2 Cable and/or Bus",
-  "item.ae2.hz_moved": "Moved"
+  "gui.ae2.sunrise.CondenserNeedsComponent": "Needs a bigger storage component",
+  "gui.ae2.sunrise.CpuInfo": "%1$s: %2$s bytes, %3$s co-processors",
+  "gui.ae2.sunrise.NotFormed": "Not formed",
+  "gui.ae2.sunrise.StallMachines": "Waiting for machines",
+  "gui.ae2.sunrise.StallNoPower": "No power",
+  "gui.ae2.sunrise.Stalled": "Stalled"
 }

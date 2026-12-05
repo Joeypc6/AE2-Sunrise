@@ -1,7 +1,8 @@
 //! AE2's colours (AEColor) and its paint splotches (PaintSplotchesBlock, PaintSplotchesBlockEntity, Splotch,
 //! PaintSplotchesBakedModel): a matter cannon's paint ball leaves a splotch on the face it hits, kept by a paint block
 //! in front of that face (21 at most, the oldest going first); lumen paint lights the block (12 for one lumen splotch,
-//! 15 for two or more: the content's `hz_paint_lit1`/`hz_paint_lit2` twins stand for AE2's `light_level` 1 and 2);
+//! 15 for two or more: the block's `light_level` 1 and 2, as AE2's; W2: the `hz_paint_lit*` twins of older worlds are
+//! converted by `bus::migrate`);
 //! a face that stops being sturdy loses its splotches; the colour applicator's snowball cleans a face. Upstream's
 //! `add_splotch`, `clean_splotches`, `paint_light` and `paint_submit` (`../ae2-horizon/mixins/ae2/me.rs`).
 //!
@@ -175,6 +176,7 @@ pub(crate) fn light_level(dots: &[Splotch]) -> usize {
 // ---- The paint block (server)
 
 pub(crate) const PAINT: &str = "ae2:paint";
+/// The paint block and its lit twins of worlds saved before W2 (still drawn and kept until converted).
 const PAINT_BLOCKS: [&str; 3] = [PAINT, "ae2:hz_paint_lit1", "ae2:hz_paint_lit2"];
 const DOTS: &str = "dots";
 
@@ -231,9 +233,10 @@ fn write_dots(
         return;
     }
     nbt.insert(java(DOTS), Tag::ByteArray(encode(dots)));
-    let want = PAINT_BLOCKS[light_level(dots)];
-    if crate::net::block_id(&*host, level, pos) != want
-        && let Some(s) = host.block_state_id(want)
+    // PaintSplotchesBlockEntity.updateData: the block's LIGHT_LEVEL.
+    let want = light_level(dots).to_string();
+    if level.block_property(&*host, pos, "light_level").map(str::to_owned).as_deref() != Some(want.as_str())
+        && let Some(s) = host.block_state_id(&format!("{PAINT}[light_level={want}]"))
     {
         let _ = level.set_block(host, pos, s, flags);
     }
@@ -397,7 +400,7 @@ pub(crate) fn update_tag(nbt: &Compound) -> Option<Compound> {
 /// out than the one before), one of the three paint textures by its seed, tinted its colour's medium variant (lumen:
 /// the white variant, drawn full bright).
 pub(crate) fn submit(_host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let dots = dots_of(&event.entity.nbt);
+    let dots = dots_of(event.entity.nbt());
     if dots.is_empty() {
         return;
     }

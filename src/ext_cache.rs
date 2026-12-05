@@ -298,6 +298,16 @@ impl<R: Clone + PartialEq> SlotCache<R> {
         changed
     }
 
+    /// `ticks`: ticks the bus slept count down the wait, as a call each did.
+    pub(crate) fn slept(&mut self, ticks: u32) {
+        self.wait = self.wait.saturating_sub(ticks);
+    }
+
+    /// Ticks before the next sweep step (0 mid-sweep).
+    pub(crate) fn wait(&self) -> u32 {
+        self.wait
+    }
+
     /// Looks again soon (the target or the bus changed).
     pub(crate) fn hurry(&mut self) {
         self.wait = 0;

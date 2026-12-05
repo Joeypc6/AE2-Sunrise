@@ -312,11 +312,15 @@ pub(crate) fn tank_under(at: [f32; 2]) -> Option<usize> {
 }
 
 /// The tanks in the stored row, with their amounts.
-pub(crate) fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
+pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
     for i in 0..TANKS {
         let Some((f, n)) = client_tank(i) else { continue };
         let at = [o[0] + 8.0 + 18.0 * i as f32, o[1] + 71.0];
-        d.fluid(&f, at, 16.0);
+        if let Some(key) = host.fluid_key(&f) {
+            let stack = FluidStack::new(key, 1);
+            let rect = [at[0], at[1], 16.0, 16.0];
+            let _ = d.draw_gui(&mut |canvas| canvas.fluid(&stack, rect));
+        }
         let label = AeKey::fluid(&f, "").format_amount(n, AmountFormat::SlotLargeFont);
         let w = d.text_width(&label);
         d.text(&label, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);

@@ -1,12 +1,12 @@
 //! The portable item and fluid cells (PortableCellItem): a storage cell with its own battery, opened from the hand or a
-//! hotkey on a three-row terminal of its own contents (`wireless`'s item screen). Upstream's `portable_type`,
+//! hotkey on a three-row terminal of its own contents (`wireless`'s item menu, PortableCellMenu). Upstream's `portable_type`,
 //! `portable_tick`, `cell_store` and `portable_power` (`../ae2-horizon/mixins/ae2/me.rs`).
 //!
 //! The contents are the cell's own (`cells::read_cell`/`write_cell` on the item, as a storage cell's), listed to the
 //! client on the terminal's channel (`storage::NET_ITEMS`, the same lines a terminal gets) and changed by the
 //! terminal's grid clicks (the same button ids). Moving items costs the cell's charge as the network's would
 //! (StorageHelper.poweredInsert: an AE an item, a bucket's worth of fluid an AE), and an open cell draws half an AE a
-//! tick (`wireless::player_tick`). The item is checked in its slot before each operation, and written back in one
+//! tick (`wireless::player_tick`). The item (its slot locked) is checked in its slot before each operation, and written back in one
 //! edit before anything is handed out.
 
 use crate::cells::*;
@@ -29,7 +29,8 @@ pub(crate) fn portable_type(item: &str) -> Option<CellType> {
         None => (name.strip_prefix("portable_fluid_cell_")?, true),
     };
     let tier = StorageTier::ALL.into_iter().find(|t| t.name_prefix == size)?;
-    Some(if fluid { CellType::fluid_cell(tier) } else { CellType::item_cell(tier) })
+    // AEItems.makePortableItemCell / makePortableFluidCell: fewer item types at the larger sizes, 18 fluid types.
+    Some(if fluid { CellType::fluid_cell(tier) } else { CellType::portable_item_cell(tier) })
 }
 
 /// How much of a key one AE moves (AEKeyType.transferFactor): fluids by the bucket.
@@ -361,6 +362,10 @@ mod tests {
         assert_eq!(portable_type("ae2:portable_fluid_cell_256k").map(|t| t.key_type), Some(KeyType::Fluids));
         assert!(portable_type("ae2:item_storage_cell_1k").is_none());
         assert!(portable_type("ae2:portable_item_cell_2k").is_none());
+        // 63 - tier.index() * 9 item types, as Java's AEItems.
+        let types: Vec<i32> = ["1k", "4k", "16k", "64k", "256k"].iter().filter_map(|s| portable_type(&format!("ae2:portable_item_cell_{s}"))).map(|t| t.total_types).collect();
+        assert_eq!(types, vec![54, 45, 36, 27, 18]);
+        assert_eq!(portable_type("ae2:portable_fluid_cell_1k").map(|t| t.total_types), Some(18));
     }
 
     #[test]

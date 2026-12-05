@@ -23,6 +23,7 @@
     "ae2:brown_smart_cable",
     "ae2:brown_smart_dense_cable",
     "ae2:cable_anchor",
+    "ae2:cable_bus",
     "ae2:cable_energy_acceptor",
     "ae2:cable_interface",
     "ae2:cable_pattern_provider",
@@ -1047,6 +1048,11 @@
     "ae2:yellow_covered_dense_cable",
     "ae2:yellow_glass_cable",
     "ae2:yellow_smart_cable",
-    "ae2:yellow_smart_dense_cable"
+    "ae2:yellow_smart_dense_cable",
+    "ae2:debug_item_gen",
+    "ae2:debug_chunk_loader",
+    "ae2:debug_phantom_node",
+    "ae2:debug_cube_gen",
+    "ae2:debug_energy_gen"
   ]
 }

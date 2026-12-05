@@ -37,8 +37,6 @@ const STASH_Y: f32 = 14.0;
 /// A press the client keeps (a toolbar setting, outside the window): a button no server acts on, so the game
 /// neither throws the cursor's stack nor clicks anything.
 pub(crate) const CLIENT_ONLY: i32 = -1;
-/// AEConfig's `terminalMargin`, top and bottom.
-const TERMINAL_MARGIN: f32 = 25.0;
 const TEXT: u32 = 0xFF40_4040;
 
 #[derive(Clone)]
@@ -68,6 +66,8 @@ pub(crate) struct Client {
     online: bool,
     search: String,
     search_focus: bool,
+    /// Text for JEI's search box, set at the next client tick (`panel_search`).
+    external_out: Option<String>,
     /// SortOrder (name, amount, mod), ViewItems (all, stored, craftable), TypeFilter (all, items, fluids), SortDir,
     /// TerminalStyle (small, medium, tall, full).
     sort: u8,
@@ -75,6 +75,8 @@ pub(crate) struct Client {
     type_filter: u8,
     sort_desc: bool,
     style: u8,
+    /// `style` was read from AEConfig's `terminalStyle` (once, at the first client tick).
+    style_read: bool,
     scroll: usize,
     rows: usize,
     gui: [f32; 2],
@@ -95,6 +97,19 @@ pub(crate) struct Client {
 
 /// The client's state: one for the process (the network thread fills it, the render thread draws it).
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+
+/// A sub-menu returns to its host's menu (`fromSubMenu`, `submenu`): the next terminal list to open is that menu's,
+/// within a few seconds.
+static RETURNING: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The server is returning the player from a sub-menu to the host's main menu.
+pub(crate) fn returning() {
+    *RETURNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn take_returning() -> bool {
+    RETURNING.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|t| t.elapsed().as_secs() < 5)
+}
 
 thread_local! {
     /// On the server's thread: the ME chest whose menu is opening now is its terminal.
@@ -138,7 +153,9 @@ pub(crate) fn set_server_chest_term(on: bool) {
 
 fn term_rows(c: &Client, bottom: f32) -> usize {
     // TerminalStyle.getRows: a quarter of the rows that fit for each step (never fewer than three).
-    let fit = ((c.gui[1].max(240.0) - 17.0 - bottom - 2.0 * TERMINAL_MARGIN) / 18.0).floor().max(3.0) as usize;
+    // MEStorageScreen: the height less AEConfig's `terminalMargin` top and bottom.
+    let margin = crate::config::config().terminal_margin as f32;
+    let fit = ((c.gui[1].max(240.0) - 17.0 - bottom - 2.0 * margin) / 18.0).floor().max(3.0) as usize;
     (fit * (usize::from(c.style) + 1) / 4).clamp(3, 18)
 }
 
@@ -274,8 +291,9 @@ pub(crate) fn state_button(d: &mut dyn DrawContext, o: [f32; 2], at: [f32; 2], i
 /// JEI's search text as of the last client tick; None without JEI.
 static EXTERNAL: Mutex<Option<String>> = Mutex::new(None);
 
-/// JEI's search text changed hands (each client tick): with "Use JEI" an open terminal filters by it, its own box
-/// showing the same words (AE2's `useExternalSearch`).
+/// JEI's search text changed hands (each client tick), as MEStorageScreen.updateSearch reads it: with "Use JEI" an
+/// open terminal filters by it (`useExternalSearch`); with "Sync with JEI search" a terminal whose box is not focused
+/// takes what was typed into JEI's (`ItemListMod.hasSearchFocus`: JEI's text changed).
 pub(crate) fn external_search(text: String) {
     let mut last = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_deref() == Some(text.as_str()) {
@@ -283,9 +301,11 @@ pub(crate) fn external_search(text: String) {
     }
     *last = Some(text.clone());
     drop(last);
-    if crate::config::config().settings[crate::config::S_EXTERNAL_SEARCH] {
+    let s = crate::config::config().settings;
+    let (use_external, sync) = (s[crate::config::S_EXTERNAL_SEARCH], s[crate::config::S_SYNC_EXTERNAL]);
+    if use_external || sync {
         with_client(|c| {
-            if c.search != text {
+            if (use_external || !c.search_focus) && c.search != text {
                 c.search = text;
                 c.scroll = 0;
                 c.tag_hits.clear();
@@ -294,21 +314,36 @@ pub(crate) fn external_search(text: String) {
     }
 }
 
+/// What the terminal writes into JEI's search box (each client tick, JEI installed): "Clear JEI search on open"'s
+/// empty text (`ItemListMod.setSearchText("")`), and with "Sync with JEI search" the terminal's own text while its box
+/// has the focus (`ItemListMod.setSearchText(searchField.getValue())`).
+pub(crate) fn external_out() -> Option<String> {
+    let s = crate::config::config().settings;
+    let sync = !s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_SYNC_EXTERNAL];
+    let open = terminal_open();
+    let out = with_client(|c| {
+        c.external_out.take().or_else(|| (open && sync && c.search_focus).then(|| c.search.clone()))
+    });
+    let text = out?;
+    let mut last = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(text.as_str()) {
+        return None;
+    }
+    *last = Some(text.clone());
+    Some(text)
+}
+
 /// The side panels drawn this frame, and those of the frame before: what `screen_exclusion_areas` reports, so a
 /// recipe viewer's item panel keeps clear of the upgrade and view cell columns (JEI's `getGuiExtraAreas`).
 static PANELS: Mutex<(Vec<[f32; 4]>, Vec<[f32; 4]>)> = Mutex::new((Vec::new(), Vec::new()));
 
 /// Where an AE2 screen draws beyond its window: the upgrade and view cell columns, and the toolbox belt. What a
-/// recipe viewer's item list keeps clear of, reported both to the game (`screen_exclusion_areas`) and to JEI
-/// (`jei::api::register_global_extra_areas`, JEI's `getGuiExtraAreas`).
+/// recipe viewer's item list keeps clear of, reported through `screen_exclusion_areas`.
 pub(crate) fn extra_areas(host: &dyn ClientHost, screen: &ScreenView<'_>) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
     if screen.menu.is_some_and(|m| m.starts_with("ae2:")) {
         out.extend(panels());
         out.extend(crate::toolbox::belt_area(host, screen));
-    } else if crate::wireless::view(host, screen).is_some() {
-        // A wireless terminal's screen opens on another menu type: its panels too.
-        out.extend(panels());
     }
     out
 }
@@ -490,9 +525,14 @@ fn draw_terminal(host: &dyn ClientHost, block: &str, d: &mut dyn DrawContext, o:
     }
     for (i, e) in shown.iter().enumerate() {
         let at = [o[0] + TERM_GRID[0] + (i % TERM_COLS) as f32 * 18.0, o[1] + TERM_GRID[1] + (i / TERM_COLS) as f32 * 18.0];
-        // AE2's amounts in the slot's corner (AmountFormat.SLOT_LARGE_FONT: the fork's GUI text has one size).
-        // A craftable with none stored: AE2's "Craft" label.
-        let label = if e.amount == 0 { tr(host, "gui.ae2.Craft", "Craft") } else { e.key.format_amount(e.amount.max(0), AmountFormat::Slot) };
+        // AE2's amounts in the slot's corner (AmountFormat.SLOT, or SLOT_LARGE_FONT with `useTerminalUseLargeFont`).
+        // A craftable with none stored: AE2's "Craft" label (GuiText.SmallFontCraft, LargeFontCraft's "+").
+        let large = crate::config::config().use_large_fonts;
+        let label = if e.amount == 0 {
+            if large { tr(host, "gui.ae2.LargeFontCraft", "+") } else { tr(host, "gui.ae2.SmallFontCraft", "Craft") }
+        } else {
+            e.key.format_amount(e.amount.max(0), if large { AmountFormat::SlotLargeFont } else { AmountFormat::Slot })
+        };
         // AE2's small amounts (StackSizeRenderer at half size).
         if e.key.key_type() == KeyType::Fluids {
             d.fluid(e.key.id(), at, 16.0);
@@ -594,9 +634,9 @@ fn prepare(host: &dyn ClientHost) {
                     continue;
                 }
                 let tagged = if e.key.key_type() == KeyType::Fluids {
-                    hits.tags.iter().any(|(_, name)| host.fluid_in_tag(e.key.id(), name) == Some(true))
+                    host.fluid_key(e.key.id()).is_some_and(|fluid| hits.tags.iter().any(|(tag, _)| host.tags().fluid_in_tag(fluid, tag.typed::<FluidKey>()) == Some(true)))
                 } else {
-                    crate::cells::item_key(host, e.key.id()).is_some_and(|item| hits.tags.iter().any(|(tag, _)| host.tags().is_in_tag(item, *tag) == Some(true)))
+                    crate::cells::item_key(host, e.key.id()).is_some_and(|item| hits.tags.iter().any(|(tag, _)| host.tags().is_in_tag(item, tag.typed::<ItemKey>()) == Some(true)))
                 };
                 if tagged {
                     hits.hits.insert(id.to_string());
@@ -804,7 +844,7 @@ pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, at: [f32; 2], rig
         if inside([b[0], b[1], 16.0, 16.0]) {
             if i == TOOL_SETTINGS {
                 with_client(|c| c.search_focus = false);
-                crate::term_ui::open_settings();
+                crate::term_ui::open_settings(block);
                 return Some(CLIENT_ONLY);
             }
             with_client(|c| {
@@ -1060,7 +1100,7 @@ pub(crate) fn clicked_block(host: &dyn ClientHost, pos: Pos, face: [i32; 3]) {
     if level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).as_deref() != Some("ae2:chest") {
         return;
     }
-    let facing = facing_dir(level.block_property(host, pos, "facing").as_deref());
+    let facing = facing_dir(level.block_property(host, pos, "facing").map(str::to_owned).as_deref());
     let top = if facing[1] != 0 { [0, 0, -1] } else { [0, 1, 0] };
     let sneak = host.is_key_down("key.keyboard.left.shift");
     with_client(|c| {
@@ -1074,13 +1114,21 @@ pub(crate) fn clicked_block(host: &dyn ClientHost, pos: Pos, face: [i32; 3]) {
     });
 }
 
-/// The buttons queued by the wheel, taken by an item screen (which has no menu to press them on).
-pub(crate) fn take_queued() -> Vec<i32> {
-    with_client(|c| std::mem::take(&mut c.queued))
-}
-
 /// The client's tick: menu buttons queued by hooks that can't send them.
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
+    // AEConfig.terminalStyle: the toolbar's choice is the option, saved as it changes (setTerminalStyle).
+    let saved = crate::config::config().term_style;
+    let changed = with_client(|c| {
+        if !c.style_read {
+            c.style_read = true;
+            c.style = saved.min(3);
+            return None;
+        }
+        (c.style != saved).then_some(c.style)
+    });
+    if let Some(style) = changed {
+        crate::config::update_client(&*host, |cfg| cfg.term_style = style);
+    }
     let queued = with_client(|c| std::mem::take(&mut c.queued));
     if queued.is_empty() {
         return;
@@ -1121,14 +1169,27 @@ pub(crate) fn from_server(host: &dyn ClientHost, channel: &str, data: &[u8]) {
                 // `#reset`, so a grid that already makes something shows it on opening. `closing` clears it.
                 // A terminal opened: AE2's terminal settings, the search box focused, the last search kept or not.
                 let s = crate::config::config().settings;
+                // Back from a sub-menu (AEBaseMenu.isReturnedFromSubScreen): MEStorageScreen.init puts the
+                // remembered search back and leaves JEI's alone; the list starts at its top (a new screen's scroll bar).
+                if take_returning() {
+                    c.search_focus = s[crate::config::S_AUTO_FOCUS] && !s[crate::config::S_EXTERNAL_SEARCH];
+                    c.scroll = 0;
+                    c.tag_hits.clear();
+                    opened = true;
+                    continue;
+                }
                 if !s[crate::config::S_REMEMBER_SEARCH] {
                     c.search.clear();
                 }
-                // MEStorageScreen.init: with "Sync with JEI search" (or JEI's search in use) the box takes JEI's text.
-                if s[crate::config::S_EXTERNAL_SEARCH] || s[crate::config::S_SYNC_EXTERNAL] {
-                    if let Some(text) = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                        c.search = text;
-                    }
+                // MEStorageScreen.init: "Clear JEI search on open" empties JEI's box (and so the filter) when JEI's
+                // search is in use; otherwise with JEI's search in use the terminal filters by JEI's text.
+                if s[crate::config::S_EXTERNAL_SEARCH] && s[crate::config::S_CLEAR_EXTERNAL] {
+                    c.search.clear();
+                    c.external_out = Some(String::new());
+                } else if s[crate::config::S_EXTERNAL_SEARCH]
+                    && let Some(text) = EXTERNAL.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                {
+                    c.search = text;
                 }
                 c.search_focus = s[crate::config::S_AUTO_FOCUS] && !s[crate::config::S_EXTERNAL_SEARCH];
                 c.scroll = 0;

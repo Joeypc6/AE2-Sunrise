@@ -532,7 +532,7 @@ pub(crate) fn press_shut(t: f32) -> f32 {
 }
 
 pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-    let Some(Tag::String(look)) = event.entity.nbt.get(&java("look")) else { return };
+    let Some(Tag::String(look)) = event.entity.nbt().get(&java("look")) else { return };
     let look = look.to_string_lossy();
     let parts: Vec<&str> = look.split(',').collect();
     let item = |i: usize| parts.get(i).copied().filter(|s| !s.is_empty()).and_then(|id| new_stack(host, id, 1));
@@ -550,7 +550,7 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
         None => 0.0,
     };
     let Some(level) = host.level(host.dimension()) else { return };
-    let facing = level.block_property(host, event.pos, "facing").unwrap_or_else(|| "north".to_owned());
+    let facing = level.block_property(host, event.pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
     let draw = &mut *event.draw;
     draw.push();
     let c = [0.5, 0.5, 0.5];

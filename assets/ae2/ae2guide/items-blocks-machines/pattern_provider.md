@@ -47,7 +47,7 @@ You can use this to pattern provide into multiple sides of a machine, or multipl
 <BoxAnnotation color="#dddddd" min="1 0 0" max="2 1 1">
         (1) Pattern Provider: The directional variant, via use of a certus quartz wrench, with the relevant processing patterns.
 
-        ![Iron Pattern](../assets/diagrams/furnace_pattern_small.png)
+        Its pattern: 8 <ItemLink id="minecraft:raw_iron" /> and 1 <ItemLink id="minecraft:coal" /> make 8 <ItemLink id="minecraft:iron_ingot" />.
   </BoxAnnotation>
 
 <BoxAnnotation color="#dddddd" min="1 1 0" max="2 1.3 1">

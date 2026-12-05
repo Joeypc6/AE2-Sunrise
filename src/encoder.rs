@@ -715,6 +715,14 @@ struct Dialog {
     cell: usize,
     key: AeKey,
     text: String,
+    parent: Option<DialogParent>,
+}
+
+#[derive(Clone)]
+struct DialogParent {
+    rect: [f32; 4],
+    gui: [f32; 2],
+    icon: String,
 }
 
 #[derive(Default)]
@@ -990,7 +998,7 @@ pub(crate) fn middle_click(at: [f32; 2], foot: f32) -> bool {
             let cell = place_cell(i, 1, scroll);
             if let Some(Some((key, n))) = cells.get(cell) {
                 let text = dialog_text(key, *n);
-                with(|v| v.dialog = Some(Dialog { cell, key: key.clone(), text }));
+                with(|v| v.dialog = Some(Dialog { cell, key: key.clone(), text, parent: None }));
                 return true;
             }
         }
@@ -1195,6 +1203,47 @@ pub(crate) fn mouse() -> [f32; 2] {
 
 // ---- Client: the amount dialog (SetProcessingPatternAmountScreen over the terminal)
 
+pub(crate) const AMOUNT_SCREEN: &str = "ae2:processing_pattern_amount";
+
+pub(crate) fn open_dialog_over_menu(host: &mut dyn ClientHost, screen: &ScreenView<'_>) {
+    let parent = DialogParent {
+        rect: screen.rect,
+        gui: crate::screens::gui(),
+        icon: crate::screens::menu_block(screen),
+    };
+    with(|v| {
+        if let Some(dialog) = v.dialog.as_mut() {
+            dialog.parent = Some(parent);
+        }
+    });
+    let _ = host.mod_screen_open_over_menu(AMOUNT_SCREEN);
+}
+
+/// Use the saved menu rectangle while its slots and geometry are hidden by the sub-screen.
+pub(crate) fn dialog_frame(screen: &ScreenView<'_>, size: [f32; 2]) -> Option<([f32; 4], String)> {
+    if screen.mod_screen == Some(AMOUNT_SCREEN) {
+        return with(|v| {
+            let parent = v.dialog.as_ref()?.parent.as_ref()?;
+            let mut rect = parent.rect;
+            for axis in 0..2 {
+                rect[axis] += ((size[axis] - parent.gui[axis]) / 2.0).floor();
+            }
+            Some((rect, parent.icon.clone()))
+        });
+    }
+    (crate::screens::our_menu(screen) && dialog_open()).then(|| (screen.rect, crate::screens::menu_block(screen)))
+}
+
+pub(crate) fn close_dialog() {
+    with(|v| v.dialog = None);
+}
+
+pub(crate) fn return_if_done(host: &mut dyn ClientHost) {
+    if host.mod_screen() == Some(AMOUNT_SCREEN) && !dialog_open() {
+        host.mod_screen_close(AMOUNT_SCREEN);
+    }
+}
+
 pub(crate) fn dialog_open() -> bool {
     with(|v| v.dialog.is_some())
 }
@@ -1363,11 +1412,13 @@ pub(crate) fn pattern_decoration(host: &dyn ClientHost, event: &mut ItemDecorati
     let Some((_, outputs, _)) = crate::autocraft::pattern_lists(event.stack) else { return };
     let Some((out, _)) = outputs.first() else { return };
     let at = [event.x, event.y];
-    event.draw.fill([at[0], at[1], 16.0, 16.0], 0xFF8B_8B8B);
+    let _ = event.draw.fill([at[0], at[1], 16.0, 16.0], 0xFF8B_8B8B);
     if out.key_type() == KeyType::Fluids {
-        event.draw.fluid(out.id(), at, 16.0);
+        if let Some(key) = host.fluid_key(out.id()) {
+            let _ = event.draw.fluid(&FluidStack::new(key, 1), [at[0], at[1], 16.0, 16.0]);
+        }
     } else if let Some(st) = stack_of(host, out, 1) {
-        event.draw.gui_draw_item_with(&st, at, None);
+        let _ = event.draw.item(&st, at, 0);
     }
 }
 

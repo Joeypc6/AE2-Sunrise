@@ -269,34 +269,39 @@ impl ResourceHandler<ItemResource> for ChargerItems {
     }
 }
 
-/// ChargerBlock.useItemOn / useWithoutItem: what's in it comes out to the player; else one of the held item goes in.
+/// ChargerBlock.onActivated: every click not sneaking is the charger's (an item it can't charge does nothing; a block
+/// is placed against it only while sneaking). ChargerBlockEntity.activate: what it holds drops in front of it
+/// (Platform.spawnDrops at worldPosition.relative(getFront())); an empty charger takes one of the held item when it
+/// charges it (a charger recipe's ingredient or a powered item).
 pub(crate) fn charger_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<InteractionResult> {
     let level = here(&*host)?;
-    let be = host.block_entity(level, click.pos)?;
-    let inside = be.item_slot(&*host, 0).ok().flatten();
-    let player = host.player(click.player)?;
-    let e = player.entity();
-    if let Some(stack) = inside {
-        let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, None).map_err(|_| ()));
-        let at = e.position(&*host).unwrap_or([f64::from(click.pos[0]) + 0.5, f64::from(click.pos[1]) + 1.0, f64::from(click.pos[2]) + 0.5]);
-        if click.stack.is_none() {
-            let _ = LivingRef::new(e).set_hand_item(host, click.hand, Some(stack));
-        } else {
-            let _ = level.spawn_item(host, at[0], at[1], at[2], stack, 0);
-        }
-        return Some(InteractionResult::SuccessServer);
-    }
-    let held = click.stack?.clone();
-    debug(&format!("charger: use with {} (chargeable {})", sid(&held), chargeable(&*host, sid(&held))));
-    if !chargeable(&*host, sid(&held)) {
+    // ChargerBlock.onActivated: PASS while sneaking (isInAlternateUseMode).
+    if sneaking(&*host, click.player) {
         return None;
     }
-    let one = with_count(&held, 1);
-    let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, one.clone()).map_err(|_| ()));
-    if !player.is_creative(&*host).unwrap_or(false) {
-        let _ = LivingRef::new(e).set_hand_item(host, click.hand, with_count(&held, held.count() - 1));
+    let Some(be) = host.block_entity(level, click.pos) else { return Some(InteractionResult::SuccessServer) };
+    if let Some(stack) = be.item_slot(&*host, 0).ok().flatten() {
+        let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, None).map_err(|_| ()));
+        let front = facing_dir(level.block_property(&*host, click.pos, "facing").map(str::to_owned).as_deref());
+        let at = add(click.pos, front);
+        let _ = level.spawn_item(host, f64::from(at[0]) + 0.5, f64::from(at[1]) + 0.5, f64::from(at[2]) + 0.5, stack, 10);
+        return Some(InteractionResult::SuccessServer);
+    }
+    if let Some(held) = click.stack.filter(|s| s.count() > 0).cloned()
+        && chargeable(&*host, sid(&held))
+    {
+        let _ = host.transaction(|host, tx| be.set_item_slot(host, tx, 0, with_count(&held, 1)).map_err(|_| ()));
+        // Inventory.removeItem(selected, 1): taken in creative too.
+        if let Some(player) = host.player(click.player) {
+            let _ = LivingRef::new(player.entity()).set_hand_item(host, click.hand, with_count(&held, held.count() - 1));
+        }
     }
     Some(InteractionResult::SuccessServer)
+}
+
+/// Whether `charger_use` takes a click (read on either side, the client's prediction): every click not sneaking.
+pub(crate) fn charger_takes(host: &dyn Host, click: &BlockClick<'_>) -> bool {
+    !sneaking(host, click.player)
 }
 
 /// ChargerBlockEntity.doWork, every 10 ticks (TickRates.Charger): a powered item charges from the buffer, then the
@@ -400,7 +405,7 @@ fn with_transforms<R>(host: &dyn Host, f: impl FnOnce(&[Transform]) -> R) -> R {
 /// The fluid tag the block at `p` counts as (water, or a waterlogged block; lava).
 pub(crate) fn fluid_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<&'static str> {
     let b = crate::net::block_id(host, level, p);
-    if b == "minecraft:water" || b == "minecraft:bubble_column" || level.block_property(host, p, "waterlogged").as_deref() == Some("true") {
+    if b == "minecraft:water" || b == "minecraft:bubble_column" || level.block_property(host, p, "waterlogged").map(str::to_owned).as_deref() == Some("true") {
         Some("minecraft:water")
     } else if b == "minecraft:lava" {
         Some("minecraft:lava")
@@ -413,17 +418,36 @@ pub(crate) fn fluid_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<&'sta
 /// 60 ticks tries it with what lies within a block of it; the others are used up one each, the result appears.
 /// `ticks`: how many ticks this call stands for (1 from the entity's own tick, 5 from the scan).
 pub(crate) fn item_entity_tick(host: &mut dyn ServerHost, dimension: &str, id: u32, ticks: u32) {
-    if id % 40 == 0 {
-        debug(&format!("transform: item tick {id} found {}", host.entity(id).is_some()));
+    // Most items start no recipe: one that doesn't is looked at again 20 of its ticks later (an entity id is unique
+    // across levels), so a lying item costs a map lookup a tick, not a read of the game's entity.
+    static SKIP: Mutex<Option<HashMap<u32, u8>>> = Mutex::new(None);
+    {
+        let mut skip = SKIP.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = skip.get_or_insert_with(HashMap::new);
+        if let Some(n) = skip.get_mut(&id) {
+            if *n > 1 {
+                *n -= 1;
+                return;
+            }
+            skip.remove(&id);
+        }
     }
     let Some(entity) = host.entity(id) else { return };
     let item = ItemEntityRef::new(entity);
-    let Some(stack) = item.stack_owned(&*host) else { return };
-    let name = sid(&stack).to_owned();
-    let starts = with_transforms(&*host, |all| all.iter().any(|t| t.fluid.is_some() && t.ingredients.first().is_some_and(|i| i.contains(&name))));
-    if !starts {
+    // Read in place (no copy of the stack, no name owned).
+    let Some(key) = item.with_stack(&*host, |v| v.item()) else { return };
+    let item_id = crate::cells::key_id(key);
+    if !with_transforms(&*host, |all| all.iter().any(|t| t.fluid.is_some() && t.ingredients.first().is_some_and(|i| i.contains(item_id)))) {
+        let mut skip = SKIP.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = skip.get_or_insert_with(HashMap::new);
+        if skip.len() > 8192 {
+            skip.clear();
+        }
+        skip.insert(id, 20);
         return;
     }
+    let Some(stack) = item.stack_owned(&*host) else { return };
+    let name = sid(&stack).to_owned();
     if id % 20 == 0 {
         debug(&format!("transform: candidate {name}"));
     }
@@ -510,7 +534,7 @@ fn try_transform(host: &mut dyn ServerHost, level: LevelRef, fluid: Option<&str>
         if s.count() <= 1 {
             let _ = e.discard(host);
         } else if let Some(less) = with_count(s, s.count() - 1) {
-            let _ = ItemEntityRef::new(*e).set_stack(host, less);
+            let _ = ItemEntityRef::new(*e).set_stack(host, Some(less));
         }
     }
     if let Some(out) = new_stack(&*host, &result, count).map(crate::qnb::with_frequency) {
@@ -582,7 +606,7 @@ pub(crate) fn entropy_apply(host: &mut dyn ServerHost, level: LevelRef, click_po
         let mut name = here_id.clone();
         if name == "minecraft:water" || name == "minecraft:lava" {
             // A source is the fluid's id; anything else its flowing form.
-            if level.block_property(&*host, pos, "level").as_deref() != Some("0") {
+            if level.block_property(&*host, pos, "level").map(str::to_owned).as_deref() != Some("0") {
                 name = name.replace("minecraft:", "minecraft:flowing_");
             }
         }
@@ -619,14 +643,23 @@ pub(crate) struct ChargerBlock;
 
 #[mod_api::sunrise_part]
 impl BlockPart for ChargerBlock {
-    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
-        // An item the charger doesn't take goes on to its own use (ChargerBlock.useItemOn's PASS): a crank or any block
-        // is placed against the charger, as in AE2. Without an answer the beacon template's default would end the click.
+    fn use_item_on(&self, side: HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
+        // The client answers as the server will (`charger_takes`), so a taken click never predicts the held block.
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(crate::devices::predict_use(&*h, event.click)),
+        };
+        // Sneaking passes to the held item (a crank or block is placed against it); never the beacon template's use.
         Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 
-    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
-        charger_use(host, event.click)
+    fn use_without_item(&self, side: HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
+        let host = match side {
+            HostSide::Server(h) => h,
+            HostSide::Client(h) => return Some(crate::devices::predict_use(&*h, event.click)),
+        };
+        // Never the beacon template's use: nothing to give back or take passes.
+        Some(charger_use(host, event.click).unwrap_or(InteractionResult::Pass))
     }
 }
 

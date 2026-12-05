@@ -34,6 +34,16 @@ ID = "ae2"
 BE_TEMPLATES = ("minecraft:beacon", "minecraft:barrel", "minecraft:shulker_box", "minecraft:skeleton_skull")
 
 
+# This port's own GUI lines, with no AE2 key (en_us only; other languages fall back to it).
+PORT_LANG = {
+    "gui.ae2.sunrise.CondenserNeedsComponent": "Needs a bigger storage component",
+    "gui.ae2.sunrise.CpuInfo": "%1$s: %2$s bytes, %3$s co-processors",
+    "gui.ae2.sunrise.NotFormed": "Not formed",
+    "gui.ae2.sunrise.StallMachines": "Waiting for machines",
+    "gui.ae2.sunrise.StallNoPower": "No power",
+    "gui.ae2.sunrise.Stalled": "Stalled",
+}
+
 def fix_shapes(table):
     if isinstance(table, dict) and "property" in table:
         table = dict(table)
@@ -42,16 +52,21 @@ def fix_shapes(table):
 
 
 def CELL_ITEM(name):
-    return name.startswith(("item_storage_cell_", "fluid_storage_cell_"))
+    return name.startswith(("item_storage_cell_", "fluid_storage_cell_", "portable_item_cell_", "portable_fluid_cell_"))
 
 
-def cell_tint(data):
-    """The cell's light (tint 1) from the `ae2:cell_status` tint source."""
+def cell_tint(data, cell):
+    """An item's tints as 26.3 reads them. A cell's light (tint 1) from the `ae2:cell_status` tint source
+    (StorageCellItem's and AbstractPortableCell's colour handlers: CellState.getStateColor). A `minecraft:dye` default
+    (a portable cell's housing, AbstractPortableCell.getColor; the memory card's pins, MemoryCardItem.getColor) is ARGB
+    in 26.3: the content's plain RGB default has alpha 0, which leaves that layer unseen, so it is made opaque."""
     model = json.loads(data)
     for tint in model.get("model", {}).get("tints", []):
-        if tint.get("type") == "minecraft:custom_model_data":
+        if cell and tint.get("type") == "minecraft:custom_model_data":
             tint.clear()
             tint.update({"type": "ae2:cell_status", "default": 65280})
+        elif tint.get("type") == "minecraft:dye" and 0 <= tint.get("default", -1) <= 0xFFFFFF:
+            tint["default"] = (0xFF000000 | tint["default"]) - (1 << 32)
     return (json.dumps(model, indent=2) + "\n").encode()
 
 
@@ -141,6 +156,71 @@ def dump_json(obj):
     return (json.dumps(obj, indent=2) + "\n").encode()
 
 
+# Java's EnergyCellBlock (glassProps: MapColor.NONE, glass sounds; `fullness` 0..4), CreativeEnergyCellBlock (glassProps,
+# no state) and EnergyAcceptorBlock (metalProps, no state) have no container and no orientation: a plain full block
+# template, not the barrel's `facing`/`open` and its menu. AE2's block entity type is still theirs (BE_BLOCKS).
+ENERGY_BLOCKS = {
+    "energy_cell": ("minecraft:glass", True),
+    "dense_energy_cell": ("minecraft:glass", True),
+    "creative_energy_cell": ("minecraft:glass", False),
+    "energy_acceptor": ("minecraft:iron_block", False),
+}
+ENERGY_TEMPLATE = "minecraft:iron_block"
+
+
+def energy_block(name, decl):
+    """`name`'s declaration and blockstate as Java's (the content's are barrel-templated, with `stage`)."""
+    sounds, fullness = ENERGY_BLOCKS[name]
+    decl = {
+        "template": ENERGY_TEMPLATE,
+        "properties": {"hardness": 2.2, "sounds": sounds, "explosion_resistance": 11.0, "requires_tool": False},
+    }
+    if sounds == "minecraft:glass":
+        decl["properties"]["map_color"] = 0
+    if fullness:
+        decl["state_properties"] = {"fullness": {"type": "enum", "values": [str(i) for i in range(5)]}}
+        decl["default_state"] = {"fullness": "0"}
+        variants = {f"fullness={i}": {"model": f"{ID}:block/{name}_{i}"} for i in range(5)}
+    else:
+        variants = {"": {"model": f"{ID}:block/{name}"}}
+    return decl, dump_json({"variants": variants})
+
+
+# AE2's unsupported developer tools (appeng.debug; AEBlocks / AEItems "DEBUG"): always registered; the creative tab
+# (and so JEI) lists them only with `unsupportedDeveloperTools` on (src/dev_tools.rs adds them to the tab). Blocks:
+# metalProps on AE2's own block entity (a barrel template, as the energy acceptor); items: a plain item.
+DEBUG_BLOCKS = ("debug_item_gen", "debug_chunk_loader", "debug_phantom_node", "debug_cube_gen", "debug_energy_gen")
+DEBUG_ITEMS = ("debug_eraser", "debug_meteorite_placer", "debug_card", "debug_replicator_card")
+
+
+def debug_tools(out):
+    """The developer tools' declarations, blockstates, item definitions and loot (AE2's generated files, in 26.3's
+    forms; the content already has their models and AE2's lang)."""
+    def item_def(model):
+        return dump_json({"model": {"type": "minecraft:model", "model": model}})
+    for name in DEBUG_BLOCKS:
+        out[f"data/{ID}/sunrise/block/{name}.json"] = json.dumps({
+            "template": "minecraft:barrel",
+            "properties": {"hardness": 2.2, "sounds": "minecraft:iron_block", "explosion_resistance": 11.0},
+            "components": {"!minecraft:cooking_fuel": {}},
+        }, indent=2).encode()
+        out[f"assets/{ID}/blockstates/{name}.json"] = dump_json({"variants": {"": {"model": f"{ID}:block/{name}"}}})
+        out[f"assets/{ID}/items/{name}.json"] = item_def(f"{ID}:block/{name}")
+        out[f"data/{ID}/loot_table/blocks/{name}.json"] = dump_json({"type": "minecraft:block", "pools": [{
+            "bonus_rolls": 0, "entries": [{"type": "minecraft:item", "name": f"{ID}:{name}"}], "rolls": 1,
+            "condition": {"type": "minecraft:survives_explosion"}}]})
+    for name in DEBUG_ITEMS:
+        out[f"data/{ID}/sunrise/item/{name}.json"] = json.dumps({"template": "minecraft:paper"}, indent=2).encode()
+        out[f"assets/{ID}/items/{name}.json"] = item_def(f"{ID}:item/{name}")
+    # Mined with a pickaxe, as AE2's `mineable/pickaxe` tag lists them.
+    tag = "data/minecraft/tags/block/mineable/pickaxe.json"
+    if tag in out:
+        t = json.loads(out[tag])
+        t["values"] += [f"{ID}:{n}" for n in DEBUG_BLOCKS if f"{ID}:{n}" not in t["values"]]
+        out[tag] = dump_json(t)
+    return [(n, "minecraft:barrel") for n in DEBUG_BLOCKS]
+
+
 def main(source):
     files = {}
     for tree in ("assets", "data"):
@@ -153,6 +233,7 @@ def main(source):
                     files[rel] = f.read()
     out = {}
     be_blocks = []
+    energy_states = {}
     for rel, data in files.items():
         if rel.startswith(f"data/{ID}/ae2guide/"):
             rel = rel.replace(f"data/{ID}/ae2guide/", f"assets/{ID}/ae2guide/", 1)
@@ -186,20 +267,42 @@ def main(source):
                 decl.setdefault("properties", {}).update({"light": 0, "sounds": "minecraft:shulker_box", "explosion_resistance": 2.0})
                 decl.setdefault("state_properties", {})["facing"] = {"type": "enum", "values": ["down", "up", "north", "south", "west", "east"]}
                 decl.setdefault("default_state", {})["facing"] = "up"
+            name = os.path.basename(rel)[:-5]
+            # W1: the cable bus's shape and light twins of worlds saved before the single `ae2:cable_bus` are only
+            # converted (bus.rs `migrate`): no shapes of their own (they stand for a tick at most), no item.
+            if name.startswith(("hz_fcb", "hz_fcl")):
+                decl.pop("shapes", None)
+            # W2: paint's light is its state, as PaintSplotchesBlock.LIGHT_LEVEL (0, 12 for one lumen splotch, 15 for
+            # two or more), not the `hz_paint_lit*` twins (converted by bus.rs `migrate`).
+            if name == "paint":
+                decl.setdefault("state_properties", {})["light_level"] = {"type": "enum", "values": ["0", "1", "2"]}
+                decl.setdefault("default_state", {})["light_level"] = "0"
+                decl["state_light"] = {"properties": ["light_level"], "values": {"0": 0, "1": 12, "2": 15}, "default": 0}
+            # W2: an illuminated panel's own block lights while powered (AbstractPanelPart: 15), not by a lit twin.
+            if name in ("monitor", "semi_dark_monitor", "dark_monitor"):
+                decl["state_light"] = {"properties": ["powered"], "values": {"false": 0, "true": 15}, "default": 0}
             if make_cables.is_cable_block(os.path.basename(rel)[:-5]):
                 make_cables.add_core_state(decl)
-            if decl.get("template") in BE_TEMPLATES:
+                # W1: a cable is an item, as Java's ColoredPartItem (no block): it places `ae2:cable_bus` (bus.rs
+                # `place_cable`). The old block stays, item-less and hidden, for worlds saved before (bus.rs migration).
+                decl["item"] = False
+                out[f"data/{ID}/sunrise/item/{os.path.basename(rel)}"] = dump_json({"template": "minecraft:paper"})
+            if name in ENERGY_BLOCKS:
+                decl, energy_states[name] = energy_block(name, decl)
+                be_blocks.append((name, decl["template"]))
+            elif decl.get("template") in BE_TEMPLATES:
                 be_blocks.append((os.path.basename(rel)[:-5], decl["template"]))
             data = json.dumps(decl, indent=2).encode()
-        if rel.startswith(f"assets/{ID}/items/") and CELL_ITEM(os.path.basename(rel)):
-            data = cell_tint(data)
+        if rel.startswith(f"assets/{ID}/items/") and (CELL_ITEM(os.path.basename(rel)) or b"minecraft:dye" in data):
+            data = cell_tint(data, CELL_ITEM(os.path.basename(rel)))
         out[rel] = data
-    # The stand-in a terminal's shift-click leaves when the whole stack went into the network (storage.rs MOVED).
-    out[f"data/{ID}/sunrise/item/hz_moved.json"] = (json.dumps({"template": "minecraft:barrier", "max_stack_size": 1}, indent=2) + "\n").encode()
+    for name, states in energy_states.items():
+        out[f"assets/{ID}/blockstates/{name}.json"] = states
     lang = f"assets/{ID}/lang/en_us.json"
     if lang in out:
         table = json.loads(out[lang].decode("utf-8", "replace"))
-        table["item.ae2.hz_moved"] = "Moved"
+        # This port's own screen lines (craft_screens.rs, condenser.rs), in English only.
+        table.update(PORT_LANG)
         out[lang] = json.dumps(table, indent=2, ensure_ascii=False).encode()
     # The cables as AE2 bakes them (the content's `hz_cable` models had a core in every straight run and end caps).
     make_cables.write(out)
@@ -209,6 +312,16 @@ def main(source):
         for n in names:
             full = os.path.join(dirpath, n)
             out[sunrise_path(os.path.relpath(full, over).replace(os.sep, "/"))] = open(full, "rb").read()
+    # The developer tools (their textures are in tools/overrides/).
+    be_blocks += debug_tools(out)
+    # W1: Java's single `ae2:cable_bus` (tools/overrides/.../block/cable_bus.json) is mined with a pickaxe, as Java's
+    # mineable/pickaxe lists it.
+    pick = f"data/minecraft/tags/block/mineable/pickaxe.json"
+    if pick in out:
+        tag = json.loads(out[pick])
+        if f"{ID}:cable_bus" not in tag["values"]:
+            tag["values"] = sorted(tag["values"] + [f"{ID}:cable_bus"])
+        out[pick] = dump_json(tag)
     # fixG: the back-lying parts' front-mounted states.
     for name in FRONT_MOUNTED:
         bs, decl = f"assets/{ID}/blockstates/{name}.json", f"data/{ID}/sunrise/block/{name}.json"
@@ -241,7 +354,8 @@ def main(source):
     lines = [
         "// Written by tools/make_fork_content.py from the content's block declarations: don't edit.",
         "",
-        "/// Every AE2 block whose template has a vanilla block entity, and that template.",
+        "/// Every AE2 block with a block entity type of its own (a template with a vanilla block entity, or an energy",
+        "/// block's plain one), and that template.",
         "pub(crate) const BE_BLOCKS: &[(&str, &str)] = &[",
     ]
     lines += [f"    ({json.dumps(n)}, {json.dumps(t)})," for n, t in be_blocks]

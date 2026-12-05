@@ -120,7 +120,7 @@ pub(crate) fn spawn_primed(host: &mut dyn ServerHost, at: [f64; 3], fuse: i32) {
     let mut state = Compound::new();
     state.insert(java("Name"), Tag::String(java(TINY_TNT)));
     nbt.insert(java("block_state"), Tag::Compound(state));
-    let id = host.summon(dim, "minecraft:tnt", at, nbt);
+    let id = here(&*host).and_then(|l| l.summon(host, "minecraft:tnt", at, nbt).ok().flatten()).map(EntityRef::id);
     debug(&format!(
         "tiny_tnt: summon at {at:?} in {dim} fuse {fuse} -> {id:?} (entity found {})",
         id.is_some_and(|id| host.entity(id).is_some())
@@ -200,6 +200,21 @@ pub(crate) fn blasted(host: &mut dyn ServerHost, blocks: &mut Vec<Pos>) {
 }
 
 /// The end of the level's tick: blocks lit become primed; primed ones in water go out.
+/// After a reload the list is empty: a primed TNT entity with the tag is taken up again on its own tick (the entity
+/// tick names its type, so the other entities cost one comparison; a full scan every second cost a millisecond).
+pub(crate) fn tnt_ticked(host: &mut dyn ServerHost, dim: &str, id: u32) {
+    if with_state(|s| s.lit.contains_key(&(dim.to_owned(), id))) {
+        return;
+    }
+    let Some(e) = host.entity(id) else { return };
+    if e.tags(&*host).is_some_and(|t| t.contains(TAG)) {
+        let at = e.position(&*host).unwrap_or([0.0; 3]);
+        with_state(|s| {
+            s.lit.entry((dim.to_owned(), id)).or_insert(Lit { at, fuse: FUSE });
+        });
+    }
+}
+
 pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
     let dim = host.dimension();
     let primes: Vec<(Pos, i32)> = with_state(|s| {
@@ -228,20 +243,6 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
             ],
             fuse,
         );
-    }
-    // After a reload the list is empty: the level's primed TNT with the tag, every second.
-    let tick = crate::net::with_net(dim, |n| n.tick);
-    if tick % 20 == 0 {
-        for e in level.all_entities_owned(&*host).unwrap_or_default() {
-            if e.tags(&*host).is_some_and(|t| t.contains(TAG)) {
-                let at = e.position(&*host).unwrap_or([0.0; 3]);
-                with_state(|s| {
-                    s.lit
-                        .entry((dim.to_owned(), e.id()))
-                        .or_insert(Lit { at, fuse: FUSE });
-                });
-            }
-        }
     }
     let lit: Vec<(u32, Lit)> = with_state(|s| {
         s.lit
@@ -325,7 +326,7 @@ pub(crate) fn explosion_start(host: &mut dyn ServerHost, ex: &ExplosionStart<'_>
             .filter(|((d, _), _)| d == dim)
             .map(|((_, id), l)| (*id, l.at))
             .collect();
-        let found = ours(ex.source, ex.radius, ex.center, &candidates);
+        let found = ours(ex.source.map(EntityRef::id), ex.radius, ex.center, &candidates);
         if let Some(id) = found {
             s.lit.remove(&(dim.to_owned(), id));
         }

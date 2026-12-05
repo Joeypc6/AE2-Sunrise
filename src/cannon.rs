@@ -195,8 +195,12 @@ fn trace(
         })
         .min_by(|a, b| a.distance.total_cmp(&b.distance));
     let block = level
-        .clip(host, from, to, ClipBlock::Collider, ClipFluid::None)
-        .filter(|c| !c.miss)
+        .clip(host, from, to, ClipBlock::Collider, ClipFluid::None, CollisionContext::Empty)
+        .ok()
+        .and_then(|o| match o {
+            ClipOutcome::Hit(c) if !c.miss => Some(c),
+            _ => None,
+        })
         .map(|c| (c, dist(from, c.location)));
     debug(&format!(
         "cannon: nearest entity {:?} block {:?}",
@@ -329,7 +333,7 @@ fn standard_shot(
                     && may_change(&*host, player, pos, c.face, None)
                 {
                     // Level.destroyBlock(pos, true): its drops, then air.
-                    if matches!(level.destroy_block(host, pos, true, None, false), Ok(_)) {
+                    if matches!(level.destroy_block(host, pos, true, None, None, false), Ok(Some(_))) {
                         destroyed = true;
                         penetration = left;
                     }

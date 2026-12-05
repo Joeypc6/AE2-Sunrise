@@ -120,7 +120,7 @@ fn found(host: &dyn ClientHost) -> (Vec<(String, String)>, &'static str, usize) 
             let path = format!("ae2:items/{}.json", model.trim_start_matches("ae2:"));
             Identifier::parse(&path)
                 .ok()
-                .is_some_and(|p| host.resource(PackType::ClientResources, &p).is_some())
+                .is_some_and(|p| matches!(host.open_resource(PackType::ClientResources, &p), Ok(Some(_))))
         })
         .map(|id| {
             let c = facade_components(&id);
