@@ -628,6 +628,7 @@ impl Hooks for Mod {
         {
             let _perf = crate::perf::span(crate::perf::K::Geometry);
             bus::draw_outline(host, event.draw);
+            bus::draw_placement_preview(host, event.draw);
             // [blocks] The spatial anchors' overlay.
             anchor::draw_overlay(host, event.draw);
         }

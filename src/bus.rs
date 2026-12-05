@@ -990,7 +990,7 @@ pub(crate) fn update_tag(nbt: &Compound) -> Compound {
 /// way (a block of its own beside).
 /// Where `place` puts a part or facade (read on either side): not sneaking, on a cable bus's clicked side that is free
 /// for it (a facade needs no facade there, a part no part). The cell as it is, the side, and a facade's block.
-fn place_target(host: &dyn Host, level: LevelRef, stack: &ItemStack, click: &BlockClick<'_>) -> Option<(Cell, usize, Option<String>)> {
+fn place_target(host: &dyn Host, level: LevelRef, stack: &ItemStack, click: &BlockClick<'_>) -> Option<(Pos, Cell, usize, Option<String>)> {
     if sneaking(host, click.player) {
         return None;
     }
@@ -1005,21 +1005,27 @@ fn place_target(host: &dyn Host, level: LevelRef, stack: &ItemStack, click: &Blo
     if facade.is_none() && !hostable(item) {
         return None;
     }
-    let pos = click.pos;
     let side = side_of(click.hit.face)?;
-    let id = level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).unwrap_or_default();
-    // A cable bus (a twin not converted yet waits for its conversion: `migrate`).
-    if id != CABLE_BUS {
-        return None;
+    // A cable bus's side free for it (a twin not converted yet waits for its conversion: `migrate`); a click on a
+    // part's own face or a facade finds that side taken (a facade only needs no facade there).
+    let free_on = |pos: Pos, side: usize| -> Option<Cell> {
+        let id = level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned)).unwrap_or_default();
+        if id != CABLE_BUS {
+            return None;
+        }
+        let c = cell(host, level, pos)?;
+        let taken = if facade.is_some() { c.facades[side].is_some() } else { c.parts[side].is_some() };
+        (!taken).then_some(c)
+    };
+    // PartPlacement.getPartPlacement: the clicked block's side, else the side of the block in front that faces it.
+    let pos = click.pos;
+    if let Some(c) = free_on(pos, side) {
+        return Some((pos, c, side, facade));
     }
-    let c = cell(host, level, pos)?;
-    // A click on a part's own face or a facade: that side is taken (a facade only needs no facade there).
-    match &facade {
-        Some(_) if c.facades[side].is_some() => return None,
-        None if c.parts[side].is_some() => return None,
-        _ => {}
-    }
-    Some((c, side, facade))
+    let f = click.hit.face;
+    let front = [pos[0] + f[0], pos[1] + f[1], pos[2] + f[2]];
+    let c = free_on(front, side ^ 1)?;
+    Some((front, c, side ^ 1, facade))
 }
 
 /// The client's answer to a part or facade used on a block (`place`'s, read only): taken where the server places it,
@@ -1033,9 +1039,8 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
     let level = here(&*host)?;
     let player = host.player(click.player)?;
     let e = player.entity();
-    let (mut c, side, facade) = place_target(&*host, level, stack, click)?;
+    let (pos, mut c, side, facade) = place_target(&*host, level, stack, click)?;
     let item = crate::cells::sid(stack).to_owned();
-    let pos = click.pos;
     match &facade {
         Some(f) => c.facades[side] = Some(f.clone()),
         None => c.parts[side] = Some(item.clone()),
@@ -2403,6 +2408,73 @@ pub(crate) fn draw_outline(host: &dyn ClientHost, draw: &mut dyn WorldDrawContex
         let c = [[x, y, z], [x1, y, z], [x1, y, z1], [x, y, z1], [x, y1, z], [x1, y1, z], [x1, y1, z1], [x, y1, z1]];
         for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
             lines.push(WorldLine::new(c[i], c[j], 0x6600_0000, 2.0, WorldDepth::Tested));
+        }
+    }
+    let _ = draw.lines(&lines);
+}
+
+/// RenderBlockOutlineHook.showPartPlacementPreview / showFacadePlacementPreview (`showPlacementPreview`): with a part
+/// or a facade in the main hand, the boxes it would have where using it puts it (`place_target`'s rule: the aimed
+/// cable bus's side when free and not sneaking; otherwise a part's own block in the replaceable spot in front, on its
+/// side toward the aimed block). Drawn as Java's renderBoxes draws a preview: white lines at alpha 0.6 (an aimed
+/// part's outline is black at 0.4).
+pub(crate) fn draw_placement_preview(host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
+    if !crate::config::config().show_placement_preview {
+        return;
+    }
+    let Some(player) = host.local_player() else { return };
+    let e = player.entity();
+    let Some(stack) = LivingRef::new(e).hand_item_owned(host, Hand::Main) else { return };
+    let item = crate::cells::sid(&stack);
+    let facade = item == "ae2:facade";
+    if !facade && !hostable(item) {
+        return;
+    }
+    let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else { return };
+    let pos = [pos.x, pos.y, pos.z];
+    let Some(side) = side_of(hit.face) else { return };
+    let sneaking = e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false);
+    let on_bus = DRAWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|t| t.get(&pos).map(|d| if facade { d.cell.facades[side].is_none() } else { d.cell.parts[side].is_none() }));
+    let at = [pos[0] + hit.face[0], pos[1] + hit.face[1], pos[2] + hit.face[2]];
+    let free_on = |p: Pos, s: usize| {
+        DRAWN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|t| t.get(&p).map(|d| if facade { d.cell.facades[s].is_none() } else { d.cell.parts[s].is_none() }))
+            .unwrap_or(false)
+    };
+    let target = if sneaking {
+        None
+    } else if on_bus == Some(true) {
+        Some((pos, side))
+    } else if free_on(at, side ^ 1) {
+        // The cable bus in front, on its side toward the aimed block.
+        Some((at, side ^ 1))
+    } else {
+        None
+    };
+    // A part's own block, against the aimed block (`part_placement`), in a replaceable spot in front.
+    let target = target.or_else(|| {
+        if facade {
+            return None;
+        }
+        let free = host.level(host.dimension()).and_then(|l| l.block_state(host, at)).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
+        free.then_some((at, side ^ 1))
+    });
+    let Some((at, s)) = target else { return };
+    let boxes = if facade { vec![facade_box(s)] } else { part_boxes(item, s) };
+    let o = at.map(f64::from);
+    let mut lines = Vec::new();
+    for b in boxes {
+        let (x, y, z, x1, y1, z1) = (b[0] + o[0], b[1] + o[1], b[2] + o[2], b[3] + o[0], b[4] + o[1], b[5] + o[2]);
+        let c = [[x, y, z], [x1, y, z], [x1, y, z1], [x, y, z1], [x, y1, z], [x1, y1, z], [x1, y1, z1], [x, y1, z1]];
+        for (i, j) in [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            lines.push(WorldLine::new(c[i], c[j], 0x99FF_FFFF, 2.0, WorldDepth::Tested));
         }
     }
     let _ = draw.lines(&lines);
