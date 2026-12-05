@@ -2,19 +2,19 @@
 
 Audited 2026-12-05 against Applied Energistics 2 15.4.12 (the Fabric jar), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 91%** (397 of 434 rows are Same).
+**Parity: 91%** (394 of 434 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 397 |
+| Same | 394 |
 | Differs | 5 |
 | Missing | 2 |
 | Engine-blocked | 1 |
-| Untested | 29 |
+| Untested | 32 |
 
 Statuses: **Same** works as in Java, from code and a recorded test. **Differs** works, but not quite as Java. **Missing** is not there. **Engine-blocked** needs something Sunrise doesn't offer yet. **Untested** is ported but has no recorded test, or changed since its last test.
 
-Evidence: the in-game stage tests (content, network, storage, buses, crafting, spatial, planes, tools, world) and the in-game rounds of 2026-11-26 to 2026-11-28 ran on earlier builds of this code. The Linux VM tests of 2026-12-05 ran on the 814d486 build. Block and item rows were matched id by id against the jar.
+Evidence: the in-game stage tests (content, network, storage, buses, crafting, spatial, planes, tools, world) and the in-game rounds of 2026-11-26 to 2026-11-28 ran on earlier builds of this code. Linux VM runs are not counted as evidence; in-game tests count only on the Windows PC. Block and item rows were matched id by id against the jar.
 
 
 ## Block
@@ -404,11 +404,11 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Cable colours and the colour applicator recolouring cables | Same | Stage 2 and 8 tests |
 | Cable bus: parts and facades share one block, each with its own hit box and menu | Same | Stage 8 test; in-game rounds 3 and 4 (2026-11-27) |
 | Facades of any full block | Same | Stage 8 test |
-| Parts and facades placed onto a cable bus from the block beside it (PartPlacement) | Same | Fixed 2026-12-05 (`e5c9d58`); Linux VM test: an import bus used on the floor under a cable goes onto its down side |
+| Parts and facades placed onto a cable bus from the block beside it (PartPlacement) | Untested | Fixed 2026-12-05 (`e5c9d58`); passed a Linux VM run, not yet tested on the PC |
 | Quantum network bridge | Untested | Ported (test plot `simple_qnb_link`); no test run recorded |
 | P2P tunnels: ME, item, fluid, FE, redstone, light | Same | Stage 4 test |
 | Memory card copying settings between parts and tunnels | Same | Stage 7 bus checks |
-| Idle devices sleep until they have work (TickRates) | Same | Linux VM test 2026-12-05: import bus to storage bus transfer, sleep and wake |
+| Idle devices sleep until they have work (TickRates) | Untested | Transfer, sleep and wake passed on the PC with the core-only Dev 814d486 diagnostic (2026-12-03) on an earlier scheduler build; the current one only on a Linux VM run |
 | Helper blocks `ae2:hz_*` registered for worlds saved before the single cable block | Differs | Extra ids Java doesn't have; about 113,000 block states and slower loading |
 
 ## Storage
@@ -420,12 +420,12 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Upgrade cards in cells (partition, fuzzy, inverter, equal distribution, void) | Same | Cell workbench stage 4 test |
 | Portable item and fluid cells (item menus) | Untested | Reworked as item menus after the last test round |
 | ME IO port | Untested | Ported; no test recorded |
-| Storage bus (external inventories, priority, filters) | Same | Stage 4 test; Linux VM test 2026-12-05 |
+| Storage bus (external inventories, priority, filters) | Same | Stage 4 test |
 | Import and export buses with speed, capacity, fuzzy, redstone and crafting cards | Same | Stage 4 test (crafting card: untested) |
 | ME interface (stocking items and fluids) | Same | Stage 4 test |
 | Level emitter | Same | Stage 4 test |
 | Energy level emitter | Untested | Ported; no test recorded |
-| Formation plane (fake player use, facing, components) | Differs | Stage 7 test; when its owner is online it acts as AE2's default fake player (Sunrise makes no fake player with an online player's UUID) |
+| Formation plane (fake player use, facing, components) | Differs | Stage 7 test; when its owner is online it acts as AE2's default fake player (Sunrise makes no fake player with an online player's UUID). Up and down planes may turn signs, banners and skulls differently: fixed on Sunrise main ([sunrise#7562](https://github.com/sunrise-org/sunrise/issues/7562)), in no Dev build yet |
 | Annihilation plane (enchantments, fluids, waterlogged blocks) | Same | Stage 7 planes test |
 | Toggle buses and quartz fiber | Untested | Ported; no test recorded |
 | Condenser (matter balls, singularities) | Untested | Ported; no test recorded |
@@ -443,7 +443,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Fluids drawn in screens (pattern outputs, gauges) | Untested | Sunrise's native fluid sprites since the 814d486 rebase; not tested in game yet |
 | Terminal client options (style saved, margin, large font, coloured crafting status) | Untested | Ported; no test recorded |
 | Network tool and its network status screen | Same | Stage 7 tool test |
-| Part and facade placement preview (`showPlacementPreview`) | Same | Added 2026-12-05; Linux VM test 2026-12-05: Java's white preview boxes on a cable's free side and on a floor spot, and the part placed where shown |
+| Part and facade placement preview (`showPlacementPreview`) | Untested | Added 2026-12-05 (`e5c9d58`); passed a Linux VM run, not yet tested on the PC |
 
 ## Autocrafting
 
@@ -476,7 +476,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Tiny TNT | Untested | Ported; no test recorded |
 | Cutting knife and name press | Untested | Ported; no test recorded |
 | Crank, light detector, quartz fixture (sparks) | Untested | Ported; no test recorded |
-| Spatial IO port, pylons and the spatial storage dimension | Engine-blocked | Regions move over a few ticks, not one; a plot's entities move only once the spatial level is active ([sunrise#6121](https://github.com/sunrise-org/sunrise/issues/6121)). Linux VM test 2026-12-05: first transition within 5 ticks |
+| Spatial IO port, pylons and the spatial storage dimension | Engine-blocked | Regions move over a few ticks, not one; a plot's entities move only once the spatial level is active ([sunrise#6121](https://github.com/sunrise-org/sunrise/issues/6121): fixed on Sunrise main, in no Dev build yet) |
 | Spatial anchor | Untested | Powered look tested (stage 7 looks); chunk loading not tested |
 | Advancements | Untested | Ported; no test recorded |
 
