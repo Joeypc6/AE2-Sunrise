@@ -23,59 +23,57 @@ pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
 
 /// `key`'s name as the lang has it (items, fluids, a registered type's).
 pub fn key_name(host: &dyn ClientHost, key: &AeKey) -> String {
-    let _ = (host, key);
-    todo!("s0-seam-hosts: screens::key_name")
+    crate::screens::key_name(host, key)
 }
 
 /// Draws `key`'s 16×16 icon at `at`, with `label` (an amount) in AE2's slot font.
 pub fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, at: [f32; 2], label: Option<&str>) {
-    let _ = (host, d, key, at, label);
-    todo!("s0-seam-hosts: craft_screens::draw_key")
+    crate::craft_screens::draw_key(host, d, key, at, label);
 }
 
 /// StackSizeRenderer: `text` in a slot's lower right corner at `at` (the slot's top left), small or large font as the
 /// client's setting.
 pub fn slot_amount(d: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
-    let _ = (d, text, at);
-    todo!("s0-seam-hosts: craft_screens::slot_amount")
+    crate::craft_screens::slot_amount(d, text, at);
 }
 
 /// `text` cut with an ellipsis to fit `width`.
 pub fn fit_text(d: &dyn DrawContext, text: &str, width: f32) -> String {
-    let _ = (d, text, width);
-    todo!("s0-seam-hosts: screens::fit_text")
+    crate::screens::fit_text(d, text, width)
 }
 
 /// The lang's text for `key`, or `fallback`.
 pub fn translate(host: &dyn ClientHost, key: &str, fallback: &str) -> String {
-    let _ = (host, key, fallback);
-    todo!("s0-seam-hosts: screens::tr")
+    crate::screens::tr(host, key, fallback)
 }
 
 /// AE2's panel beside a screen of `width` for `slots` upgrade slots (UpgradesPanel), at the screen's origin `o`.
 pub fn side_panel(d: &mut dyn DrawContext, o: [f32; 2], width: f32, slots: usize) {
-    let _ = (d, o, width, slots);
-    todo!("s0-seam-hosts: screens::side_panel")
+    crate::screens::side_panel(d, o, width, slots);
 }
 
 /// A SettingToggleButton at `at` (from the origin `o`) showing the states.png icon at `icon`.
 pub fn state_button(d: &mut dyn DrawContext, o: [f32; 2], at: [f32; 2], icon: [f32; 2]) {
-    let _ = (d, o, at, icon);
-    todo!("s0-seam-hosts: screens::state_button")
+    crate::screens::state_button(d, o, at, icon);
 }
 
 /// AppEngSlot.mayPlace / getMaxStackSize for `stack` in `slot` of an AE2 menu or a registered host's menu: whether it
 /// may go there, and the most that may.
 pub fn slot_accepts(menu: &str, slot: usize, stack: &ItemStack) -> (bool, u32) {
-    let _ = (menu, slot, stack);
-    todo!("s0-seam-hosts: storage::slot_rules")
+    let mut may_place = true;
+    let mut max_stack = 64;
+    crate::storage::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    crate::parts::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    crate::autocraft::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    (may_place, max_stack)
 }
 
 /// MenuOpener.open: opens the screen of the AE2 host (or registered variant) at `pos` in the host's level for
 /// `player`; false when there is none or the player can't open it.
 pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos) -> bool {
-    let _ = (host, player, pos);
-    todo!("s0-seam-hosts: devices::open_block_menu")
+    let Some(level) = host.level(host.dimension()) else { return false };
+    let block = crate::net::block_id(&*host, level, pos);
+    crate::devices::open_block_menu(host, player, pos, &block, false, false)
 }
 
 // ---- Hook (s0-seam-hooks puts the calls in)
@@ -84,6 +82,20 @@ pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos
 /// parts' slot rules); None for any menu not registered.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn menu_base(menu: &str) -> Option<(&'static str, usize)> {
-    let _ = menu;
-    None
+    super::hosts::menu_base_of(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_registry_and_button_consts() {
+        assert_eq!(menu_base("unreg:menu"), None);
+        assert_eq!(menu_base("ae2:pattern_provider"), None);
+        assert_eq!(PROVIDER_BLOCKING, crate::autocraft::PP_BLOCKING);
+        assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
+        assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
+        assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+    }
 }
