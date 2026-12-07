@@ -15,6 +15,47 @@
 
 use super::{AeKey, ApiError, Pos};
 use mod_api::{Host, ServerHost};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+#[derive(Default)]
+struct CraftingState {
+    active: HashMap<u128, Requester>,
+    ended: HashMap<u128, bool>,
+    pending_ended: HashMap<Requester, Vec<(CraftingLink, JobState)>>,
+}
+
+static STATE: LazyLock<Mutex<CraftingState>> = LazyLock::new(Mutex::default);
+
+fn with_state<R>(f: impl FnOnce(&mut CraftingState) -> R) -> R {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut g)
+}
+
+fn map_request_error(msg: &str) -> ApiError {
+    if msg == "Network offline" {
+        ApiError::Offline
+    } else if msg == "not craftable" {
+        ApiError::NotCraftable
+    } else if msg == "already crafting" {
+        ApiError::AlreadyCrafting
+    } else if msg.starts_with("No CPU") || msg == "CPU gone" {
+        ApiError::NoCpu
+    } else if msg == "Missing ingredients" {
+        ApiError::MissingIngredients
+    } else {
+        ApiError::Invalid(msg.to_owned())
+    }
+}
+
+fn record_request(craft_id: u128, requester: Requester) -> CraftingLink {
+    let link = CraftingLink::from_id(craft_id);
+    with_state(|s| {
+        s.active.insert(craft_id, requester);
+        s.ended.remove(&craft_id);
+    });
+    link
+}
 
 /// A crafting job a mod asked for (ICraftingLink): its job id. Save it with `id` and make it again with `from_id`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,59 +96,132 @@ pub enum JobState {
 
 /// ICraftingService.isCraftable on the grid of `pos`: a pattern or an emitter set to "emit to craft" makes `key`.
 pub fn is_craftable(host: &dyn Host, pos: Pos, key: &AeKey) -> bool {
-    let _ = (host, pos, key);
-    todo!("s0-seam-storage: autocraft::craftables")
+    crate::autocraft::craftables(host.dimension(), pos).0.iter().any(|k| k == key)
 }
 
 /// ICraftingService.getCraftables: every key the grid of `pos` can make.
 pub fn craftables(host: &dyn Host, pos: Pos) -> Vec<AeKey> {
-    let _ = (host, pos);
-    todo!("s0-seam-storage: autocraft::craftables")
+    crate::autocraft::craftables(host.dimension(), pos).0
 }
 
 /// ICraftingService.isRequesting (`Some(key)`: a CPU of the grid waits for it) / isRequestingAny (`None`: any CPU of
 /// the grid has a job).
 pub fn is_requesting(host: &dyn Host, pos: Pos, key: Option<&AeKey>) -> bool {
-    let _ = (host, pos, key);
-    todo!("s0-seam-storage: autocraft::grid_waiting")
+    crate::autocraft::grid_waiting(host.dimension(), pos, key)
 }
 
 /// Asks the grid of `pos` to craft up to `amount` of `key` (CRAFT_LESS: as much as it can make now) for `requester`:
 /// the job's link and how much it will make. Refused with why (`NotOnGrid`, `Offline`, `NotCraftable`,
 /// `AlreadyCrafting`, `NoCpu`, `MissingIngredients`).
 pub fn request(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, requester: Requester) -> Result<(CraftingLink, i64), ApiError> {
-    let _ = (host, pos, key, amount, requester);
-    todo!("s0-seam-storage: autocraft::request_for_machine")
+    let (grid, online, _) = crate::net::device_state(host.dimension(), pos);
+    if grid.is_none() {
+        return Err(ApiError::NotOnGrid);
+    }
+    if !online {
+        return Err(ApiError::Offline);
+    }
+    if amount <= 0 {
+        return Err(ApiError::Invalid("amount must be positive".into()));
+    }
+    let (craft_id, qty) = crate::autocraft::request_for_machine(host, pos, key, amount).map_err(|e| map_request_error(&e))?;
+    Ok((record_request(craft_id, requester), qty))
 }
 
 /// Where the job of `link` stands.
 pub fn status(link: CraftingLink) -> JobState {
-    let _ = link;
-    todo!("s0-seam-storage: autocraft::job_progress + the ended table")
+    if let Some((remaining, total)) = crate::autocraft::job_progress(link.id()) {
+        return JobState::Running { remaining, total };
+    }
+    with_state(|s| match s.ended.get(&link.id()) {
+        Some(true) => JobState::Done,
+        Some(false) => JobState::Cancelled,
+        None => JobState::Unknown,
+    })
 }
 
 /// ICraftingLink.cancel: cancels the job (its CPU's items go back into the network). False when it isn't running.
 pub fn cancel(host: &mut dyn ServerHost, link: CraftingLink) -> bool {
-    let _ = (host, link);
-    todo!("s0-seam-storage: autocraft::cancel_job")
+    crate::autocraft::cancel_job(host, link.id())
 }
 
 /// ICraftingRequester.getRequestedJobs: the links `requester` asked for that haven't ended (this session).
 pub fn links_of(requester: Requester) -> Vec<CraftingLink> {
-    let _ = requester;
-    todo!("s0-seam-storage")
+    with_state(|s| {
+        let mut links: Vec<CraftingLink> = s
+            .active
+            .iter()
+            .filter_map(|(&id, &req)| (req == requester).then_some(CraftingLink::from_id(id)))
+            .collect();
+        links.sort();
+        links
+    })
 }
 
 /// ICraftingRequester.jobStateChange, polled: the links of `requester` that ended since the last call, with how
 /// (`Done` or `Cancelled`). Each end is answered once.
 pub fn take_ended(requester: Requester) -> Vec<(CraftingLink, JobState)> {
-    let _ = requester;
-    todo!("s0-seam-storage")
+    with_state(|s| s.pending_ended.remove(&requester).unwrap_or_default())
 }
 
 /// Hook (s0-seam-hooks calls it from `autocraft::run_cpus`, beside `craft_cards::job_ended`): a job ended, done or
 /// cancelled. With no request made through this module it does nothing.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn job_ended(craft_id: u128, done: bool) {
-    let _ = (craft_id, done);
+    with_state(|s| {
+        let Some(requester) = s.active.remove(&craft_id) else {
+            return;
+        };
+        s.ended.insert(craft_id, done);
+        let state = if done { JobState::Done } else { JobState::Cancelled };
+        s.pending_ended.entry(requester).or_default().push((CraftingLink::from_id(craft_id), state));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_job_ended_is_noop() {
+        let unknown_id = 0xDEAD_BEEF_CAFE_0001u128;
+        job_ended(unknown_id, true);
+        assert_eq!(status(CraftingLink::from_id(unknown_id)), JobState::Unknown);
+    }
+
+    #[test]
+    fn lifecycle_links_status_and_take_ended() {
+        let req = Requester { dimension: "minecraft:overworld", pos: [100, 64, 200] };
+        let id_done = 0x1111_0000_0000_0001u128;
+        let id_cancel = 0x1111_0000_0000_0002u128;
+
+        let link_done = record_request(id_done, req);
+        let link_cancel = record_request(id_cancel, req);
+        assert_eq!(links_of(req), vec![link_done, link_cancel]);
+        assert!(take_ended(req).is_empty());
+
+        job_ended(id_done, true);
+        assert_eq!(links_of(req), vec![link_cancel]);
+        assert_eq!(status(link_done), JobState::Done);
+        assert_eq!(take_ended(req), vec![(link_done, JobState::Done)]);
+        assert!(take_ended(req).is_empty());
+
+        job_ended(id_cancel, false);
+        assert!(links_of(req).is_empty());
+        assert_eq!(status(link_cancel), JobState::Cancelled);
+        assert_eq!(take_ended(req), vec![(link_cancel, JobState::Cancelled)]);
+        assert!(take_ended(req).is_empty());
+    }
+
+    #[test]
+    fn error_mapping_covers_machine_errors() {
+        assert_eq!(map_request_error("Network offline"), ApiError::Offline);
+        assert_eq!(map_request_error("not craftable"), ApiError::NotCraftable);
+        assert_eq!(map_request_error("already crafting"), ApiError::AlreadyCrafting);
+        assert_eq!(map_request_error("No CPU is free"), ApiError::NoCpu);
+        assert_eq!(map_request_error("No CPU is free and big enough"), ApiError::NoCpu);
+        assert_eq!(map_request_error("CPU gone"), ApiError::NoCpu);
+        assert_eq!(map_request_error("Missing ingredients"), ApiError::MissingIngredients);
+        assert_eq!(map_request_error("other"), ApiError::Invalid("other".into()));
+    }
 }

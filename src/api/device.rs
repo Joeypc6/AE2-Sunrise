@@ -51,18 +51,40 @@ impl DeviceNode {
 
 /// The device node at `pos` in the host's level is there this tick (call it from the block's server tick).
 pub fn report_device_node(host: &mut dyn ServerHost, pos: Pos, node: DeviceNode) {
-    let _ = (host, pos, node);
-    todo!("s0-seam-storage: net::report_device (added by s0-seam-hooks)")
+    crate::net::report_device(host.dimension(), pos, node);
 }
 
 /// The device node at `pos` is gone (its block broken or unloaded): it leaves the grid at once.
 pub fn remove_device_node(host: &mut dyn ServerHost, pos: Pos) {
-    let _ = (host, pos);
-    todo!("s0-seam-storage: net::remove_external")
+    crate::net::remove_external(host.dimension(), pos);
 }
 
 /// What the device at `pos` is to its grid now (IManagedGridNode.isActive / isOnline); None when it isn't on one.
 pub fn device_status(host: &dyn Host, pos: Pos) -> Option<GridStatus> {
-    let _ = (host, pos);
-    todo!("s0-seam-storage: net::device_state")
+    super::storage::grid_status(host, pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_node_builders() {
+        let base = DeviceNode::new(0b111111, 2.5);
+        assert_eq!(base.sides, 0b111111);
+        assert_eq!(base.idle_power, 2.5);
+        assert!(base.requires_channel);
+        assert_eq!(base.owner, None);
+
+        let passive = base.without_channel().owned_by(42);
+        assert!(!passive.requires_channel);
+        assert_eq!(passive.owner, Some(42));
+    }
+
+    #[test]
+    fn device_status_matches_net_device_state_when_off_grid() {
+        let pos = [999_999, 64, 999_999];
+        let (grid, _, _) = crate::net::device_state("minecraft:overworld", pos);
+        assert_eq!(grid, None);
+    }
 }
