@@ -19,6 +19,7 @@ mod ticks;
 mod autocraft;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
+mod addons;
 mod ae2debug;
 mod blocks_gen;
 mod bus;
@@ -404,7 +405,7 @@ impl Hooks for Mod {
         cable_lights::resolve_models(host); // fixB
     }
 
-    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         // `/<ns>` commands menu: the client's side of its channel.
         commands_menu::register_payload(r);
         // AE2's machine recipes, read with `recipes_of_type`: Sunrise refuses a recipe file whose serializer no mod
@@ -455,6 +456,7 @@ impl Hooks for Mod {
         rules::register(r); // polish
         cell_icons::register(r); // polish
         dev_tools::register(r); // F15
+        addons::register(r, cx);
     }
 
     /// F15: the developer tools in AE2's tab while `unsupportedDeveloperTools` is on (both sides build it).
