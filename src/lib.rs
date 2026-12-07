@@ -781,6 +781,7 @@ impl Hooks for Mod {
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
         handtools::client_tick(host);
+        api::menu::dispatch_screen_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
             jei_extra::sync_search();
@@ -968,7 +969,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) || api::menu::dispatch_screen_key(host, event.screen, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -999,7 +1000,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
+        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) || api::menu::dispatch_screen_char(host, event.screen, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
         }

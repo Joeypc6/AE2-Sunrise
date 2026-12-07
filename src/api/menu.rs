@@ -12,7 +12,8 @@
 //! (mayPlace, getMaxStackSize), `appeng.menu.MenuOpener.open`.
 
 use super::AeKey;
-use mod_api::{ClientHost, DrawContext, ItemStack, ServerHost};
+use mod_api::{ClientHost, DrawContext, ItemStack, ScreenView, ServerHost};
+use std::sync::{LazyLock, RwLock};
 
 /// A provider's buttons (PatternProviderScreen's toolbar), as AE2's own screen sends them.
 pub const PROVIDER_BLOCKING: i32 = crate::autocraft::PP_BLOCKING;
@@ -85,6 +86,60 @@ pub(crate) fn menu_base(menu: &str) -> Option<(&'static str, usize)> {
     super::hosts::menu_base_of(menu)
 }
 
+pub type ScreenKeyFn = fn(&mut dyn ClientHost, &ScreenView<'_>, &str) -> bool;
+pub type ScreenCharFn = fn(&mut dyn ClientHost, &ScreenView<'_>, char) -> bool;
+pub type ScreenTickFn = fn(&mut dyn ClientHost);
+
+struct ScreenInputEntry {
+    menu: &'static str,
+    on_key: ScreenKeyFn,
+    on_char: ScreenCharFn,
+    on_tick: Option<ScreenTickFn>,
+}
+
+static SCREEN_INPUT_HANDLERS: LazyLock<RwLock<Vec<ScreenInputEntry>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_screen_input(
+    menu: &'static str,
+    on_key: ScreenKeyFn,
+    on_char: ScreenCharFn,
+    on_tick: Option<ScreenTickFn>,
+) {
+    let mut g = SCREEN_INPUT_HANDLERS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|e| e.menu == menu) {
+        g.push(ScreenInputEntry { menu, on_key, on_char, on_tick });
+    }
+}
+
+pub(crate) fn dispatch_screen_key(host: &mut dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
+    let Some(menu) = screen.menu else { return false };
+    let handler = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().find(|e| e.menu == menu).map(|e| e.on_key)
+    };
+    handler.is_some_and(|f| f(host, screen, key))
+}
+
+pub(crate) fn dispatch_screen_char(host: &mut dyn ClientHost, screen: &ScreenView<'_>, ch: char) -> bool {
+    let Some(menu) = screen.menu else { return false };
+    let handler = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().find(|e| e.menu == menu).map(|e| e.on_char)
+    };
+    handler.is_some_and(|f| f(host, screen, ch))
+}
+
+pub(crate) fn dispatch_screen_tick(host: &mut dyn ClientHost) {
+    let handlers: Vec<ScreenTickFn> = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().filter_map(|e| e.on_tick).collect()
+    };
+    for f in handlers {
+        f(host);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +152,11 @@ mod tests {
         assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
         assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
         assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+    }
+
+    #[test]
+    fn screen_input_empty_registry_is_noop() {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        assert!(g.iter().all(|e| e.menu != "unreg:menu"));
     }
 }
