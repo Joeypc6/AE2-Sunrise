@@ -1,0 +1,733 @@
+use crate::addons::merequester::block::{self, REQUESTER_MENU};
+use crate::addons::merequester::logic::{RequestSlot, RequestStatus, RequesterState};
+use crate::api::menu::{draw_key, fit_text, key_name, translate};
+use crate::api::storage::{key_from_string, key_of_stack, key_to_string};
+use crate::api::{AeKey, Pos};
+use mod_api::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+const NET_UI: &str = "merequester:ui";
+const CLIENT_ONLY: i32 = -1;
+
+const SCREEN_W: f32 = 176.0;
+const SCREEN_H: f32 = 232.0;
+const INV_X: f32 = 8.0;
+const INV_Y: f32 = 150.0;
+const VISIBLE_ROWS: usize = 5;
+const ROW_START_Y: f32 = 18.0;
+const ROW_HEIGHT: f32 = 24.0;
+
+const TOGGLE_RECT: [f32; 4] = [8.0, 4.0, 12.0, 12.0];
+const SLOT_RECT: [f32; 4] = [24.0, 2.0, 16.0, 16.0];
+const AMOUNT_RECT: [f32; 4] = [44.0, 3.0, 44.0, 14.0];
+const BATCH_RECT: [f32; 4] = [91.0, 3.0, 36.0, 14.0];
+const SUBMIT_RECT: [f32; 4] = [130.0, 3.0, 14.0, 14.0];
+const STATUS_RECT: [f32; 4] = [147.0, 3.0, 14.0, 14.0];
+const SCROLL_RECT: [f32; 4] = [164.0, 18.0, 8.0, 118.0];
+
+const TEXT_COLOR: u32 = 0xFF40_4040;
+const TEXT_WHITE: u32 = 0xFFFF_FFFF;
+const TEXT_MUTED: u32 = 0xFFA0_A0A0;
+
+const BTN_STRIDE: i32 = 1000;
+const BTN_TOGGLE_BASE: i32 = 1000;
+const BTN_KEY_SET_BASE: i32 = 2000;
+const BTN_KEY_CLEAR_BASE: i32 = 3000;
+const BTN_AMOUNT_STEP_BASE: i32 = 4000;
+const BTN_BATCH_STEP_BASE: i32 = 5000;
+const BTN_SUBMIT_BASE: i32 = 6000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ButtonAction {
+    Toggle(usize),
+    SetKey(usize),
+    ClearKey(usize),
+    StepAmount { slot: usize, delta: i64 },
+    StepBatch { slot: usize, delta: i64 },
+    Submit(usize),
+}
+
+pub(crate) fn encode_button(action: ButtonAction) -> Option<i32> {
+    let max_slot = (BTN_STRIDE as usize / 2) - 1;
+    match action {
+        ButtonAction::Toggle(s) if s <= max_slot => Some(BTN_TOGGLE_BASE + s as i32),
+        ButtonAction::SetKey(s) if s <= max_slot => Some(BTN_KEY_SET_BASE + s as i32),
+        ButtonAction::ClearKey(s) if s <= max_slot => Some(BTN_KEY_CLEAR_BASE + s as i32),
+        ButtonAction::StepAmount { slot, delta } if slot <= max_slot => {
+            let offset = if delta >= 0 { 0 } else { BTN_STRIDE / 2 };
+            Some(BTN_AMOUNT_STEP_BASE + offset + slot as i32)
+        }
+        ButtonAction::StepBatch { slot, delta } if slot <= max_slot => {
+            let offset = if delta >= 0 { 0 } else { BTN_STRIDE / 2 };
+            Some(BTN_BATCH_STEP_BASE + offset + slot as i32)
+        }
+        ButtonAction::Submit(s) if s <= max_slot => Some(BTN_SUBMIT_BASE + s as i32),
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_button(id: i32) -> Option<ButtonAction> {
+    if id < BTN_TOGGLE_BASE {
+        return None;
+    }
+    let group = (id / BTN_STRIDE) * BTN_STRIDE;
+    let rem = id - group;
+    let half = BTN_STRIDE / 2;
+    match group {
+        BTN_TOGGLE_BASE if rem < half => Some(ButtonAction::Toggle(rem as usize)),
+        BTN_KEY_SET_BASE if rem < half => Some(ButtonAction::SetKey(rem as usize)),
+        BTN_KEY_CLEAR_BASE if rem < half => Some(ButtonAction::ClearKey(rem as usize)),
+        BTN_AMOUNT_STEP_BASE => {
+            if rem < half {
+                Some(ButtonAction::StepAmount { slot: rem as usize, delta: 1 })
+            } else {
+                Some(ButtonAction::StepAmount { slot: (rem - half) as usize, delta: -1 })
+            }
+        }
+        BTN_BATCH_STEP_BASE => {
+            if rem < half {
+                Some(ButtonAction::StepBatch { slot: rem as usize, delta: 1 })
+            } else {
+                Some(ButtonAction::StepBatch { slot: (rem - half) as usize, delta: -1 })
+            }
+        }
+        BTN_SUBMIT_BASE if rem < half => Some(ButtonAction::Submit(rem as usize)),
+        _ => None,
+    }
+}
+
+pub(crate) fn can_edit_slot(state: &RequesterState, index: usize) -> bool {
+    state.slots.get(index).is_some_and(|slot| !slot.status.locks_request())
+}
+
+pub(crate) fn encode_submit(slot: usize, amount: i64, batch: i64) -> String {
+    format!("submit {slot} {amount} {batch}")
+}
+
+pub(crate) fn decode_submit(msg: &str) -> Option<(usize, i64, i64)> {
+    let mut parts = msg.split_whitespace();
+    if parts.next()? != "submit" {
+        return None;
+    }
+    let slot = parts.next()?.parse::<usize>().ok()?;
+    let amount = parts.next()?.parse::<i64>().ok()?;
+    let batch = parts.next()?.parse::<i64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((slot, amount, batch))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SyncSlot {
+    enabled: bool,
+    key: Option<AeKey>,
+    amount: i64,
+    batch: i64,
+    status: RequestStatus,
+}
+
+fn encode_sync(state: &RequesterState) -> String {
+    let mut out = String::new();
+    for (i, slot) in state.slots.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let enabled = u8::from(slot.enabled);
+        let status = slot.status.to_client() as u8;
+        let key_str = slot.key.as_ref().map(key_to_string).unwrap_or_default();
+        out.push_str(&format!("{enabled}|{}|{}|{status}|{key_str}", slot.amount, slot.batch));
+    }
+    out
+}
+
+fn decode_sync(data: &str) -> Vec<SyncSlot> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    data.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(5, '|');
+            let enabled = parts.next()? != "0";
+            let amount = parts.next()?.parse::<i64>().ok()?;
+            let batch = parts.next()?.parse::<i64>().ok()?;
+            let status = RequestStatus::from_u8(parts.next()?.parse::<u8>().ok()?);
+            let key_raw = parts.next().unwrap_or("");
+            let key = if key_raw.is_empty() { None } else { key_from_string(key_raw) };
+            Some(SyncSlot { enabled, key, amount, batch, status })
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct Session {
+    dimension: String,
+    pos: Pos,
+    window: Option<i32>,
+}
+
+static SESSIONS: Mutex<Option<HashMap<u128, Session>>> = Mutex::new(None);
+
+fn with_sessions<R>(f: impl FnOnce(&mut HashMap<u128, Session>) -> R) -> R {
+    let mut g = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+fn send_to_player(host: &mut dyn ServerHost, player: u128, bytes: &[u8]) {
+    if let Some(target) = host.player(player) {
+        let _ = target.send_payload(host, &PayloadId(NET_UI.to_owned()), PayloadBytes(bytes.to_vec()));
+    }
+}
+
+fn sync_player(host: &mut dyn ServerHost, player: u128, dimension: &str, pos: Pos) {
+    if let Some(state) = block::snapshot(dimension, pos) {
+        let payload = encode_sync(&state);
+        send_to_player(host, player, payload.as_bytes());
+    }
+}
+
+pub(crate) fn open_menu(host: &mut dyn ServerHost, player: u128, pos: Pos) -> bool {
+    let dimension = host.dimension().to_owned();
+    let Some(state) = block::snapshot(&dimension, pos) else {
+        return false;
+    };
+    let Some(key) = host.menu_keys().into_iter().find(|k| k.id(&*host).is_some_and(|n| n.as_str() == REQUESTER_MENU)) else {
+        return false;
+    };
+    let mut request = ModMenuOpen::new(key, Text::translate("block.merequester.requester", Vec::new()));
+    request.extra = encode_sync(&state).into_bytes();
+    with_sessions(|s| {
+        s.insert(player, Session { dimension: dimension.clone(), pos, window: None });
+    });
+    let Some(p) = host.player(player) else {
+        with_sessions(|s| s.remove(&player));
+        return false;
+    };
+    match p.open_mod_menu(host, request) {
+        Ok(Some(menu)) => {
+            let window = menu.container_id(&*host).filter(|w| *w >= 0);
+            with_sessions(|s| {
+                if let Some(sess) = s.get_mut(&player) {
+                    sess.window = window;
+                }
+            });
+            sync_player(host, player, &dimension, pos);
+            true
+        }
+        _ => {
+            with_sessions(|s| s.remove(&player));
+            false
+        }
+    }
+}
+
+fn apply_button(host: &mut dyn ServerHost, player: u128, id: i32, carried: Option<&ItemStack>) {
+    let Some(action) = decode_button(id) else {
+        return;
+    };
+    let Some(sess) = with_sessions(|s| s.get(&player).cloned()) else {
+        return;
+    };
+    let carried_key = carried.filter(|s| s.count() > 0).map(|s| key_of_stack(&*host, s));
+    let changed = block::mutate_state(&sess.dimension, sess.pos, |state| match action {
+        ButtonAction::Toggle(idx) => {
+            if can_edit_slot(state, idx) {
+                let next = !state.slots[idx].enabled;
+                state.set_slot_enabled(idx, next);
+            }
+        }
+        ButtonAction::SetKey(idx) => {
+            if can_edit_slot(state, idx) {
+                if let Some(ref key) = carried_key {
+                    let default_amount = key.key_type().amount_per_unit();
+                    state.set_slot_key(idx, Some(key.clone()), default_amount);
+                } else {
+                    state.reset_slot(idx);
+                }
+            }
+        }
+        ButtonAction::ClearKey(idx) => {
+            if can_edit_slot(state, idx) {
+                state.reset_slot(idx);
+            }
+        }
+        ButtonAction::StepAmount { slot, delta } => {
+            if can_edit_slot(state, slot) {
+                let unit = state.slots[slot].key.as_ref().map_or(1, |k| k.key_type().amount_per_unit());
+                let next = state.slots[slot].amount.saturating_add(delta.saturating_mul(unit)).max(0);
+                state.set_slot_amount(slot, next);
+            }
+        }
+        ButtonAction::StepBatch { slot, delta } => {
+            if can_edit_slot(state, slot) {
+                let unit = state.slots[slot].key.as_ref().map_or(1, |k| k.key_type().amount_per_unit());
+                let next = state.slots[slot].batch.saturating_add(delta.saturating_mul(unit)).max(1);
+                state.set_slot_batch(slot, next);
+            }
+        }
+        ButtonAction::Submit(slot) => {
+            if can_edit_slot(state, slot) {
+                let amount = state.slots[slot].amount;
+                let batch = state.slots[slot].batch.max(1);
+                state.set_slot_amount(slot, amount);
+                state.set_slot_batch(slot, batch);
+            }
+        }
+    });
+    if changed {
+        sync_player(host, player, &sess.dimension, sess.pos);
+    }
+}
+
+fn handle_client_payload(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let Some((slot, amount, batch)) = decode_submit(text) else {
+        return;
+    };
+    let Some(sess) = with_sessions(|s| s.get(&player).cloned()) else {
+        return;
+    };
+    let changed = block::mutate_state(&sess.dimension, sess.pos, |state| {
+        if can_edit_slot(state, slot) {
+            state.set_slot_amount(slot, amount);
+            state.set_slot_batch(slot, batch);
+        }
+    });
+    if changed {
+        sync_player(host, player, &sess.dimension, sess.pos);
+    }
+}
+
+struct RequesterMenu;
+
+#[mod_api::sunrise_part]
+impl MenuPart for RequesterMenu {
+    fn menu_button_valid(&self, _host: &dyn Host, _event: &mut MenuButtonValidEvent<'_>) -> Flow {
+        Flow::Cancel
+    }
+
+    fn menu_button(&self, event: &mut MenuButtonEvent<'_>) {
+        let (player, id) = (event.context.player, event.context.id);
+        let carried = event.carried.clone();
+        apply_button(event.subject.host(), player, id, carried.as_ref());
+    }
+
+    fn menu_removed(&self, _host: &mut dyn ServerHost, event: &mut MenuRemovedEvent<'_>) {
+        with_sessions(|s| {
+            if s.get(&event.uuid).is_some_and(|sess| sess.window.is_none_or(|w| w == event.window)) {
+                s.remove(&event.uuid);
+            }
+        });
+    }
+
+    fn menu_still_valid(&self, _cx: &dyn LoopContext, event: &mut MenuStillValidEvent<'_>) {
+        event.valid = with_sessions(|s| s.contains_key(&event.player));
+    }
+}
+
+struct FromClient;
+
+impl IPayloadHandler for FromClient {
+    fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
+        let Ok(player) = cx.player() else { return Ok(()) };
+        let Ok(host) = cx.server_host() else { return Ok(()) };
+        handle_client_payload(host, player.uuid(), &payload.0);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusField {
+    Amount,
+    Batch,
+}
+
+#[derive(Default)]
+struct ClientUi {
+    slots: Vec<SyncSlot>,
+    scroll: usize,
+    focus: Option<(usize, FocusField)>,
+    draft_amount: HashMap<usize, i64>,
+    draft_batch: HashMap<usize, i64>,
+}
+
+static CLIENT_UI: Mutex<Option<ClientUi>> = Mutex::new(None);
+
+fn with_client<R>(f: impl FnOnce(&mut ClientUi) -> R) -> R {
+    let mut g = CLIENT_UI.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(ClientUi::default))
+}
+
+struct FromServer;
+
+impl IPayloadHandler for FromServer {
+    fn handle(&self, payload: PayloadBytes, _cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
+        if let Ok(text) = std::str::from_utf8(&payload.0) {
+            let slots = decode_sync(text);
+            with_client(|ui| {
+                let max_scroll = slots.len().saturating_sub(VISIBLE_ROWS);
+                ui.slots = slots;
+                ui.scroll = ui.scroll.min(max_scroll);
+                ui.draft_amount.retain(|&idx, _| idx < ui.slots.len());
+                ui.draft_batch.retain(|&idx, _| idx < ui.slots.len());
+            });
+        }
+        Ok(())
+    }
+}
+
+fn inside(at: [f32; 2], rect: [f32; 4]) -> bool {
+    at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3]
+}
+
+fn row_rect(row: usize, local: [f32; 4]) -> [f32; 4] {
+    [local[0], ROW_START_Y + row as f32 * ROW_HEIGHT + local[1], local[2], local[3]]
+}
+
+fn status_color(status: RequestStatus) -> u32 {
+    match status.to_client() {
+        RequestStatus::Idle => 0xFF4CAF50,
+        RequestStatus::Missing => 0xFFE53935,
+        RequestStatus::Link => 0xFF1E88E5,
+        RequestStatus::Export => 0xFFFFB300,
+        RequestStatus::Request | RequestStatus::Plan => 0xFF4CAF50,
+    }
+}
+
+fn status_keys(status: RequestStatus) -> (&'static str, &'static str, &'static str, &'static str) {
+    match status.to_client() {
+        RequestStatus::Idle | RequestStatus::Request | RequestStatus::Plan => (
+            "tooltip.merequester.idle",
+            "Idle",
+            "tooltip.merequester.idle_desc",
+            "The requester is idle.",
+        ),
+        RequestStatus::Missing => (
+            "tooltip.merequester.missing",
+            "Missing Ingredients",
+            "tooltip.merequester.missing_desc",
+            "Missing ingredients to craft.",
+        ),
+        RequestStatus::Link => (
+            "tooltip.merequester.link",
+            "Crafting",
+            "tooltip.merequester.link_desc",
+            "Crafting job in progress.",
+        ),
+        RequestStatus::Export => (
+            "tooltip.merequester.export",
+            "Exporting",
+            "tooltip.merequester.export_desc",
+            "Exporting crafted items.",
+        ),
+    }
+}
+
+fn draw_screen(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
+    d.sprite("merequester:gui/requester", [0.0, 0.0, SCREEN_W, SCREEN_H], [o[0], o[1], SCREEN_W, SCREEN_H], None);
+    let title = translate(host, "block.merequester.requester", "ME Requester");
+    d.text(&title, [o[0] + 8.0, o[1] + 6.0], TEXT_COLOR, false);
+    let inv_title = translate(host, "container.inventory", "Inventory");
+    d.text(&inv_title, [o[0] + 8.0, o[1] + INV_Y - 11.0], TEXT_COLOR, false);
+
+    let (slots, scroll, focus, draft_amount, draft_batch) = with_client(|ui| {
+        (ui.slots.clone(), ui.scroll, ui.focus, ui.draft_amount.clone(), ui.draft_batch.clone())
+    });
+
+    for row in 0..VISIBLE_ROWS {
+        let idx = scroll + row;
+        let Some(slot) = slots.get(idx) else {
+            break;
+        };
+        let locked = slot.status.locks_request();
+
+        let tog = row_rect(row, TOGGLE_RECT);
+        let tog_v = if slot.enabled { 12.0 } else { 0.0 };
+        d.sprite("merequester:gui/state_box", [0.0, tog_v, 12.0, 12.0], [o[0] + tog[0], o[1] + tog[1], tog[2], tog[3]], None);
+
+        let key_r = row_rect(row, SLOT_RECT);
+        d.fill([o[0] + key_r[0] - 1.0, o[1] + key_r[1] - 1.0, 18.0, 18.0], 0xFF37_3737);
+        d.fill([o[0] + key_r[0], o[1] + key_r[1], 16.0, 16.0], 0xFF8B_8B8B);
+        if let Some(ref key) = slot.key {
+            draw_key(host, d, key, [o[0] + key_r[0], o[1] + key_r[1]], None);
+        }
+
+        let amt_r = row_rect(row, AMOUNT_RECT);
+        let amt_focused = focus == Some((idx, FocusField::Amount));
+        d.fill([o[0] + amt_r[0], o[1] + amt_r[1], amt_r[2], amt_r[3]], if amt_focused { 0xFF20_2020 } else { 0xFF10_1010 });
+        let amt_val = draft_amount.get(&idx).copied().unwrap_or(slot.amount);
+        let amt_txt = fit_text(d, &amt_val.to_string(), amt_r[2] - 4.0);
+        d.text(&amt_txt, [o[0] + amt_r[0] + 2.0, o[1] + amt_r[1] + 3.0], if locked { TEXT_MUTED } else { TEXT_WHITE }, false);
+
+        let bat_r = row_rect(row, BATCH_RECT);
+        let bat_focused = focus == Some((idx, FocusField::Batch));
+        d.fill([o[0] + bat_r[0], o[1] + bat_r[1], bat_r[2], bat_r[3]], if bat_focused { 0xFF20_2020 } else { 0xFF10_1010 });
+        let bat_val = draft_batch.get(&idx).copied().unwrap_or(slot.batch);
+        let bat_txt = fit_text(d, &bat_val.to_string(), bat_r[2] - 4.0);
+        d.text(&bat_txt, [o[0] + bat_r[0] + 2.0, o[1] + bat_r[1] + 3.0], if locked { TEXT_MUTED } else { TEXT_WHITE }, false);
+
+        let sub_r = row_rect(row, SUBMIT_RECT);
+        d.sprite("merequester:gui/submit_button", [0.0, 0.0, 14.0, 14.0], [o[0] + sub_r[0], o[1] + sub_r[1], sub_r[2], sub_r[3]], None);
+
+        let st_r = row_rect(row, STATUS_RECT);
+        d.fill([o[0] + st_r[0], o[1] + st_r[1], st_r[2], st_r[3]], 0xFF20_2020);
+        d.fill([o[0] + st_r[0] + 2.0, o[1] + st_r[1] + 2.0, st_r[2] - 4.0, st_r[3] - 4.0], status_color(slot.status));
+
+        if locked {
+            d.fill([o[0] + 6.0, o[1] + ROW_START_Y + row as f32 * ROW_HEIGHT, 138.0, 20.0], 0x5500_0000);
+        }
+    }
+
+    if slots.len() > VISIBLE_ROWS {
+        let max_scroll = slots.len() - VISIBLE_ROWS;
+        d.fill([o[0] + SCROLL_RECT[0], o[1] + SCROLL_RECT[1], SCROLL_RECT[2], SCROLL_RECT[3]], 0xFF37_3737);
+        let thumb_h = (SCROLL_RECT[3] * (VISIBLE_ROWS as f32 / slots.len() as f32)).max(12.0);
+        let travel = SCROLL_RECT[3] - thumb_h;
+        let thumb_y = SCROLL_RECT[1] + travel * (scroll as f32 / max_scroll as f32);
+        d.fill([o[0] + SCROLL_RECT[0] + 1.0, o[1] + thumb_y, SCROLL_RECT[2] - 2.0, thumb_h], 0xFFC6_C6C6);
+    }
+}
+
+fn click_screen(_host: &dyn ClientHost, at: [f32; 2], right: bool) -> Option<i32> {
+    let (slots, scroll) = with_client(|ui| (ui.slots.clone(), ui.scroll));
+
+    if slots.len() > VISIBLE_ROWS && inside(at, SCROLL_RECT) {
+        let max_scroll = slots.len() - VISIBLE_ROWS;
+        let rel = ((at[1] - SCROLL_RECT[1]) / SCROLL_RECT[3]).clamp(0.0, 1.0);
+        let next = (rel * max_scroll as f32).round() as usize;
+        with_client(|ui| ui.scroll = next.min(max_scroll));
+        return Some(CLIENT_ONLY);
+    }
+
+    for row in 0..VISIBLE_ROWS {
+        let idx = scroll + row;
+        let Some(slot) = slots.get(idx) else {
+            break;
+        };
+        let locked = slot.status.locks_request();
+
+        if inside(at, row_rect(row, TOGGLE_RECT)) {
+            if locked {
+                return Some(CLIENT_ONLY);
+            }
+            return encode_button(ButtonAction::Toggle(idx));
+        }
+
+        if inside(at, row_rect(row, SLOT_RECT)) {
+            if locked {
+                return Some(CLIENT_ONLY);
+            }
+            return if right {
+                encode_button(ButtonAction::ClearKey(idx))
+            } else {
+                encode_button(ButtonAction::SetKey(idx))
+            };
+        }
+
+        if inside(at, row_rect(row, AMOUNT_RECT)) {
+            if locked {
+                return Some(CLIENT_ONLY);
+            }
+            with_client(|ui| ui.focus = Some((idx, FocusField::Amount)));
+            let delta = if right { -1 } else { 1 };
+            return encode_button(ButtonAction::StepAmount { slot: idx, delta });
+        }
+
+        if inside(at, row_rect(row, BATCH_RECT)) {
+            if locked {
+                return Some(CLIENT_ONLY);
+            }
+            with_client(|ui| ui.focus = Some((idx, FocusField::Batch)));
+            let delta = if right { -1 } else { 1 };
+            return encode_button(ButtonAction::StepBatch { slot: idx, delta });
+        }
+
+        if inside(at, row_rect(row, SUBMIT_RECT)) {
+            if locked {
+                return Some(CLIENT_ONLY);
+            }
+            with_client(|ui| {
+                ui.draft_amount.remove(&idx);
+                ui.draft_batch.remove(&idx);
+                ui.focus = None;
+            });
+            return encode_button(ButtonAction::Submit(idx));
+        }
+    }
+
+    None
+}
+
+fn tooltip_lines(host: &dyn ClientHost, at: [f32; 2], out: &mut Vec<String>) {
+    let (slots, scroll) = with_client(|ui| (ui.slots.clone(), ui.scroll));
+    for row in 0..VISIBLE_ROWS {
+        let idx = scroll + row;
+        let Some(slot) = slots.get(idx) else {
+            break;
+        };
+        let locked = slot.status.locks_request();
+
+        if inside(at, row_rect(row, STATUS_RECT)) {
+            let (tk, tf, dk, df) = status_keys(slot.status);
+            out.push(translate(host, tk, tf));
+            out.push(translate(host, dk, df));
+            return;
+        }
+        if locked && inside(at, [6.0, ROW_START_Y + row as f32 * ROW_HEIGHT, 138.0, 20.0]) {
+            out.push(translate(host, "tooltip.merequester.locked", "Request is locked while active"));
+            return;
+        }
+        if inside(at, row_rect(row, TOGGLE_RECT)) {
+            out.push(translate(host, "tooltip.merequester.toggle", "Toggle Request"));
+            return;
+        }
+        if inside(at, row_rect(row, SLOT_RECT)) {
+            if let Some(ref key) = slot.key {
+                out.push(key_name(host, key));
+            }
+            return;
+        }
+        if inside(at, row_rect(row, AMOUNT_RECT)) {
+            out.push(translate(host, "tooltip.merequester.amount", "Amount to keep in stock"));
+            return;
+        }
+        if inside(at, row_rect(row, BATCH_RECT)) {
+            out.push(translate(host, "tooltip.merequester.batch", "Batch size per craft"));
+            return;
+        }
+        if inside(at, row_rect(row, SUBMIT_RECT)) {
+            out.push(translate(host, "tooltip.merequester.submit", "Submit changes"));
+            return;
+        }
+    }
+}
+
+fn menu_screen(_host: &dyn ClientHost, open: MenuScreenOpen<'_>) -> Option<MenuScreen> {
+    if open.menu != REQUESTER_MENU {
+        return None;
+    }
+    let initial = std::str::from_utf8(open.extra).ok().map(decode_sync).unwrap_or_else(|| {
+        let count = block::config().requests;
+        (0..count)
+            .map(|_| SyncSlot { enabled: true, key: None, amount: 0, batch: 1, status: RequestStatus::Idle })
+            .collect()
+    });
+    with_client(|ui| {
+        *ui = ClientUi { slots: initial, ..ClientUi::default() };
+    });
+    let layout = MenuScreenLayout {
+        width: SCREEN_W,
+        height: SCREEN_H,
+        slots: Vec::new(),
+        inventory_x: INV_X,
+        inventory_y: INV_Y,
+        own_labels: true,
+        own_background: true,
+        ..MenuScreenLayout::default()
+    };
+    Some(
+        MenuScreen::new(layout)
+            .with_draw(|host, frame, d| draw_screen(host, d, frame.origin))
+            .with_click(|host, frame, right| click_screen(host, frame.at, right))
+            .with_tooltip(|host, frame, _slot, lines| {
+                if !lines.is_empty() {
+                    return;
+                }
+                let mut own = Vec::new();
+                tooltip_lines(host, frame.at, &mut own);
+                lines.extend(own.into_iter().map(|l| (Text::literal(l), u32::MAX)));
+            }),
+    )
+}
+
+pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    r.menu_part(REQUESTER_MENU, RequesterMenu);
+    let _ = r.register_menu_screen(REQUESTER_MENU, Arc::new(menu_screen));
+    let mut payloads = r.payload_handlers();
+    let mut reg = payloads.registrar("1");
+    reg.play_bidirectional(PayloadId(NET_UI.into()), Arc::new(FromClient), Some(Arc::new(FromServer)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_encoding_round_trip() {
+        let cases = [
+            ButtonAction::Toggle(0),
+            ButtonAction::Toggle(63),
+            ButtonAction::SetKey(4),
+            ButtonAction::ClearKey(12),
+            ButtonAction::StepAmount { slot: 3, delta: 1 },
+            ButtonAction::StepAmount { slot: 3, delta: -1 },
+            ButtonAction::StepBatch { slot: 7, delta: 1 },
+            ButtonAction::StepBatch { slot: 7, delta: -1 },
+            ButtonAction::Submit(5),
+        ];
+        for action in cases {
+            let encoded = encode_button(action).expect("valid action");
+            assert_eq!(decode_button(encoded), Some(action));
+        }
+        assert_eq!(encode_button(ButtonAction::Toggle(500)), None);
+        assert_eq!(decode_button(0), None);
+        assert_eq!(decode_button(999), None);
+        assert_eq!(decode_button(9999), None);
+    }
+
+    #[test]
+    fn submit_encoding_round_trip() {
+        let msg = encode_submit(2, 64, 16);
+        assert_eq!(decode_submit(&msg), Some((2, 64, 16)));
+        assert_eq!(decode_submit("invalid 1 2 3"), None);
+        assert_eq!(decode_submit("submit 1 2"), None);
+        assert_eq!(decode_submit("submit 1 2 3 extra"), None);
+    }
+
+    #[test]
+    fn lock_guard_and_row_bounds() {
+        let mut state = RequesterState::new(3);
+        state.slots[0].status = RequestStatus::Idle;
+        state.slots[1].status = RequestStatus::Link;
+        state.slots[2].status = RequestStatus::Export;
+        assert!(can_edit_slot(&state, 0));
+        assert!(!can_edit_slot(&state, 1));
+        assert!(!can_edit_slot(&state, 2));
+        assert!(!can_edit_slot(&state, 3));
+    }
+
+    #[test]
+    fn sync_encoding_round_trip() {
+        let mut state = RequesterState::new(2);
+        state.slots[0] = RequestSlot {
+            enabled: true,
+            key: Some(AeKey::item("minecraft:oak_planks", "", 0, 0)),
+            amount: 16,
+            batch: 4,
+            status: RequestStatus::Plan,
+            link: None,
+        };
+        state.slots[1] = RequestSlot {
+            enabled: false,
+            key: None,
+            amount: 0,
+            batch: 1,
+            status: RequestStatus::Missing,
+            link: None,
+        };
+        let encoded = encode_sync(&state);
+        let decoded = decode_sync(&encoded);
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].enabled, true);
+        assert_eq!(decoded[0].key, Some(AeKey::item("minecraft:oak_planks", "", 0, 0)));
+        assert_eq!(decoded[0].amount, 16);
+        assert_eq!(decoded[0].batch, 4);
+        assert_eq!(decoded[0].status, RequestStatus::Idle);
+        assert_eq!(decoded[1].enabled, false);
+        assert_eq!(decoded[1].key, None);
+        assert_eq!(decoded[1].status, RequestStatus::Missing);
+    }
+}
