@@ -127,6 +127,9 @@ pub(crate) fn key_from_string(s: &str) -> Option<AeKey> {
     if let Some(rest) = s.strip_prefix('^') {
         let (type_id, body) = rest.split_once('^')?;
         let kind = KeyType::from_id(type_id)?;
+        if kind.index() < 2 {
+            return None;
+        }
         let mut parts = body.splitn(4, '|');
         let id = parts.next()?;
         return Some(AeKey::of(kind, id, parts.nth(2).unwrap_or("")));
@@ -540,5 +543,7 @@ mod card_slot_tests {
         assert_eq!(key_from_string("~minecraft:water|0|0|"), Some(fluid));
 
         assert_eq!(key_from_string("^unknown:gas^mod:hydrogen|0|0|"), None);
+        assert_eq!(key_from_string("^ae2:i^minecraft:diamond|0|0|"), None);
+        assert_eq!(key_from_string("^ae2:f^minecraft:water|0|0|"), None);
     }
 }
