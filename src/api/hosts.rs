@@ -20,7 +20,205 @@
 //! (a pattern item AE2 decodes), `appeng.api.crafting.IPatternDetails.pushInputsToExternalInventory` (where inputs go).
 
 use super::{Actionable, AeKey, ApiError, Pos};
+use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
 use mod_api::{Direction, Host, ItemStack, Registrar};
+use std::sync::Mutex;
+
+static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
+static CPU_BLOCKS: Mutex<Vec<(&'static str, CpuRole)>> = Mutex::new(Vec::new());
+static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new());
+static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
+static PATTERN_EXTS: Mutex<Vec<&'static dyn PatternExtension>> = Mutex::new(Vec::new());
+
+const BUILTIN_CELLS: &[&str] = &[
+    "ae2:item_storage_cell_1k",
+    "ae2:item_storage_cell_4k",
+    "ae2:item_storage_cell_16k",
+    "ae2:item_storage_cell_64k",
+    "ae2:item_storage_cell_256k",
+    "ae2:fluid_storage_cell_1k",
+    "ae2:fluid_storage_cell_4k",
+    "ae2:fluid_storage_cell_16k",
+    "ae2:fluid_storage_cell_64k",
+    "ae2:fluid_storage_cell_256k",
+    "ae2:creative_item_cell",
+    "ae2:creative_fluid_cell",
+    "ae2:portable_item_cell_1k",
+    "ae2:portable_item_cell_4k",
+    "ae2:portable_item_cell_16k",
+    "ae2:portable_item_cell_64k",
+    "ae2:portable_item_cell_256k",
+    "ae2:portable_fluid_cell_1k",
+    "ae2:portable_fluid_cell_4k",
+    "ae2:portable_fluid_cell_16k",
+    "ae2:portable_fluid_cell_64k",
+    "ae2:portable_fluid_cell_256k",
+    "ae2:matter_cannon",
+    "ae2:color_applicator",
+];
+
+const BUILTIN_PATTERNS: &[&str] = &[
+    "ae2:crafting_pattern",
+    "ae2:processing_pattern",
+    "ae2:smithing_table_pattern",
+    "ae2:stonecutting_pattern",
+];
+
+impl HostKind {
+    fn base_id(self) -> &'static str {
+        match self {
+            Self::PatternProvider { .. } => "ae2:pattern_provider",
+            Self::PatternProviderPart { .. } => "ae2:cable_pattern_provider",
+            Self::Interface { .. } => "ae2:interface",
+            Self::InterfacePart { .. } => "ae2:cable_interface",
+            Self::ImportBus => "ae2:import_bus",
+            Self::ExportBus => "ae2:export_bus",
+        }
+    }
+
+    fn base_menu(self) -> &'static str {
+        match self {
+            Self::PatternProvider { .. } | Self::PatternProviderPart { .. } => "ae2:pattern_provider",
+            Self::Interface { .. } | Self::InterfacePart { .. } => "ae2:interface",
+            Self::ImportBus => "ae2:import_bus",
+            Self::ExportBus => "ae2:export_bus",
+        }
+    }
+
+    fn is_part(self) -> bool {
+        matches!(self, Self::PatternProviderPart { .. } | Self::InterfacePart { .. } | Self::ImportBus | Self::ExportBus)
+    }
+
+    fn slots(self) -> Option<usize> {
+        match self {
+            Self::PatternProvider { slots }
+            | Self::PatternProviderPart { slots }
+            | Self::Interface { slots }
+            | Self::InterfacePart { slots } => Some(slots),
+            Self::ImportBus | Self::ExportBus => None,
+        }
+    }
+}
+
+fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
+    if spec.id.is_empty() {
+        return Err(ApiError::Invalid("host id must not be empty".to_owned()));
+    }
+    if spec.speed == 0 {
+        return Err(ApiError::Invalid(format!("host {} speed must be at least 1", spec.id)));
+    }
+    if let Some(p) = spec.idle_power
+        && (!p.is_finite() || p < 0.0)
+    {
+        return Err(ApiError::Invalid(format!("host {} idle_power must be finite and non-negative", spec.id)));
+    }
+    match spec.kind {
+        HostKind::PatternProviderPart { slots } | HostKind::InterfacePart { slots } => {
+            if slots == 0 || slots > 9 {
+                return Err(ApiError::Invalid(format!("part host {} slots must be in 1..=9", spec.id)));
+            }
+            if slots != 9 && spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("host {} with {slots} slots requires a custom menu", spec.id)));
+            }
+        }
+        HostKind::PatternProvider { slots } | HostKind::Interface { slots } => {
+            if slots == 0 {
+                return Err(ApiError::Invalid(format!("host {} slots must be at least 1", spec.id)));
+            }
+            if slots != 9 && spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("host {} with {slots} slots requires a custom menu", spec.id)));
+            }
+        }
+        HostKind::ImportBus | HostKind::ExportBus => {}
+    }
+    Ok(())
+}
+
+fn record_host(spec: HostSpec) -> Result<bool, ApiError> {
+    validate_host_spec(&spec)?;
+    if CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _)| *id == spec.id) {
+        return Err(ApiError::AlreadyRegistered(spec.id.to_owned()));
+    }
+    let mut hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = hosts.iter().find(|h| h.id == spec.id) {
+        if *existing == spec {
+            return Ok(false);
+        }
+        return Err(ApiError::AlreadyRegistered(spec.id.to_owned()));
+    }
+    hosts.push(spec);
+    Ok(true)
+}
+
+fn record_cpu_block(block: &'static str, role: CpuRole) -> Result<bool, ApiError> {
+    if block.is_empty() {
+        return Err(ApiError::Invalid("cpu block id must not be empty".to_owned()));
+    }
+    match role {
+        CpuRole::Storage { bytes } if bytes <= 0 => {
+            return Err(ApiError::Invalid(format!("cpu storage block {block} bytes must be positive")));
+        }
+        CpuRole::Accelerator { threads } if threads <= 0 => {
+            return Err(ApiError::Invalid(format!("cpu accelerator block {block} threads must be positive")));
+        }
+        _ => {}
+    }
+    if HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == block) {
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    let mut cpus = CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = cpus.iter().find(|(id, _)| *id == block) {
+        if *existing == role {
+            return Ok(false);
+        }
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    cpus.push((block, role));
+    Ok(true)
+}
+
+struct BasicCellAdapter {
+    inv: BasicCellInventory,
+    idle_drain: f64,
+}
+
+impl CellInventory for BasicCellAdapter {
+    fn insert(&mut self, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+        self.inv.insert(key, amount, mode)
+    }
+
+    fn extract(&mut self, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+        self.inv.extract(key, amount, mode)
+    }
+
+    fn list(&self) -> Vec<(AeKey, i64)> {
+        let mut out = KeyCounter::new();
+        self.inv.available_stacks(&mut out);
+        out.iter().map(|(k, a)| (k.clone(), a)).collect()
+    }
+
+    fn status(&self) -> CellStatus {
+        match self.inv.status() {
+            CellState::Absent | CellState::Empty => CellStatus::Empty,
+            CellState::NotEmpty => CellStatus::NotEmpty,
+            CellState::TypesFull => CellStatus::TypesFull,
+            CellState::Full => CellStatus::Full,
+        }
+    }
+
+    fn idle_drain(&self) -> f64 {
+        self.idle_drain
+    }
+
+    fn persist(&mut self, stack: &mut ItemStack) -> bool {
+        if let Some(contents) = self.inv.persist() {
+            crate::cells::write_cell(stack, &contents);
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// What an addon block or part item is a variant of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,14 +285,31 @@ impl HostSpec {
 /// from the addon's `register` hook, after registering the block or item. Refused for a taken id, a part with more
 /// than 9 slots, a slot count other than 9 without a menu, or a speed of 0.
 pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiError> {
-    let _ = (r, spec);
-    todo!("s0-seam-hosts: devices::register_device_blocks / register_part_items (added by s0-seam-hooks)")
+    if !record_host(spec)? {
+        return Ok(());
+    }
+    if spec.kind.is_part() {
+        crate::devices::register_part_items(r, &[spec.id]);
+    } else {
+        let kind = spec.id.split_once(':').map_or(spec.id, |(_, path)| path);
+        crate::devices::register_device_blocks(r, kind, &[spec.id]);
+        crate::declare_storage_for(r, spec.id);
+    }
+    if let Some(menu) = spec.menu {
+        crate::devices::register_menu(r, menu);
+    }
+    Ok(())
 }
 
 /// The pattern slots of a provider (AE2's or a variant's), the config slots of an interface; None for anything else.
 pub fn host_slots(block: &str) -> Option<usize> {
-    let _ = block;
-    todo!("s0-seam-hosts")
+    if let Some(spec) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == block) {
+        return spec.kind.slots();
+    }
+    match block {
+        "ae2:pattern_provider" | "ae2:cable_pattern_provider" | "ae2:interface" | "ae2:cable_interface" => Some(9),
+        _ => None,
+    }
 }
 
 // ---- Storage cells (ICellHandler)
@@ -139,15 +354,33 @@ pub trait CellHandler: Send + Sync {
 /// BasicStorageCell of `kind`): what an addon's handler opens for a cell that is AE2's cell for another key type
 /// (Applied Mekanistics' chemical cells). `total_types` at most 63, as AE2's.
 pub fn basic_cell(host: &dyn Host, stack: &ItemStack, kind: super::KeyType, total_bytes: i64, total_types: i32, idle_drain: f64) -> Box<dyn CellInventory> {
-    let _ = (host, stack, kind, total_bytes, total_types, idle_drain);
-    todo!("s0-seam-hosts: core::BasicCellInventory over cells::cell_inventory")
+    let _ = crate::cells::ids(host);
+    let cell = CellType {
+        key_type: kind,
+        total_bytes,
+        bytes_per_type: (total_bytes / 128).max(1),
+        total_types: total_types.clamp(1, 63),
+        idle_drain,
+        storable_in_storage_cell: false,
+    };
+    let inv = crate::cells::cell_inventory(stack, cell);
+    Box::new(BasicCellAdapter { inv, idle_drain })
 }
 
 /// StorageCells.addCellHandler: drives and ME chests take this handler's cells. A handler claiming an AE2 cell id is
 /// refused (AE2's cells stay AE2's).
 pub fn register_cell_handler(handler: &'static dyn CellHandler) -> Result<(), ApiError> {
-    let _ = handler;
-    todo!("s0-seam-hosts")
+    for &builtin in BUILTIN_CELLS {
+        if handler.is_cell(builtin) {
+            return Err(ApiError::Invalid(format!("cell handler claims AE2 cell {builtin}")));
+        }
+    }
+    let mut handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner());
+    if handlers.iter().any(|h| std::ptr::eq(*h, handler)) {
+        return Ok(());
+    }
+    handlers.push(handler);
+    Ok(())
 }
 
 // ---- Crafting CPU blocks
@@ -178,14 +411,22 @@ pub trait ClusterRule: Send + Sync {
 /// Makes the addon block `block` a crafting CPU block with `role` (AE2's block entity Part on the addon's type, as
 /// `register_host`). Call it from the addon's `register` hook.
 pub fn register_cpu_block(r: &mut dyn Registrar, block: &'static str, role: CpuRole) -> Result<(), ApiError> {
-    let _ = (r, block, role);
-    todo!("s0-seam-hosts: devices::register_device_blocks (added by s0-seam-hooks)")
+    if !record_cpu_block(block, role)? {
+        return Ok(());
+    }
+    let kind = block.split_once(':').map_or(block, |(_, path)| path);
+    crate::devices::register_device_blocks(r, kind, &[block]);
+    Ok(())
 }
 
 /// Adds a cluster rule (the quantum computer's shape). Without one an addon's CPU blocks join AE2's cuboid rule.
 pub fn register_cluster_rule(rule: &'static dyn ClusterRule) -> Result<(), ApiError> {
-    let _ = rule;
-    todo!("s0-seam-hosts")
+    let mut rules = CLUSTER_RULES.lock().unwrap_or_else(|e| e.into_inner());
+    if rules.iter().any(|r| std::ptr::eq(*r, rule)) {
+        return Ok(());
+    }
+    rules.push(rule);
+    Ok(())
 }
 
 // ---- Processing-pattern extensions
@@ -204,8 +445,19 @@ pub trait PatternExtension: Send + Sync {
 
 /// PatternDetailsHelper.registerDecoder: providers take and push this extension's pattern items.
 pub fn register_pattern_extension(ext: &'static dyn PatternExtension) -> Result<(), ApiError> {
-    let _ = ext;
-    todo!("s0-seam-hosts")
+    let item = ext.item();
+    if item.is_empty() || BUILTIN_PATTERNS.contains(&item) {
+        return Err(ApiError::Invalid(format!("invalid pattern extension item {item}")));
+    }
+    let mut exts = PATTERN_EXTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = exts.iter().find(|e| e.item() == item) {
+        if std::ptr::eq(*existing, ext) {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(item.to_owned()));
+    }
+    exts.push(ext);
+    Ok(())
 }
 
 // ---- Hooks: AE2's own code calls these (s0-seam-hooks puts the calls in). With nothing registered each answers
@@ -215,96 +467,369 @@ pub fn register_pattern_extension(ext: &'static dyn PatternExtension) -> Result<
 /// `id` itself for anything not registered.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn base_of(id: &str) -> &str {
+    if let Some(spec) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == id) {
+        return spec.kind.base_id();
+    }
+    if CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(b, _)| *b == id) {
+        return "ae2:crafting_unit";
+    }
     id
 }
 
 /// The menu a registered host opens (bus::menu_name); None: AE2's answer stands.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn menu_of(id: &str) -> Option<&'static str> {
-    let _ = id;
-    None
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == id).and_then(|h| h.menu)
+}
+
+/// The AE2 menu and slot count a registered host's custom menu stands in for.
+pub(crate) fn menu_base_of(menu: &str) -> Option<(&'static str, usize)> {
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.menu == Some(menu))
+        .map(|h| (h.kind.base_menu(), h.kind.slots().unwrap_or(0)))
 }
 
 /// A provider's pattern slots (9 for AE2's).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn provider_slots(block: &str) -> usize {
-    let _ = block;
-    9
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::PatternProvider { slots } | HostKind::PatternProviderPart { slots } => Some(slots),
+            _ => None,
+        })
+        .unwrap_or(9)
 }
 
 /// An interface's config slots (9 for AE2's).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn interface_slots(block: &str) -> usize {
-    let _ = block;
-    9
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::Interface { slots } | HostKind::InterfacePart { slots } => Some(slots),
+            _ => None,
+        })
+        .unwrap_or(9)
 }
 
 /// A bus's moves a run for AE2's `base` (its speed cards'): `base` for AE2's buses.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn bus_per_run(block: &str, base: i64) -> i64 {
-    let _ = block;
-    base
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::ImportBus | HostKind::ExportBus => Some(base.saturating_mul(i64::from(h.speed))),
+            _ => None,
+        })
+        .unwrap_or(base)
 }
 
 /// A registered host's limit for `card` beyond AE2's (parts::card_limit); None: AE2's answer stands.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn extra_card_limit(block: &str, card: &str) -> Option<usize> {
-    let _ = (block, card);
-    None
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| h.extra_cards.iter().find(|(c, _)| *c == card).map(|(_, n)| *n))
 }
 
 /// A registered host's idle power (net::node_kind); None: AE2's answer stands.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn idle_power(block: &str) -> Option<f64> {
-    let _ = block;
-    None
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == block).and_then(|h| h.idle_power)
 }
 
 /// Whether a registered handler takes `item` as a cell (cells::is_cell_item).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn is_addon_cell(item: &str) -> bool {
-    let _ = item;
-    false
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().any(|h| h.is_cell(item))
 }
 
 /// A registered handler's mounted cell (storage::open's mount); None with nothing registered.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn open_cell(host: &dyn Host, stack: &ItemStack) -> Option<Box<dyn CellInventory>> {
-    let _ = (host, stack);
-    None
+    let item = crate::cells::sid(stack);
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().find(|h| h.is_cell(item)).and_then(|h| h.open(host, stack))
 }
 
 /// A registered handler's cell's status and idle drain read from its item (cells::cell_status, cells::idle_drain).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn cell_item_state(stack: &ItemStack) -> Option<(CellStatus, f64)> {
-    let _ = stack;
-    None
+    let item = crate::cells::sid(stack);
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().find(|h| h.is_cell(item)).map(|h| (h.status(stack), h.idle_drain(stack)))
 }
 
 /// What a registered CPU block is (net::is_crafting, autocraft's storage bytes and accelerator count).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn cpu_role(block: &str) -> Option<CpuRole> {
-    let _ = block;
-    None
+    CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, role)| *role)
 }
 
 /// A registered rule's verdict on a cluster (net::crafting_clusters); None: AE2's cuboid rule judges it.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn cluster_valid(blocks: &[(Pos, &str)]) -> Option<bool> {
-    let _ = blocks;
-    None
+    let rules = CLUSTER_RULES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    rules.iter().find(|r| blocks.iter().any(|(_, b)| r.owns(b))).map(|r| r.valid(blocks))
 }
 
 /// A registered pattern item: whether it is processing (autocraft::is_pattern, autocraft::decode).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn pattern_item(item: &str) -> Option<bool> {
-    let _ = item;
-    None
+    let exts = PATTERN_EXTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    exts.iter().find(|e| e.item() == item).map(|e| e.processing())
 }
 
 /// The face a processing pattern's input goes into (autocraft's push): `default` for AE2's patterns.
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn input_face(definition: &AeKey, input: usize, key: &AeKey, default: Direction) -> Direction {
-    let _ = (definition, input, key);
-    default
+    let exts = PATTERN_EXTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    exts.iter()
+        .find(|e| e.item() == definition.id())
+        .map_or(default, |e| e.input_face(definition, input, key, default))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_registry_returns_builtin_answers() {
+        assert_eq!(base_of("ae2:pattern_provider"), "ae2:pattern_provider");
+        assert_eq!(base_of("unreg:block"), "unreg:block");
+        assert_eq!(menu_of("ae2:pattern_provider"), None);
+        assert_eq!(menu_of("unreg:block"), None);
+        assert_eq!(provider_slots("ae2:pattern_provider"), 9);
+        assert_eq!(provider_slots("unreg:block"), 9);
+        assert_eq!(interface_slots("ae2:interface"), 9);
+        assert_eq!(interface_slots("unreg:block"), 9);
+        assert_eq!(bus_per_run("ae2:import_bus", 32), 32);
+        assert_eq!(bus_per_run("unreg:bus", 32), 32);
+        assert_eq!(extra_card_limit("ae2:import_bus", "ae2:speed_card"), None);
+        assert_eq!(idle_power("ae2:pattern_provider"), None);
+        assert!(!is_addon_cell("ae2:item_storage_cell_1k"));
+        assert!(!is_addon_cell("unreg:cell"));
+        assert_eq!(cpu_role("ae2:crafting_unit"), None);
+        assert_eq!(cpu_role("unreg:cpu"), None);
+        assert_eq!(cluster_valid(&[([0, 0, 0], "ae2:crafting_unit")]), None);
+        assert_eq!(pattern_item("ae2:processing_pattern"), None);
+        assert_eq!(pattern_item("unreg:pattern"), None);
+        let def = AeKey::item("ae2:processing_pattern", "", 0, 0);
+        let ing = AeKey::item("minecraft:iron_ingot", "", 0, 0);
+        assert_eq!(input_face(&def, 0, &ing, Direction::Up), Direction::Up);
+        assert_eq!(host_slots("ae2:pattern_provider"), Some(9));
+        assert_eq!(host_slots("ae2:cable_pattern_provider"), Some(9));
+        assert_eq!(host_slots("ae2:interface"), Some(9));
+        assert_eq!(host_slots("ae2:cable_interface"), Some(9));
+        assert_eq!(host_slots("ae2:drive"), None);
+    }
+
+    #[test]
+    fn host_spec_validation_enforces_limits() {
+        assert!(matches!(validate_host_spec(&HostSpec::new("", HostKind::ImportBus)), Err(ApiError::Invalid(_))));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:bus", HostKind::ExportBus).with_speed(0)),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProvider { slots: 9 }).with_idle_power(-1.0)),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProviderPart { slots: 10 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:i", HostKind::InterfacePart { slots: 36 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProvider { slots: 36 })),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProvider { slots: 0 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProvider { slots: 9 })).is_ok());
+        assert!(validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProvider { slots: 36 }).with_menu("t:m")).is_ok());
+        assert!(validate_host_spec(&HostSpec::new("t:p", HostKind::PatternProviderPart { slots: 9 })).is_ok());
+    }
+
+    #[test]
+    fn host_registration_idempotent_and_hooks() {
+        static CARDS: &[(&str, usize)] = &[("ae2:speed_card", 6)];
+        let spec = HostSpec::new("thost:ex_provider", HostKind::PatternProvider { slots: 36 })
+            .with_menu("thost:ex_provider_menu")
+            .with_idle_power(2.5)
+            .with_extra_cards(CARDS);
+        assert_eq!(record_host(spec), Ok(true));
+        assert_eq!(record_host(spec), Ok(false));
+        let conflict = HostSpec::new("thost:ex_provider", HostKind::PatternProvider { slots: 18 }).with_menu("thost:m2");
+        assert!(matches!(record_host(conflict), Err(ApiError::AlreadyRegistered(_))));
+
+        assert_eq!(base_of("thost:ex_provider"), "ae2:pattern_provider");
+        assert_eq!(menu_of("thost:ex_provider"), Some("thost:ex_provider_menu"));
+        assert_eq!(menu_base_of("thost:ex_provider_menu"), Some(("ae2:pattern_provider", 36)));
+        assert_eq!(provider_slots("thost:ex_provider"), 36);
+        assert_eq!(host_slots("thost:ex_provider"), Some(36));
+        assert_eq!(idle_power("thost:ex_provider"), Some(2.5));
+        assert_eq!(extra_card_limit("thost:ex_provider", "ae2:speed_card"), Some(6));
+        assert_eq!(extra_card_limit("thost:ex_provider", "ae2:fuzzy_card"), None);
+    }
+
+    #[test]
+    fn bus_speed_and_interface_variants() {
+        let bus = HostSpec::new("thost:fast_export", HostKind::ExportBus).with_speed(4);
+        assert_eq!(record_host(bus), Ok(true));
+        assert_eq!(base_of("thost:fast_export"), "ae2:export_bus");
+        assert_eq!(bus_per_run("thost:fast_export", 8), 32);
+        assert_eq!(host_slots("thost:fast_export"), None);
+
+        let iface = HostSpec::new("thost:ex_interface", HostKind::Interface { slots: 18 }).with_menu("thost:ex_iface_menu");
+        assert_eq!(record_host(iface), Ok(true));
+        assert_eq!(base_of("thost:ex_interface"), "ae2:interface");
+        assert_eq!(interface_slots("thost:ex_interface"), 18);
+        assert_eq!(host_slots("thost:ex_interface"), Some(18));
+    }
+
+    #[test]
+    fn cell_handler_registration_and_builtin_guard() {
+        struct BadHandler;
+        impl CellHandler for BadHandler {
+            fn is_cell(&self, item: &str) -> bool {
+                item == "ae2:item_storage_cell_1k"
+            }
+            fn open(&self, _: &dyn Host, _: &ItemStack) -> Option<Box<dyn CellInventory>> {
+                None
+            }
+            fn status(&self, _: &ItemStack) -> CellStatus {
+                CellStatus::Empty
+            }
+            fn idle_drain(&self, _: &ItemStack) -> f64 {
+                0.0
+            }
+        }
+        static BAD: BadHandler = BadHandler;
+        assert!(matches!(register_cell_handler(&BAD), Err(ApiError::Invalid(_))));
+
+        struct GoodHandler;
+        impl CellHandler for GoodHandler {
+            fn is_cell(&self, item: &str) -> bool {
+                item == "thost:infinity_cell"
+            }
+            fn open(&self, _: &dyn Host, _: &ItemStack) -> Option<Box<dyn CellInventory>> {
+                None
+            }
+            fn status(&self, _: &ItemStack) -> CellStatus {
+                CellStatus::NotEmpty
+            }
+            fn idle_drain(&self, _: &ItemStack) -> f64 {
+                8.0
+            }
+        }
+        static GOOD: GoodHandler = GoodHandler;
+        assert_eq!(register_cell_handler(&GOOD), Ok(()));
+        assert_eq!(register_cell_handler(&GOOD), Ok(()));
+        assert!(is_addon_cell("thost:infinity_cell"));
+        assert!(!is_addon_cell("thost:other_cell"));
+    }
+
+    #[test]
+    fn cpu_block_and_cluster_rule_hooks() {
+        assert!(matches!(record_cpu_block("thost:bad_cpu", CpuRole::Storage { bytes: 0 }), Err(ApiError::Invalid(_))));
+        assert!(matches!(record_cpu_block("thost:bad_acc", CpuRole::Accelerator { threads: 0 }), Err(ApiError::Invalid(_))));
+
+        assert_eq!(record_cpu_block("thost:qc_storage", CpuRole::Storage { bytes: 1_048_576 }), Ok(true));
+        assert_eq!(record_cpu_block("thost:qc_storage", CpuRole::Storage { bytes: 1_048_576 }), Ok(false));
+        assert!(matches!(record_cpu_block("thost:qc_storage", CpuRole::Unit), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(base_of("thost:qc_storage"), "ae2:crafting_unit");
+        assert_eq!(cpu_role("thost:qc_storage"), Some(CpuRole::Storage { bytes: 1_048_576 }));
+
+        struct TestRule;
+        impl ClusterRule for TestRule {
+            fn owns(&self, block: &str) -> bool {
+                block == "thost:qc_storage"
+            }
+            fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+                blocks.len() >= 2
+            }
+        }
+        static RULE: TestRule = TestRule;
+        assert_eq!(register_cluster_rule(&RULE), Ok(()));
+        assert_eq!(register_cluster_rule(&RULE), Ok(()));
+        assert_eq!(cluster_valid(&[([0, 0, 0], "thost:qc_storage")]), Some(false));
+        assert_eq!(cluster_valid(&[([0, 0, 0], "thost:qc_storage"), ([1, 0, 0], "ae2:crafting_unit")]), Some(true));
+    }
+
+    #[test]
+    fn pattern_extension_hooks() {
+        struct BadExt;
+        impl PatternExtension for BadExt {
+            fn item(&self) -> &'static str {
+                "ae2:processing_pattern"
+            }
+            fn processing(&self) -> bool {
+                true
+            }
+            fn input_face(&self, _: &AeKey, _: usize, _: &AeKey, default: Direction) -> Direction {
+                default
+            }
+        }
+        static BAD: BadExt = BadExt;
+        assert!(matches!(register_pattern_extension(&BAD), Err(ApiError::Invalid(_))));
+
+        struct DirExt;
+        impl PatternExtension for DirExt {
+            fn item(&self) -> &'static str {
+                "thost:dir_pattern"
+            }
+            fn processing(&self) -> bool {
+                true
+            }
+            fn input_face(&self, _: &AeKey, input: usize, _: &AeKey, default: Direction) -> Direction {
+                if input == 0 { Direction::North } else { default }
+            }
+        }
+        struct DupExt;
+        impl PatternExtension for DupExt {
+            fn item(&self) -> &'static str {
+                "thost:dir_pattern"
+            }
+            fn processing(&self) -> bool {
+                true
+            }
+            fn input_face(&self, _: &AeKey, _: usize, _: &AeKey, default: Direction) -> Direction {
+                default
+            }
+        }
+        static DIR: DirExt = DirExt;
+        static DUP: DupExt = DupExt;
+        assert_eq!(register_pattern_extension(&DIR), Ok(()));
+        assert_eq!(register_pattern_extension(&DIR), Ok(()));
+        assert!(matches!(register_pattern_extension(&DUP), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(pattern_item("thost:dir_pattern"), Some(true));
+
+        let def = AeKey::item("thost:dir_pattern", "", 0, 0);
+        let ing = AeKey::item("minecraft:iron_ingot", "", 0, 0);
+        assert_eq!(input_face(&def, 0, &ing, Direction::Up), Direction::North);
+        assert_eq!(input_face(&def, 1, &ing, Direction::Up), Direction::Up);
+    }
 }
