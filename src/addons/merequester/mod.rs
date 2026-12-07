@@ -2,6 +2,10 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod block;
+pub(crate) mod logic;
+pub(crate) mod ui;
+
 /// Manifest namespace for ME Requester blocks, items, menus, and assets.
 pub const NS: &str = "merequester";
 
@@ -22,7 +26,10 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_terminal(r, cx);
 }
 
-fn register_requester(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_requester(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    block::register(r, cx);
+    ui::register(r, cx);
+}
 
 fn register_terminal(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 
