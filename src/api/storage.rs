@@ -1,0 +1,107 @@
+//! Network storage and energy at a grid node (lane s0-seam-storage; docs/addon-api.md, seam 1).
+//!
+//! A grid is named by any node on it in the host's level (`host.dimension()`): a position an AE2 device, cable,
+//! part (a hosted part's node position) or a reported node (`report_external_node`, `device::report_device_node`)
+//! stands at. Grids spanning levels (quantum bridges) answer for all their levels, as AE2's own devices see them.
+//!
+//! Mirrors: `appeng.api.networking.storage.IStorageService` (getInventory, getCachedInventory),
+//! `appeng.api.storage.MEStorage` (insert, extract, getAvailableStacks), `appeng.api.storage.StorageHelper`
+//! (poweredInsert, poweredExtraction: the power each move costs), `appeng.api.networking.energy.IEnergyService`
+//! (getStoredPower, getMaxStoredPower, extractAEPower, injectPower), `appeng.api.stacks.AEItemKey.of` /
+//! `AEItemKey.toStack`, `AEKey.toTagGeneric` / `AEKey.fromTagGeneric`.
+
+use super::{Actionable, AeKey, Pos};
+use mod_api::{Host, ItemStack, ServerHost};
+
+/// What the node at a position is to its grid (IGridNode.isOnline / isPowered / isActive).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GridStatus {
+    /// The grid has a working controller (or is a controller-less ad-hoc grid within its channel limit) and power.
+    pub online: bool,
+    /// The node has a channel (or needs none) and its grid is online: a device works only then.
+    pub active: bool,
+}
+
+/// A grid's stored energy and its capacity, in AE.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Energy {
+    pub stored: f64,
+    pub capacity: f64,
+}
+
+/// The node at `pos` in the host's level, if one is on a grid as of the last rebuild.
+pub fn grid_status(host: &dyn Host, pos: Pos) -> Option<GridStatus> {
+    let _ = (host, pos);
+    todo!("s0-seam-storage: net::device_state")
+}
+
+/// Everything the grid of `pos` stores, most first (IStorageService.getCachedInventory). Empty off a grid or offline.
+pub fn list(host: &mut dyn ServerHost, pos: Pos) -> Vec<(AeKey, i64)> {
+    let _ = (host, pos);
+    todo!("s0-seam-storage: storage::contents(Scope::Grid)")
+}
+
+/// How much of `key` the grid of `pos` stores (0 off a grid).
+pub fn amount_of(host: &mut dyn ServerHost, pos: Pos, key: &AeKey) -> i64 {
+    let _ = (host, pos, key);
+    todo!("s0-seam-storage")
+}
+
+/// StorageHelper.poweredInsert: up to `amount` of `key` into the grid of `pos`, as far as its storage and power
+/// allow; what went in (or, `Simulate`, what would). `Modulate` charges the grid's power for what moved, as AE2's
+/// devices pay (transfer factor and `power_usage_multiplier`).
+pub fn insert(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+    let _ = (host, pos, key, amount, mode);
+    todo!("s0-seam-storage: storage::insert / storage::simulate + power_allows")
+}
+
+/// StorageHelper.poweredExtraction: up to `amount` of `key` out of the grid of `pos`; what came out (or would).
+pub fn extract(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+    let _ = (host, pos, key, amount, mode);
+    todo!("s0-seam-storage: storage::extract / storage::simulate + power_allows")
+}
+
+/// The grid's stored AE and capacity (IEnergyService.getStoredPower / getMaxStoredPower), with its parts in other
+/// levels. None off a grid.
+pub fn energy(host: &dyn Host, pos: Pos) -> Option<Energy> {
+    let _ = (host, pos);
+    todo!("s0-seam-storage: net::grid_power")
+}
+
+/// IEnergyService.extractAEPower: up to `ae` from the grid of `pos` (an online grid only); what came (or would).
+pub fn extract_energy(host: &dyn Host, pos: Pos, ae: f64, mode: Actionable) -> f64 {
+    let _ = (host, pos, ae, mode);
+    todo!("s0-seam-storage: net::extract_power")
+}
+
+/// IEnergyService.injectPower: up to `ae` into the grid of `pos`, as far as there is room; what went in (or would).
+pub fn inject_energy(host: &dyn Host, pos: Pos, ae: f64, mode: Actionable) -> f64 {
+    let _ = (host, pos, ae, mode);
+    todo!("s0-seam-storage: net::inject_power")
+}
+
+/// AEItemKey.of: the key of an item stack (its id, damage, and other components).
+pub fn key_of_stack(host: &dyn Host, stack: &ItemStack) -> AeKey {
+    let _ = (host, stack);
+    todo!("s0-seam-storage: cells::key_of")
+}
+
+/// AEItemKey.toStack: `count` of an item key's item; None for another key type or an unknown item.
+pub fn stack_of_key(host: &dyn Host, key: &AeKey, count: u32) -> Option<ItemStack> {
+    let _ = (host, key, count);
+    todo!("s0-seam-storage: cells::stack_of")
+}
+
+/// AEKey.toTagGeneric as AE2-Sunrise saves keys: one string (an addon saves its keys with this, as AE2's cells do).
+pub fn key_to_string(key: &AeKey) -> String {
+    let _ = key;
+    todo!("s0-seam-storage: cells::key_to_string")
+}
+
+/// AEKey.fromTagGeneric: a key saved with `key_to_string`; None for a malformed string or a key type not registered.
+pub fn key_from_string(s: &str) -> Option<AeKey> {
+    let _ = s;
+    todo!("s0-seam-storage: cells::key_from_string")
+}

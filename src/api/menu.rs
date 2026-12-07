@@ -1,0 +1,89 @@
+//! Menu and screen helpers (lane s0-seam-hosts; docs/addon-api.md, seam 6).
+//!
+//! What an addon's own AE-style screen needs to look and act like AE2's: keys drawn and named as AE2 draws them
+//! (any key type), slot amounts in AE2's small font, AE2's side panel and state buttons, and, on the server, AE2's
+//! slot rules and screens opened onto the addon's own hosts. A host registered with its own menu
+//! (`hosts::register_host` with `with_menu`) gets AE2's server side for that menu: its button ids (below) and quick
+//! moves act as on AE2's host.
+//!
+//! Mirrors: `appeng.client.gui.AEBaseScreen` (drawing helpers), `appeng.client.gui.me.common.StackSizeRenderer`,
+//! `appeng.api.client.AEKeyRendering.drawInGui` / `getDisplayName`, `appeng.client.gui.widgets.UpgradesPanel`,
+//! `appeng.client.gui.widgets.SettingToggleButton`, `appeng.menu.slot.AppEngSlot` / `RestrictedInputSlot`
+//! (mayPlace, getMaxStackSize), `appeng.menu.MenuOpener.open`.
+
+use super::AeKey;
+use mod_api::{ClientHost, DrawContext, ItemStack, ServerHost};
+
+/// A provider's buttons (PatternProviderScreen's toolbar), as AE2's own screen sends them.
+pub const PROVIDER_BLOCKING: i32 = crate::autocraft::PP_BLOCKING;
+pub const PROVIDER_LOCK: i32 = crate::autocraft::PP_LOCK;
+pub const PROVIDER_SHOW_IN_ACCESS_TERMINAL: i32 = crate::autocraft::PP_PAT_SHOW;
+/// The priority buttons: `PROVIDER_PRIORITY + i` for the i-th of AE2's eight.
+pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
+
+/// `key`'s name as the lang has it (items, fluids, a registered type's).
+pub fn key_name(host: &dyn ClientHost, key: &AeKey) -> String {
+    let _ = (host, key);
+    todo!("s0-seam-hosts: screens::key_name")
+}
+
+/// Draws `key`'s 16×16 icon at `at`, with `label` (an amount) in AE2's slot font.
+pub fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, at: [f32; 2], label: Option<&str>) {
+    let _ = (host, d, key, at, label);
+    todo!("s0-seam-hosts: craft_screens::draw_key")
+}
+
+/// StackSizeRenderer: `text` in a slot's lower right corner at `at` (the slot's top left), small or large font as the
+/// client's setting.
+pub fn slot_amount(d: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
+    let _ = (d, text, at);
+    todo!("s0-seam-hosts: craft_screens::slot_amount")
+}
+
+/// `text` cut with an ellipsis to fit `width`.
+pub fn fit_text(d: &dyn DrawContext, text: &str, width: f32) -> String {
+    let _ = (d, text, width);
+    todo!("s0-seam-hosts: screens::fit_text")
+}
+
+/// The lang's text for `key`, or `fallback`.
+pub fn translate(host: &dyn ClientHost, key: &str, fallback: &str) -> String {
+    let _ = (host, key, fallback);
+    todo!("s0-seam-hosts: screens::tr")
+}
+
+/// AE2's panel beside a screen of `width` for `slots` upgrade slots (UpgradesPanel), at the screen's origin `o`.
+pub fn side_panel(d: &mut dyn DrawContext, o: [f32; 2], width: f32, slots: usize) {
+    let _ = (d, o, width, slots);
+    todo!("s0-seam-hosts: screens::side_panel")
+}
+
+/// A SettingToggleButton at `at` (from the origin `o`) showing the states.png icon at `icon`.
+pub fn state_button(d: &mut dyn DrawContext, o: [f32; 2], at: [f32; 2], icon: [f32; 2]) {
+    let _ = (d, o, at, icon);
+    todo!("s0-seam-hosts: screens::state_button")
+}
+
+/// AppEngSlot.mayPlace / getMaxStackSize for `stack` in `slot` of an AE2 menu or a registered host's menu: whether it
+/// may go there, and the most that may.
+pub fn slot_accepts(menu: &str, slot: usize, stack: &ItemStack) -> (bool, u32) {
+    let _ = (menu, slot, stack);
+    todo!("s0-seam-hosts: storage::slot_rules")
+}
+
+/// MenuOpener.open: opens the screen of the AE2 host (or registered variant) at `pos` in the host's level for
+/// `player`; false when there is none or the player can't open it.
+pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos) -> bool {
+    let _ = (host, player, pos);
+    todo!("s0-seam-hosts: devices::open_block_menu")
+}
+
+// ---- Hook (s0-seam-hooks puts the calls in)
+
+/// The AE2 menu a registered host's own menu stands in for, and its pattern or config slots (autocraft::slot_rules,
+/// parts' slot rules); None for any menu not registered.
+#[allow(dead_code)] // Called once s0-seam-hooks lands.
+pub(crate) fn menu_base(menu: &str) -> Option<(&'static str, usize)> {
+    let _ = menu;
+    None
+}
