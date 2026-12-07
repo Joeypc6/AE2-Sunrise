@@ -153,26 +153,30 @@ impl IPayloadHandler for FromServer {
     }
 }
 
+pub(crate) fn declare_storage_for(r: &mut dyn Registrar, block: &str) {
+    let (energy, container, fluids) = (Mod::energy_of(block), Mod::container_of(block), Mod::fluids_of(block));
+    if energy.is_none() && container.is_none() && fluids.is_none() {
+        return;
+    }
+    let key = r.block_key(block);
+    if let Some(e) = energy {
+        r.block_energy(&key, e);
+    }
+    if let Some(c) = container {
+        r.block_container(&key, c);
+    }
+    if let Some(f) = fluids {
+        r.block_fluids(&key, f);
+    }
+}
+
 /// The block entities' storage, declared once per block at registration (the fork asked hooks for these; each answer
 /// depends on the block alone).
 impl Mod {
     fn declare_storage(r: &mut dyn Registrar) {
         for blocks in devices::kinds().into_values() {
             for block in blocks {
-                let (energy, container, fluids) = (Self::energy_of(&block), Self::container_of(&block), Self::fluids_of(&block));
-                if energy.is_none() && container.is_none() && fluids.is_none() {
-                    continue;
-                }
-                let key = r.block_key(&block);
-                if let Some(e) = energy {
-                    r.block_energy(&key, e);
-                }
-                if let Some(c) = container {
-                    r.block_container(&key, c);
-                }
-                if let Some(f) = fluids {
-                    r.block_fluids(&key, f);
-                }
+                declare_storage_for(r, &block);
             }
         }
     }
@@ -265,14 +269,15 @@ impl Mod {
         // side); a crafting CPU's status (no slots shown); the pattern encoding terminal's insert slot, blank and
         // encoded pattern, view cells.
         if autocraft::is_provider(block) {
-            let ret: Vec<usize> = (9..18).collect();
+            let n = crate::api::hosts::provider_slots(block);
+            let ret: Vec<usize> = (n..n + 9).collect();
             return Some(ModContainer {
-                slots: 18,
+                slots: n + 9,
                 faces: std::array::from_fn(|_| ret.clone()),
                 inputs: ret,
                 outputs: Vec::new(),
                 insert_rules: Vec::new(),
-                menu: Some("ae2:pattern_provider".to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:pattern_provider").to_owned()),
             });
         }
         if block == "ae2:molecular_assembler" {
@@ -363,13 +368,14 @@ impl Mod {
         if let Some(t) = sky_chest::fluids(block) {
             return Some(t);
         }
-        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets.
-        if matches!(block, "ae2:interface" | "ae2:cable_interface") {
+        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets (or `interface_slots` for variants).
+        if matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface") {
+            let tanks = crate::api::hosts::interface_slots(block);
             let mut t = ModFluidTanks::default();
-            t.tanks = vec![iface_fluids::TANK_MB as i32; iface_fluids::TANKS];
-            t.faces = std::array::from_fn(|_| (0..iface_fluids::TANKS).collect());
-            t.inputs = (0..iface_fluids::TANKS).collect();
-            t.outputs = (0..iface_fluids::TANKS).collect();
+            t.tanks = vec![iface_fluids::TANK_MB as i32; tanks];
+            t.faces = std::array::from_fn(|_| (0..tanks).collect());
+            t.inputs = (0..tanks).collect();
+            t.outputs = (0..tanks).collect();
             return Some(t);
         }
         autocraft::is_provider(block).then(|| {
@@ -550,6 +556,7 @@ impl Hooks for Mod {
 
     /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
     fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        crate::api::keys::seal();
         meteor::level_load(&*host, event.dimension);
     }
 

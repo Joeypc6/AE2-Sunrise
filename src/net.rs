@@ -18,6 +18,7 @@ use std::sync::Mutex;
 
 /// `ae2:name` → `name`, with AE2's flat parts and lit twins named as their blocks.
 pub(crate) fn ae2_name(id: &str) -> Option<&str> {
+    let id = crate::api::hosts::base_of(id);
     id.strip_prefix("ae2:").map(|n| match n {
         "cable_interface" => "interface",
         "cable_pattern_provider" => "pattern_provider",
@@ -68,12 +69,18 @@ pub(crate) fn is_network_block(block: &str) -> bool {
 /// The network's name for a position another mod reported as a grid node (`node_block`); never a block's id.
 pub(crate) const EXT: &str = "ae2:external_node";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Reported {
+    Cable(crate::api::ExternalNode),
+    Device(crate::api::device::DeviceNode),
+}
+
 /// One level's reported nodes: each with the tick it was last reported, and the level's tick as its rebuild last
 /// counted it.
 #[derive(Default)]
 struct ExtLevel {
     tick: u64,
-    nodes: HashMap<Pos, (crate::api::ExternalNode, u64)>,
+    nodes: HashMap<Pos, (Reported, u64)>,
 }
 
 /// Kept apart from `NETS`: a report may come while a level's state is out for its rebuild.
@@ -86,6 +93,20 @@ fn with_ext<R>(dim: &'static str, f: impl FnOnce(&mut ExtLevel) -> R) -> R {
 
 /// A node's report: a new one or a change makes the level's grids again.
 pub(crate) fn report_external(dim: &'static str, pos: Pos, node: crate::api::ExternalNode) {
+    let node = Reported::Cable(node);
+    let changed = with_ext(dim, |e| {
+        let seen = e.tick;
+        e.nodes.insert(pos, (node, seen)).is_none_or(|(was, _)| was != node)
+    });
+    if changed {
+        mark_dirty(dim);
+    }
+}
+
+/// A device node's report (`api::device::report_device_node`).
+#[allow(dead_code)]
+pub(crate) fn report_device(dim: &'static str, pos: Pos, node: crate::api::device::DeviceNode) {
+    let node = Reported::Device(node);
     let changed = with_ext(dim, |e| {
         let seen = e.tick;
         e.nodes.insert(pos, (node, seen)).is_none_or(|(was, _)| was != node)
@@ -102,12 +123,19 @@ pub(crate) fn remove_external(dim: &'static str, pos: Pos) {
     }
 }
 
-/// The node reported at `pos`, if any (a hosted position never is one).
-pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::ExternalNode> {
+fn reported(dim: &'static str, pos: Pos) -> Option<Reported> {
     if is_hosted(pos) {
         return None;
     }
     with_ext(dim, |e| e.nodes.get(&pos).map(|(n, _)| *n))
+}
+
+/// The node reported at `pos`, if any (a hosted position never is one; cables only for Joeypc6's API).
+pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::ExternalNode> {
+    match reported(dim, pos) {
+        Some(Reported::Cable(n)) => Some(n),
+        _ => None,
+    }
 }
 
 /// At a rebuild: the nodes not reported for 40 ticks go (as devices do); the positions left.
@@ -125,32 +153,54 @@ pub(crate) fn ext_kind(node: &crate::api::ExternalNode) -> NodeKind {
     NodeKind { idle_power: node.idle_power.max(0.0), ..kind }
 }
 
+fn reported_kind(node: &Reported) -> NodeKind {
+    match node {
+        Reported::Cable(n) => ext_kind(n),
+        Reported::Device(n) => {
+            let idle = n.idle_power.max(0.0);
+            if n.requires_channel { NodeKind::device(idle) } else { NodeKind::passive(idle) }
+        }
+    }
+}
+
 /// Whether an external node may connect across step `d` (its side bit).
 pub(crate) fn ext_opens(node: &crate::api::ExternalNode, d: Pos) -> bool {
     SIDES.iter().position(|s| *s == d).is_some_and(|s| node.sides >> s & 1 == 1)
 }
 
+fn reported_opens(node: &Reported, d: Pos) -> bool {
+    match node {
+        Reported::Cable(n) => ext_opens(n, d),
+        Reported::Device(n) => SIDES.iter().position(|s| *s == d).is_some_and(|s| n.sides >> s & 1 == 1),
+    }
+}
+
 /// Whether `q` (if it is an external node) opens toward its neighbour `p` (a hosted part: its cell).
 fn ext_faces(dim: &'static str, q: Pos, p: Pos) -> bool {
     let p = real(p);
-    external(dim, q).is_none_or(|n| ext_opens(&n, [p[0] - q[0], p[1] - q[1], p[2] - q[2]]))
+    reported(dim, q).is_none_or(|n| reported_opens(&n, [p[0] - q[0], p[1] - q[1], p[2] - q[2]]))
 }
 
 /// The join rule with an external node on either end, across step `d` from `a` to `b`: each external node's side
 /// bit toward the other, and an AE2 block's side taking a cable (`a_takes`, `b_takes`, asked only when needed).
+#[allow(dead_code)]
 fn ext_link(a: Option<crate::api::ExternalNode>, b: Option<crate::api::ExternalNode>, d: Pos, a_takes: impl FnOnce() -> bool, b_takes: impl FnOnce() -> bool) -> bool {
+    reported_link(a.map(Reported::Cable), b.map(Reported::Cable), d, a_takes, b_takes)
+}
+
+fn reported_link(a: Option<Reported>, b: Option<Reported>, d: Pos, a_takes: impl FnOnce() -> bool, b_takes: impl FnOnce() -> bool) -> bool {
     let back = [-d[0], -d[1], -d[2]];
     match (a, b) {
-        (Some(x), Some(y)) => ext_opens(&x, d) && ext_opens(&y, back),
-        (Some(x), None) => ext_opens(&x, d) && b_takes(),
-        (None, Some(y)) => ext_opens(&y, back) && a_takes(),
+        (Some(x), Some(y)) => reported_opens(&x, d) && reported_opens(&y, back),
+        (Some(x), None) => reported_opens(&x, d) && b_takes(),
+        (None, Some(y)) => reported_opens(&y, back) && a_takes(),
         (None, None) => false,
     }
 }
 
 /// The block at `pos` as the grid walk sees it: a reported external node is `EXT`, else `block_id`.
 pub(crate) fn node_block(host: &dyn Host, level: LevelRef, pos: Pos) -> String {
-    if external(host.dimension(), pos).is_some() {
+    if reported(host.dimension(), pos).is_some() {
         return EXT.to_owned();
     }
     block_id(host, level, pos)
@@ -189,7 +239,7 @@ pub(crate) fn channels_at(dim: &'static str, pos: Pos) -> Option<u32> {
 
 /// Parts: they sit on a cable and join it through their back.
 pub(crate) fn is_part(block: &str) -> bool {
-    block.strip_prefix("ae2:").is_some_and(|n| {
+    crate::api::hosts::base_of(block).strip_prefix("ae2:").is_some_and(|n| {
         n.ends_with("_bus")
             || n.ends_with("_p2p_tunnel")
             || n.ends_with("_plane")
@@ -218,6 +268,7 @@ pub(crate) fn joins(a: &str, b: &str) -> bool {
 
 pub(crate) fn is_crafting(block: &str) -> bool {
     matches!(ae2_name(block), Some(n) if n.starts_with("crafting_") && n != "crafting_terminal" || n.ends_with("_crafting_storage"))
+        || crate::api::hosts::cpu_role(block).is_some()
 }
 
 /// The grid node each block is (AE2's IGridNode flags and idle draw, AE a tick).
@@ -225,7 +276,7 @@ pub(crate) fn node_kind(block: &str) -> NodeKind {
     if let Some((_, dense)) = cable(block) {
         return if dense { NodeKind::DENSE_CABLE } else { NodeKind::CABLE };
     }
-    match ae2_name(block).unwrap_or("") {
+    let mut kind = match ae2_name(block).unwrap_or("") {
         "controller" => NodeKind::CONTROLLER,
         "drive" => NodeKind::device(2.0),
         "chest" => NodeKind::device(1.0),
@@ -249,7 +300,11 @@ pub(crate) fn node_kind(block: &str) -> NodeKind {
         // PhantomNodeBlockEntity's main node: GridNode's defaults (idle 1 AE/t, no flags).
         "debug_phantom_node" => NodeKind::passive(1.0),
         _ => NodeKind::passive(0.0),
+    };
+    if let Some(p) = crate::api::hosts::idle_power(block) {
+        kind.idle_power = p;
     }
+    kind
 }
 
 /// CreativeEnergyCellBlockEntity.getAEMaxPower.
@@ -1026,12 +1081,12 @@ pub(crate) fn links(host: &dyn Host, level: LevelRef, p: Pos, a: &str, q: Pos, b
         let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
         let back = [-d[0], -d[1], -d[2]];
         let takes = |x: Pos, y: Pos, block: &str, dir: Pos| !crate::bus::blocked(host, level, x, y) && open_toward(host, level, x, block, dir);
-        let ea = if a == EXT { external(dim, p) } else { None };
-        let eb = if b == EXT { external(dim, q) } else { None };
+        let ea = if a == EXT { reported(dim, p) } else { None };
+        let eb = if b == EXT { reported(dim, q) } else { None };
         if (a == EXT && ea.is_none()) || (b == EXT && eb.is_none()) {
             return false;
         }
-        return ext_link(ea, eb, d, || takes(p, q, a, d), || takes(q, p, b, back));
+        return reported_link(ea, eb, d, || takes(p, q, a, d), || takes(q, p, b, back));
     }
     if crate::bus::blocked(host, level, p, q) || crate::bus::blocked(host, level, q, p) {
         return false;
@@ -1075,13 +1130,26 @@ pub(crate) fn crafting_clusters(blocks: &HashMap<Pos, String>) -> (HashMap<Pos, 
             }
             i += 1;
         }
-        let (lo, hi) = cluster.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(lo, hi), p| {
-            (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
-        });
-        let volume: i64 = (0..3).map(|k| (hi[k] - lo[k] + 1) as i64).product();
-        let storage = cluster.iter().any(|p| blocks[p].ends_with("_crafting_storage"));
-        if volume != cluster.len() as i64 || !storage {
-            continue;
+        let ids: Vec<(Pos, &str)> = cluster.iter().map(|p| (*p, blocks[p].as_str())).collect();
+        match crate::api::hosts::cluster_valid(&ids) {
+            Some(ok) => {
+                if !ok {
+                    continue;
+                }
+            }
+            None => {
+                let (lo, hi) = cluster.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(lo, hi), p| {
+                    (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+                });
+                let volume: i64 = (0..3).map(|k| (hi[k] - lo[k] + 1) as i64).product();
+                let storage = cluster.iter().any(|p| {
+                    blocks[p].ends_with("_crafting_storage")
+                        || matches!(crate::api::hosts::cpu_role(&blocks[p]), Some(crate::api::hosts::CpuRole::Storage { .. }))
+                });
+                if volume != cluster.len() as i64 || !storage {
+                    continue;
+                }
+            }
         }
         let members: HashSet<Pos> = cluster.iter().copied().collect();
         for p in &cluster {
@@ -1143,7 +1211,7 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             if blocks.contains_key(&p) {
                 continue;
             }
-            let kind = if name == EXT { external(dim, p).map_or(NodeKind::CABLE, |e| ext_kind(&e)) } else { node_kind(&name) };
+            let kind = if name == EXT { reported(dim, p).map_or(NodeKind::CABLE, |e| reported_kind(&e)) } else { node_kind(&name) };
             graph.add_node(pack(p), kind, p);
             blocks.insert(p, name.clone());
             // An ME tunnel's front is a network of its own (MEP2PTunnelPart's outer node): walked too.
@@ -1813,5 +1881,22 @@ mod external_node_tests {
         assert!(!cell_side_takes(&empty, 0), "no cable");
         assert!(is_network_block(EXT) && !is_device(EXT) && cable(EXT).is_none() && !is_part(EXT));
         assert!(joins(EXT, "ae2:red_smart_cable"), "transparent");
+    }
+
+    #[test]
+    fn reported_device_with_requires_channel_takes_a_channel() {
+        const DIM: &str = "test:device_channel";
+        let dev = crate::api::device::DeviceNode::new(63, 1.5);
+        report_device(DIM, [1, 64, 1], dev);
+        assert_eq!(external(DIM, [1, 64, 1]), None, "device nodes do not show as cable external nodes");
+        let rep = reported(DIM, [1, 64, 1]).expect("reported device present");
+        let kind = reported_kind(&rep);
+        assert!(kind.requires_channel);
+        assert_eq!(kind.idle_power, 1.5);
+
+        let passive = crate::api::device::DeviceNode::new(63, 0.5).without_channel();
+        assert!(!reported_kind(&Reported::Device(passive)).requires_channel);
+        remove_external(DIM, [1, 64, 1]);
+        assert!(reported(DIM, [1, 64, 1]).is_none());
     }
 }

@@ -80,6 +80,8 @@ pub(crate) enum Cell {
     Formation(crate::planes::Formation),
     /// fixA: a storage bus on an unconfigured ME interface: that interface's network (`NetMount`).
     Net(Box<NetMount>),
+    /// An addon's custom cell inventory (`api::hosts::CellHandler`).
+    Addon(Box<dyn crate::api::hosts::CellInventory>),
 }
 
 impl MeStorage for Cell {
@@ -90,6 +92,7 @@ impl MeStorage for Cell {
             Cell::External(e) => e.insert(what, amount, mode),
             Cell::Formation(f) => f.insert(what, amount, mode),
             Cell::Net(n) => n.insert(what, amount, mode),
+            Cell::Addon(c) => c.insert(what, amount, mode),
         }
     }
     fn extract(&mut self, what: &AeKey, amount: i64, mode: Actionable) -> i64 {
@@ -99,6 +102,7 @@ impl MeStorage for Cell {
             Cell::External(e) => e.extract(what, amount, mode),
             Cell::Formation(f) => f.extract(what, amount, mode),
             Cell::Net(n) => n.extract(what, amount, mode),
+            Cell::Addon(c) => c.extract(what, amount, mode),
         }
     }
     fn available_stacks(&self, out: &mut KeyCounter) {
@@ -108,6 +112,11 @@ impl MeStorage for Cell {
             Cell::External(e) => e.available_stacks(out),
             Cell::Formation(f) => f.available_stacks(out),
             Cell::Net(n) => n.available_stacks(out),
+            Cell::Addon(c) => {
+                for (k, n) in c.list() {
+                    out.add(&k, n);
+                }
+            }
         }
     }
     fn is_preferred_for(&self, what: &AeKey) -> bool {
@@ -117,6 +126,7 @@ impl MeStorage for Cell {
             Cell::External(e) => e.is_preferred_for(what),
             Cell::Formation(f) => f.is_preferred_for(what),
             Cell::Net(n) => n.is_preferred_for(what),
+            Cell::Addon(_) => false,
         }
     }
     fn as_any(&mut self) -> &mut dyn std::any::Any {
@@ -398,7 +408,10 @@ pub(crate) fn open(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, o
                 None => {
                     let inv = match cell_type(sid(stack)) {
                         Some(cell) => Cell::Basic(cell_inventory(stack, cell)),
-                        None => Cell::Creative(cell_config(stack)),
+                        None => match crate::api::hosts::open_cell(&*host, stack) {
+                            Some(c) => Cell::Addon(c),
+                            None => Cell::Creative(cell_config(stack)),
+                        },
                     };
                     match id.filter(|(i, _)| !taken(&mounted, *i)) {
                         Some((i, v)) => (i, v, inv),
@@ -468,32 +481,50 @@ pub(crate) fn close(host: &mut dyn ServerHost, o: Opened, own: &mut Own<'_>) -> 
     let mut changed = remounted || ext_changed;
     let mut writes: Vec<(&'static str, Pos, usize, ItemStack)> = Vec::new();
     for i in 0..mounted.cells.len() {
-        let Some(Cell::Basic(cell)) = mounted.storage.get_mut(i as u64) else {
-            let (d, pos, slot, cid, ver) = mounted.cells[i];
-            if ver < 0 && let Some((_, _, _, st)) = found.iter().find(|(fd, p, s, _)| *fd == d && *p == pos && *s == slot) {
-                let mut st = st.clone();
-                set_cell_id(&mut st, cid, 0, 1);
-                mounted.cells[i].4 = 0;
-                writes.push((d, pos, slot, st));
+        match mounted.storage.get_mut(i as u64) {
+            Some(Cell::Basic(cell)) => {
+                let contents = cell.persist();
+                let (d, pos, slot, cid, ver) = mounted.cells[i];
+                if contents.is_none() && ver >= 0 {
+                    continue;
+                }
+                changed |= contents.is_some();
+                let status = status_number(cell.status());
+                let ver = ver + 1;
+                mounted.cells[i].4 = ver;
+                let Some((_, _, _, stack)) = found.iter().find(|(fd, p, s, _)| *fd == d && *p == pos && *s == slot) else { continue };
+                let mut stack = stack.clone();
+                if let Some(contents) = &contents {
+                    write_cell(&mut stack, contents);
+                }
+                set_cell_id(&mut stack, cid, ver, status);
+                writes.push((d, pos, slot, stack));
             }
-            continue;
-        };
-        let contents = cell.persist();
-        let (d, pos, slot, cid, ver) = mounted.cells[i];
-        if contents.is_none() && ver >= 0 {
-            continue;
+            Some(Cell::Addon(cell)) => {
+                let (d, pos, slot, cid, ver) = mounted.cells[i];
+                let Some((_, _, _, stack)) = found.iter().find(|(fd, p, s, _)| *fd == d && *p == pos && *s == slot) else { continue };
+                let mut stack = stack.clone();
+                let persisted = cell.persist(&mut stack);
+                if !persisted && ver >= 0 {
+                    continue;
+                }
+                changed |= persisted;
+                let status = addon_status_number(cell.status());
+                let ver = ver + 1;
+                mounted.cells[i].4 = ver;
+                set_cell_id(&mut stack, cid, ver, status);
+                writes.push((d, pos, slot, stack));
+            }
+            _ => {
+                let (d, pos, slot, cid, ver) = mounted.cells[i];
+                if ver < 0 && let Some((_, _, _, st)) = found.iter().find(|(fd, p, s, _)| *fd == d && *p == pos && *s == slot) {
+                    let mut st = st.clone();
+                    set_cell_id(&mut st, cid, 0, 1);
+                    mounted.cells[i].4 = 0;
+                    writes.push((d, pos, slot, st));
+                }
+            }
         }
-        changed |= contents.is_some();
-        let status = status_number(cell.status());
-        let ver = ver + 1;
-        mounted.cells[i].4 = ver;
-        let Some((_, _, _, stack)) = found.iter().find(|(fd, p, s, _)| *fd == d && *p == pos && *s == slot) else { continue };
-        let mut stack = stack.clone();
-        if let Some(contents) = &contents {
-            write_cell(&mut stack, contents);
-        }
-        set_cell_id(&mut stack, cid, ver, status);
-        writes.push((d, pos, slot, stack));
     }
     for (d, pos, slot, stack) in writes {
         let wrote = if own_is(own, host_dim, d, pos) {
@@ -743,7 +774,7 @@ fn generation(dim: &'static str, scope: Scope) -> u64 {
 
 /// How much of a key one AE moves (AEKeyType.transferFactor): fluids by the bucket.
 fn transfer_factor(key: &AeKey) -> f64 {
-    if key.key_type() == KeyType::Fluids { 1000.0 } else { 1.0 }
+    key.key_type().transfer_factor()
 }
 
 /// How much of `want` the grid's power can move: `availablePower * factor + 0.9`.

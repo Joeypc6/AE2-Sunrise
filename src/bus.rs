@@ -1815,6 +1815,9 @@ pub(crate) fn on_open_side(player: Option<u128>, pos: Option<Pos>, slot: usize) 
 
 /// The content menu a part's own block opens.
 fn menu_name(id: &str) -> Option<&'static str> {
+    if let Some(m) = crate::api::hosts::menu_of(id) {
+        return Some(m);
+    }
     if let Some((m, _)) = crate::parts::menu_of(id) {
         return Some(m);
     }
@@ -2499,12 +2502,12 @@ pub(crate) fn own_slots(id: &str) -> usize {
     if let Some((_, n)) = crate::parts::menu_of(id) {
         return n;
     }
-    match id {
+    match crate::api::hosts::base_of(id) {
         "ae2:terminal" => 1 + crate::storage::VIEW_CELLS,
         "ae2:crafting_terminal" => 11 + crate::storage::VIEW_CELLS,
         "ae2:pattern_encoding_terminal" => 3 + crate::storage::VIEW_CELLS,
         "ae2:pattern_access_terminal" => 1,
-        "ae2:cable_pattern_provider" => 18,
+        "ae2:cable_pattern_provider" => 9 + crate::api::hosts::provider_slots(id),
         _ => 0,
     }
 }

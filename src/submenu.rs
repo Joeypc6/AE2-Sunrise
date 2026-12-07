@@ -109,7 +109,7 @@ impl MenuHost {
             (MenuHost::Item { .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => true,
             (MenuHost::Block { block, chest_term, .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => !chest_term && crate::storage::is_terminal(block),
             (MenuHost::Block { block, chest_term: false, .. }, PRIORITY) => crate::priority::has_priority(block) || crate::autocraft::is_provider(block),
-            (MenuHost::Block { block, .. }, SET_STOCK) => matches!(block.as_str(), "ae2:interface" | "ae2:cable_interface"),
+            (MenuHost::Block { block, .. }, SET_STOCK) => matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface"),
             _ => false,
         }
     }
