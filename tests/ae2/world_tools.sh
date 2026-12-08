@@ -348,12 +348,21 @@ eventually "the cube is on the compass's list" 10 20 "minecraft:overworld $CX $C
 cmd "gamemode creative"; cmd "clear @s"
 c tp $((CX + 80)) 150 "$CZ" >/dev/null; c --timeout 200 wait-ready >/dev/null
 hand ae2:meteorite_compass; c key space tap >/dev/null; w 2; c key space tap >/dev/null; w 40
-# YAW OUT: the compass's hotbar icon while facing YAW.
-icon(){ local tmp; tmp=$(mktemp --suffix=.png); c look "$1" 0 >/dev/null; w 20; c screenshot "$tmp" >/dev/null; python3 -c 'import sys; from PIL import Image; Image.open(sys.argv[1]).crop((532, 840, 592, 896)).convert("RGB").save(sys.argv[2])' "$tmp" "$2"; rm -f "$tmp"; }
+# YAW OUT: the compass's slot in the inventory screen (opaque behind it) while facing YAW.
+icon(){
+  local tmp box
+  tmp=$(mktemp --suffix=.png); c look "$1" 0 >/dev/null; w 20; c open-inventory >/dev/null; w 10
+  box=$(c ui | python3 -c 'import json, sys; print(*next([int(v * 3) for v in w["bounds"]] for w in json.load(sys.stdin)["widgets"] if w["id"] == "slot-0"))')
+  c screenshot "$tmp" >/dev/null
+  [ -n "${3:-}" ] && shot "$3"
+  python3 -c 'import sys; from PIL import Image; x, y, w, h = map(int, sys.argv[3].split()); Image.open(sys.argv[1]).crop((x, y, x + w, y + h)).convert("RGB").save(sys.argv[2])' "$tmp" "$2" "$box"
+  c close >/dev/null; w 5; rm -f "$tmp"
+}
 differ(){ python3 -c 'import sys; from PIL import Image, ImageChops; a, b = (Image.open(f) for f in sys.argv[1:]); print("differs" if ImageChops.difference(a, b).getbbox() else "same")' "$1" "$2"; }
 ICONS=$(mktemp -d)
-icon 90 "$ICONS/to.png"; shot compass-facing-meteorite
-icon 90 "$ICONS/to2.png"; icon -90 "$ICONS/away.png"; shot compass-facing-away
+icon 90 "$ICONS/to.png" compass-facing-meteorite
+icon 90 "$ICONS/to2.png"
+icon -90 "$ICONS/away.png" compass-facing-away
 same "the needle holds still while the player does" "$(differ "$ICONS/to.png" "$ICONS/to2.png")" same
 same "the needle turns when the player turns around" "$(differ "$ICONS/to.png" "$ICONS/away.png")" differs
 rm -rf "$ICONS"
@@ -362,12 +371,12 @@ section "rows 2 and 6: breaking the cube drops the four presses, and picking the
 cmd "advancement revoke @s everything"; cmd "clear @s"
 check "Presses is not earned yet" "$(has_adv presses)" "failed"
 check "the root advancement is not earned yet" "$(has_adv root)" "failed"
-cmd "gamemode survival"; cmd "give @s minecraft:copper_ingot"
-eventually "a copper ingot earns the AE2 root advancement" 10 10 "passed" has_adv root
 cmd "fill $((CX - 1)) $((CY + 1)) $((CZ - 1)) $((CX + 1)) $((CY + 3)) $((CZ + 3)) minecraft:air"
 cmd "fill $((CX - 1)) $((CY - 1)) $((CZ + 1)) $((CX + 1)) $((CY - 1)) $((CZ + 3)) minecraft:stone"
 cmd "fill $((CX - 1)) $CY $((CZ + 1)) $((CX + 1)) $CY $((CZ + 3)) minecraft:air"
 c tp "$CX.5" "$CY" "$((CZ + 2)).5" >/dev/null; w 20
+cmd "gamemode survival"; cmd "give @s minecraft:copper_ingot"
+eventually "a copper ingot earns the AE2 root advancement" 10 10 "passed" has_adv root
 hand minecraft:diamond_pickaxe
 same "the cube is there before mining" "$(blockstate "$CX" "$CY" "$CZ")" "ae2:mysterious_cube"
 c --timeout 120 break "$CX" "$CY" "$CZ" >/dev/null; w 10; c collect 8 >/dev/null; w 20
@@ -389,12 +398,11 @@ TM=$(typed ae2 testmeteorites 500); echo "$TM" | grep -i meteorite | head -3 | s
 check "testmeteorites reports the generated meteorite" "$TM" "Meteorite at .*radius"
 check "compass reports each section of the chunk" "$(typed ae2 compass)" "CompassTestSection\|Section"
 PX=$((CX + 120)); PZ=$CZ
-c tp "$PX" 120 "$PZ" >/dev/null; c --timeout 200 wait-ready >/dev/null
-cmd "forceload add $((PX - 32)) $((PZ - 32)) $((PX + 32)) $((PZ + 32))"; w 40
-cmd "fill $((PX - 2)) 100 $((PZ - 2)) $((PX + 2)) 100 $((PZ + 2)) minecraft:stone"
-c tp "$PX.5" 101 "$PZ.5" >/dev/null; w 10
+cmd "gamemode spectator"; c tp "$PX" 200 "$PZ" >/dev/null; c --timeout 200 wait-ready >/dev/null; w 40
+cmd "execute positioned $PX 0 $PZ positioned over motion_blocking_no_leaves run tp @s ~0.5 ~ ~0.5"; cmd "gamemode creative"; w 20
+echo "  placer used from $(position)"
 hand ae2:debug_meteorite_placer
-c look-at "$PX.8" 101.0 "$((PZ + 1)).5" >/dev/null; w 3; c use-item >/dev/null; w 60
+c look 0 55 >/dev/null; w 5; c use-item >/dev/null; w 60
 chat | grep -i -E "meteor|radius" | head -3 | sed 's/^/    /'
 PLACED=$(c find-block ae2:sky_stone_block 32 | python3 -c 'import json, sys; print(json.load(sys.stdin).get("count", 0))')
 echo "  sky stone blocks within 32 of the placer's spot: $PLACED"
@@ -402,6 +410,7 @@ same "the debug meteorite placer builds a meteorite" "$(yes_if "$PLACED > 20")" 
 
 section "row 8: /ae2 setuptestworld in a superflat world"
 new_world "${WORLD}Flat" flat 1
+same "the superflat world is open" "$(c state | python3 -c 'import json, sys; print(json.load(sys.stdin)["world"])')" "${WORLD}Flat"
 OUT=$(typed ae2 setuptestworld ae2:inscriber); w 40
 check "setuptestworld ae2:inscriber completes" "$(chat)" "TestWorldSetupComplete\|setup completed\|Setup complete\|complete"
 nocheck "without a failure message" "$(chat)" "TestWorldSetupFailed\|Failed"
