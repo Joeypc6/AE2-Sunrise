@@ -13,6 +13,7 @@ use crate::cells::*;
 use crate::core::{AeKey, AmountFormat, KeyType};
 use crate::storage::*;
 use crate::util::*;
+use mod_api::client::hud_layout::PoseOp;
 use mod_api::*;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -541,7 +542,7 @@ fn draw_terminal(host: &dyn ClientHost, block: &str, d: &mut dyn DrawContext, o:
         // AE2's small amounts (StackSizeRenderer at half size).
         if crate::api::keys::draw(host, d, &e.key, at) {
         } else if e.key.key_type() == KeyType::Fluids {
-            d.fluid(e.key.id(), at, 16.0);
+            draw_fluid(host, d, e.key.id(), at, 16.0);
         } else if let Some(stack) = &e.stack {
             d.gui_draw_item_with(stack, at, None);
         }
@@ -701,6 +702,15 @@ fn search_matches(query: &str, name: &str, id: &str, tips: Option<&str>, tagged:
             }
         })
     })
+}
+
+/// A fluid's textured sprite (its still sprite, tinted, as the world and recipe viewers draw it) in a `size` square at `at`.
+pub(crate) fn draw_fluid(host: &dyn ClientHost, d: &mut dyn DrawContext, id: &str, at: [f32; 2], size: f32) {
+    let Some(key) = host.fluid_key(id) else { return };
+    let stack = FluidStack::new(key, 1);
+    let scale = size / 16.0;
+    let ops = [PoseOp::Translate(at[0], at[1]), PoseOp::Scale(scale, scale)];
+    let _ = d.draw_gui(&mut |canvas: &mut dyn GuiCanvas| canvas.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.fluid(&stack, [0.0, 0.0, 16.0, 16.0])));
 }
 
 /// An item's or fluid's name as the lang has it.

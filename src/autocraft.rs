@@ -1957,7 +1957,25 @@ fn job_stall(dim: &'static str, key: Pos, left: f64, tick: u64) -> u8 {
 pub(crate) fn cpu_name(host: &dyn Host, loc: Loc) -> Option<String> {
     let blocks = with_state(|s| s.cpus.get(&loc).map(|c| c.blocks.clone()))?;
     let level = host.level(loc.0)?;
-    blocks.iter().find_map(|p| host.block_entity(level, *p).and_then(|b| b.name(host)))
+    blocks.iter().find_map(|p| {
+        let be = host.block_entity(level, *p)?;
+        be.name(host).or_else(|| be.data(host).as_ref().and_then(custom_name_in))
+    })
+}
+
+/// The anvil name a placed block's entity keeps in its `components` (Sunrise fills them from the placed item, as
+/// BlockItem.applyComponentsFromItemStack), as plain text.
+fn custom_name_in(nbt: &Compound) -> Option<String> {
+    let Some(Tag::Compound(components)) = nbt.get(&java("components")) else { return None };
+    let name = match components.get(&java("minecraft:custom_name"))? {
+        Tag::String(s) => crate::inscriber::text_of(&s.to_string_lossy()),
+        Tag::Compound(c) => match c.get(&java("text")) {
+            Some(Tag::String(t)) => t.to_string_lossy(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (!name.is_empty()).then_some(name)
 }
 
 /// `#name <number> <name>` for each named CPU of `cpus` (CraftingCPURecord's name).
@@ -2867,5 +2885,20 @@ mod s6_tests {
         assert!(with_state(|s| !s.sent.contains_key(&(gone, NET_CPU)) && !s.status_view.contains_key(&gone) && !s.planning.contains_key(&gone)));
         assert!(with_state(|s| s.status_view.contains_key(&stays) && s.planning.contains_key(&stays)));
         logged_out(stays);
+    }
+
+    #[test]
+    fn anvil_name_is_read_from_the_block_entity_components() {
+        let named = |v: Tag| {
+            let mut components = Compound::new();
+            components.insert(java("minecraft:custom_name"), v);
+            let mut nbt = Compound::new();
+            nbt.insert(java("components"), Tag::Compound(components));
+            nbt
+        };
+        assert_eq!(custom_name_in(&named(Tag::String(java("Big Brain")))).as_deref(), Some("Big Brain"));
+        assert_eq!(custom_name_in(&named(Tag::String(java(r#"{"text":"Big Brain"}"#)))).as_deref(), Some("Big Brain"));
+        assert_eq!(custom_name_in(&named(Tag::String(java("")))), None);
+        assert_eq!(custom_name_in(&Compound::new()), None);
     }
 }
