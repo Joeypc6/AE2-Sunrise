@@ -299,6 +299,7 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
 
 pub(crate) fn screen_draw(host: &dyn ClientHost, block: &str, data: &[i32], d: &mut dyn DrawContext, o: [f32; 2]) -> bool {
     if let Some(part) = crate::api::menu::part_screen(block) {
+        store_screen_data(data);
         (part.draw)(host, d, o);
         return true;
     }
@@ -351,8 +352,9 @@ pub(crate) fn screen_draw(host: &dyn ClientHost, block: &str, data: &[i32], d: &
     false
 }
 
-pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, _data: &[i32], at: [f32; 2], _right: bool) -> Option<Option<i32>> {
+pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], _right: bool) -> Option<Option<i32>> {
     if let Some(part) = crate::api::menu::part_screen(block) {
+        store_screen_data(data);
         return (part.click)(host, at, _right);
     }
     if is_provider(block) {
@@ -1202,9 +1204,17 @@ pub(crate) fn closing() {
     });
 }
 
-/// The open part screen's menu data slots as last drawn; the screens lane fills it.
+static SCREEN_DATA: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// The open part screen's menu data slots as last drawn.
 pub(crate) fn screen_data() -> Vec<i32> {
-    Vec::new()
+    SCREEN_DATA.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn store_screen_data(data: &[i32]) {
+    let mut g = SCREEN_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    g.clear();
+    g.extend_from_slice(data);
 }
 
 /// A message for the server on the next client tick (`ae2:craft`).
@@ -1592,6 +1602,14 @@ pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_data_is_the_last_draws_slots() {
+        store_screen_data(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(screen_data(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        store_screen_data(&[7, 0, 0, 0, 1]);
+        assert_eq!(screen_data(), [7, 0, 0, 0, 1]);
+    }
 
     #[test]
     fn entry_texts() {
