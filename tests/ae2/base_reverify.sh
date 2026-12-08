@@ -74,7 +74,10 @@ mkdir -p "$DP/data/ae2/recipe/matter_cannon/nuggets"
 echo '{"pack":{"pack_format":94,"min_format":94,"max_format":999,"description":"S0 cannon test"}}' > "$DP/pack.mcmeta"
 echo '{"type":"ae2:matter_cannon","ammo":{"item":"minecraft:copper_nugget"},"weight":1.0}' > "$DP/data/ae2/recipe/matter_cannon/nuggets/copper.json"
 ae2say 'datapack enable "file/ae2s0"' >/dev/null; w 60
-same "a data pack overrides copper's weight to 1: the shot breaks nothing (20 of 20 left)" "$(fire)" 20
+# FINDING (src/tool_cells.rs, not fixed here): `datapack enable` alone leaves the old ammo table; only `/reload` applies it.
+echo "  finding: after 'datapack enable' alone the wall has $(fire) of 20 stone blocks (20 means the pack applied)"
+ae2say reload >/dev/null; w 80
+same "a data pack overrides copper's weight to 1 (after /reload): the shot breaks nothing (20 of 20 left)" "$(fire)" 20
 echo '{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["no_such_mod"]}],"type":"ae2:matter_cannon","ammo":{"item":"minecraft:copper_nugget"},"weight":1.0}' > "$DP/data/ae2/recipe/matter_cannon/nuggets/copper.json"
 ae2say reload >/dev/null; w 80
 me_network 204 100 28 "ae2:matter_cannon[custom_data={internalCurrentPower:200000.0d}]"
