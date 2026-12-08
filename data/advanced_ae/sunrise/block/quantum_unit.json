@@ -41,5 +41,8 @@
     "side_down": "false",
     "structure": "false",
     "powered": "false"
+  },
+  "components": {
+    "minecraft:rarity": "common"
   }
 }

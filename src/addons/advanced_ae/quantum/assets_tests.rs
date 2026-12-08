@@ -1,7 +1,7 @@
 //! The Quantum Computer's shipped models, textures and names (aae4.md §4).
 
 use crate::addons::advanced_ae::NS;
-use crate::addons::advanced_ae::quantum::wire::BLOCKS;
+use crate::addons::advanced_ae::quantum::wire::{BLOCKS, Kind};
 use mod_api::serde_json::{self, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -106,5 +106,25 @@ fn blocks_and_tooltips_are_named_with_placeholders_sunrise_fills() {
     }
     for (key, text) in lang.as_object().expect("lang is an object") {
         assert!(formats(text.as_str().unwrap_or_default()), "{key}: Sunrise can't fill {text}");
+    }
+}
+
+#[test]
+fn item_rarities_are_upstreams() {
+    for (id, kind) in BLOCKS {
+        let (ns, path) = id.split_once(':').expect("a namespaced id");
+        let block = json(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("data/{ns}/sunrise/block/{path}.json")));
+        // The beacon item the other blocks are templated on is itself rare, so they must say their own.
+        let inherited = match block["template"].as_str() {
+            Some("minecraft:beacon") => "rare",
+            Some("minecraft:glass") => "common",
+            other => panic!("{id}: unknown template {other:?}"),
+        };
+        let expected = match kind {
+            Kind::Core | Kind::Entangler | Kind::MultiThreader => "epic",
+            Kind::Storage256 => "rare",
+            Kind::Unit | Kind::Storage128 | Kind::Accelerator | Kind::Structure => "common",
+        };
+        assert_eq!(block["components"]["minecraft:rarity"].as_str().unwrap_or(inherited), expected, "{id}");
     }
 }
