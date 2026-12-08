@@ -1,20 +1,39 @@
-# Applied Energistics 2 for Sunrise (Early Access)
+# Applied Energistics 2 + Addons for Sunrise (Early Access)
 
 <p align="center"><img src="icon.png" alt="Applied Energistics 2" width="128"></p>
 
-Applied Energistics 2 (TeamAppliedEnergistics, LGPL-3.0; textures, models, sounds and guide CC BY-NC-SA 3.0; see
-`LICENSE`, `NOTICE`) as a native mod on Sunrise's mod API. The Rust code is a rewrite; no Java code runs.
+Fork of [Joeypc6/AE2-Sunrise](https://github.com/Joeypc6/AE2-Sunrise) adding public addon seams (`ae2::api`) and
+in-fork Sunrise ports of Applied Energistics 2 addons, built as a single native `.smod` on Sunrise's mod API. The Rust
+code is a rewrite; no Java code runs.
 
-**Early Access:** most of AE2 works as in Java (see [PARITY.md](PARITY.md): 91% of 434 audited features), but it is
-a large mod on a young modding API. Expect rough edges, and report what you find in this repository's issues.
+Applied Energistics 2 is by TeamAppliedEnergistics (LGPL-3.0; textures, models, sounds and guide CC BY-NC-SA 3.0),
+ported to Sunrise by Joeypc6. Bundled addon credits and licences (AlmostReliable, GlodBlock & Sea_Kerman, pedroksl &
+Jm3, ramidzkh / Applied Energistics) are listed in [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), and [`LICENSES/`](LICENSES/).
 
-- **Mod id** `ae2`, **version** 15.4.16.
+**Early Access:** most of AE2 works as in Java (see [PARITY.md](PARITY.md)), but it is a large mod on a young modding
+API. Expect rough edges, and report what you find in this repository's issues.
+
+- **Mod id** `ae2`, **version** 15.4.16 (also owns addon namespaces `merequester`, `extendedae`, `advanced_ae`, `appmek`).
 - **Game build:** pinned to Sunrise Dev 2026-12-02, game commit `814d486a73389a36d02a4e5b1e04e43edd13a439`,
   Minecraft 26.3. The launcher compiles the mod from this source against that build; a newer build needs a repinned
   release.
 - **Native code is not sandboxed:** the launcher asks you to trust it before building it.
 - **Optional:** built-in `jei` (AE2's recipe categories and the terminal's recipe transfer), `jade` (network and part details),
-  `guideme` (the W guide). AE2 works without them.
+  `guideme` (the W guide), `machine_work` (crafting ETA machine pace). AE2 works without them.
+
+## Addon Seams & Bundled Addons
+
+Public addon seams live in [`src/api/`](src/api/mod.rs) and are specified in [`docs/addon-api.md`](docs/addon-api.md)
+(network storage, crafting requests, grid devices, open `KeyType` registry, host/menu registration). Addon modules live
+under [`src/addons/`](src/addons/mod.rs) and are enabled via `RELEASED` in `src/addons/mod.rs` as each slice passes
+in-game verification and review.
+
+| Addon | Namespace | Upstream | Status on `main` | Docs & Parity |
+|---|---|---|---|---|
+| **ME Requester** | `merequester` | AlmostReliable (`1.20.1-forge`, LGPL-3.0-only) | **Enabled (Slice 1)** — ME Requester block, stock check & autocrafting loop, scrollable UI, persistence (Slice 2 Requester Terminal next) | [README](docs/addons/merequester/README.md) · [PARITY](docs/addons/merequester/PARITY.md) |
+| **ExtendedAE** | `extendedae` | GlodBlock / Sea_Kerman (`1.20.1-forge`, LGPL-3.0) | Planned | — |
+| **AdvancedAE** | `advanced_ae` | pedroksl / Jm3 (`forge/1.20.1`, LGPL-3.0) | Planned | — |
+| **Applied Mekanistics** | `appmek` | ramidzkh / Applied Energistics (`dev/1.20.1`, LGPL-3.0-or-later + CC BY-NC-SA 3.0 assets) | Planned (gated on a public Sunrise Mekanism port) | — |
 
 ## Screenshots
 
