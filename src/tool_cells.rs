@@ -3,90 +3,19 @@
 //! drive or an ME chest to be filled (and their tooltip shows bytes and types as a cell's), each keeping out what it
 //! can't use (`isBlackListed`); their cards go on in the cell workbench (`Upgrades.add` for each, InitUpgrades).
 //!
-//! The matter cannon's ammo and weights are AE2's matter-cannon ammo data (`data/ae2/recipes/matter_cannon/`,
-//! MatterCannonAmmoProvider); a data pack's `ae2:matter_cannon` recipes are read too. Which items a cell takes is
-//! decided from item tags, so the answer is kept per item id, worked out on the server's tick (`refresh`) and read
+//! The matter cannon's ammo and weights are only the loaded `ae2:matter_cannon` recipes (AE2's own are
+//! `data/ae2/recipe/matter_cannon/`), so a data pack adds, overrides and removes them. Which items a cell takes is
+//! decided from recipes and item tags, so the answer is kept per item id, worked out on the server (`refresh`) and read
 //! where a cell is mounted (`cells::cell_inventory`, which has no host).
 
 use crate::core::{CellType, KeyType};
+use mod_api::serde_json::Value;
 use mod_api::*;
 use std::collections::HashMap;
 use std::sync::RwLock;
 
 pub(crate) const CANNON: &str = "ae2:matter_cannon";
 pub(crate) const APPLICATOR: &str = "ae2:color_applicator";
-
-/// MatterCannonAmmoProvider: the matter ball and every `c:<metal>_nuggets` tag, by atomic weight.
-pub(crate) const CANNON_AMMO: &[(&str, f32)] = &[
-    ("ae2:matter_ball", 32.0),
-    ("#c:aluminum_nuggets", 26.9815),
-    ("#c:antimony_nuggets", 121.76),
-    ("#c:barium_nuggets", 137.327),
-    ("#c:beef_nuggets", 32.0),
-    ("#c:beryllium_nuggets", 9.0122),
-    ("#c:bismuth_nuggets", 208.9804),
-    ("#c:boron_nuggets", 10.811),
-    ("#c:bromine_nuggets", 79.904),
-    ("#c:cadmium_nuggets", 112.411),
-    ("#c:calcium_nuggets", 40.078),
-    ("#c:carbon_nuggets", 12.0107),
-    ("#c:cerium_nuggets", 140.116),
-    ("#c:cesium_nuggets", 132.9055),
-    ("#c:charcoal_nuggets", 12.0107),
-    ("#c:chicken_nuggets", 32.0),
-    ("#c:coal_nuggets", 12.0107),
-    ("#c:cobalt_nuggets", 58.9332),
-    ("#c:copper_nuggets", 63.546),
-    ("#c:electrum_nuggets", 152.41737),
-    ("#c:fish_nuggets", 32.0),
-    ("#c:gallium_nuggets", 69.723),
-    ("#c:germanium_nuggets", 72.64),
-    ("#c:gold_nuggets", 196.96655),
-    ("#c:indium_nuggets", 114.818),
-    ("#c:invar_nuggets", 56.794468),
-    ("#c:iodine_nuggets", 126.9045),
-    ("#c:iridium_nuggets", 192.217),
-    ("#c:iron_nuggets", 55.845),
-    ("#c:krypton_nuggets", 83.8),
-    ("#c:lanthanum_nuggets", 138.9055),
-    ("#c:lead_nuggets", 207.2),
-    ("#c:lithium_nuggets", 6.941),
-    ("#c:magnesium_nuggets", 24.305),
-    ("#c:manganese_nuggets", 54.938),
-    ("#c:meat_nuggets", 32.0),
-    ("#c:meatcooked_nuggets", 32.0),
-    ("#c:meatraw_nuggets", 32.0),
-    ("#c:nickel_nuggets", 58.6934),
-    ("#c:niobium_nuggets", 92.9064),
-    ("#c:osmium_nuggets", 190.23),
-    ("#c:palladium_nuggets", 106.42),
-    ("#c:phosphorus_nuggets", 30.9738),
-    ("#c:platinum_nuggets", 195.078),
-    ("#c:plutonium_nuggets", 244.0),
-    ("#c:potassium_nuggets", 39.0983),
-    ("#c:rhodium_nuggets", 102.9055),
-    ("#c:rubidium_nuggets", 85.4678),
-    ("#c:ruthenium_nuggets", 101.07),
-    ("#c:scandium_nuggets", 44.9559),
-    ("#c:sheep_nuggets", 32.0),
-    ("#c:silicon_nuggets", 28.0855),
-    ("#c:silver_nuggets", 107.8682),
-    ("#c:sodium_nuggets", 22.9897),
-    ("#c:strontium_nuggets", 87.62),
-    ("#c:sulfur_nuggets", 32.065),
-    ("#c:tantalum_nuggets", 180.9479),
-    ("#c:technetium_nuggets", 98.0),
-    ("#c:tellurium_nuggets", 127.6),
-    ("#c:tin_nuggets", 118.71),
-    ("#c:titanium_nuggets", 47.867),
-    ("#c:tungsten_nuggets", 183.84),
-    ("#c:uranium_nuggets", 238.0289),
-    ("#c:vanadium_nuggets", 50.9415),
-    ("#c:xenon_nuggets", 131.293),
-    ("#c:yttrium_nuggets", 88.9059),
-    ("#c:zinc_nuggets", 65.39),
-    ("#c:zirconium_nuggets", 91.224),
-];
 
 /// The cell each tool is (IBasicCellItem's bytes, bytes a type, types, idle drain 0.5).
 pub(crate) fn cell_type(item: &str) -> Option<CellType> {
@@ -112,67 +41,75 @@ pub(crate) fn cell_type(item: &str) -> Option<CellType> {
 struct Known {
     /// An item's AE colour for the applicator (`ColorApplicatorItem.getColorFromItem`), from the `c:dyes/<colour>` tags.
     dye_tags: HashMap<String, usize>,
-    /// The data's `ae2:matter_cannon` recipes and the tags the table names, resolved (item id -> weight).
+    /// Item id -> weight, from the loaded `ae2:matter_cannon` recipes.
     ammo: HashMap<String, f32>,
 }
 
 static KNOWN: RwLock<Option<Known>> = RwLock::new(None);
 
-/// Works out the ammo and dye tables with the server's tags and recipes (each second; tags change on `/reload`).
-/// Whether the ammo table must be made (again): at the start and after each tag update.
+/// Whether the tables must be made (again): at the start and after each tag update, which every `/reload` ends with.
 pub(crate) static STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+pub(crate) fn refresh_if_stale(host: &dyn Host) {
+    if STALE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        refresh(host);
+    }
+}
+
+/// Works out the ammo and dye tables with the server's tags and recipes.
 pub(crate) fn refresh(host: &dyn Host) {
     crate::cells::ids(host);
     let tags = host.tags();
-    let mut ammo: HashMap<String, f32> = HashMap::new();
-    let add =
-        |entry: &str, weight: f32, ammo: &mut HashMap<String, f32>| match entry.strip_prefix('#') {
-            Some(tag) => {
-                if let Ok(id) = Identifier::parse(tag)
-                    && let Some(key) = tags.key(&id)
-                {
-                    for item in tag_items(tags.items(key.typed::<ItemKey>())) {
-                        ammo.entry(crate::cells::key_id(item).to_owned())
-                            .or_insert(weight);
-                    }
-                }
-            }
-            None => {
-                ammo.entry(entry.to_owned()).or_insert(weight);
-            }
+    let tagged = |tag: &str| -> Vec<String> {
+        let Some(key) = Identifier::parse(tag).ok().and_then(|id| tags.key(&id)) else {
+            return Vec::new();
         };
-    // A data pack's recipes first (MatterCannonAmmo: `ammo` an item or a tag, `weight`).
-    for r in host.recipes_of_type(CANNON).iter() {
-        let Some(weight) = r.json.get("weight").and_then(|w| w.as_f64()) else {
-            continue;
-        };
-        let Some(a) = r.json.get("ammo") else {
-            continue;
-        };
-        if let Some(i) = a.get("item").and_then(|v| v.as_str()) {
-            add(i, weight as f32, &mut ammo);
-        } else if let Some(t) = a.get("tag").and_then(|v| v.as_str()) {
-            add(&format!("#{t}"), weight as f32, &mut ammo);
-        }
-    }
-    for (entry, weight) in CANNON_AMMO {
-        add(entry, *weight, &mut ammo);
-    }
+        tag_items(tags.items(key.typed::<ItemKey>()))
+            .into_iter()
+            .map(|item| crate::cells::key_id(item).to_owned())
+            .collect()
+    };
+    let ammo = ammo_table(&host.recipes_of_type(CANNON), tagged);
     let mut dye_tags = HashMap::new();
     for (c, name) in crate::paint::COLORS.iter().enumerate().take(16) {
-        if let Ok(id) = Identifier::parse(&format!("c:dyes/{name}"))
-            && let Some(key) = tags.key(&id)
-        {
-            for item in tag_items(tags.items(key.typed::<ItemKey>())) {
-                dye_tags
-                    .entry(crate::cells::key_id(item).to_owned())
-                    .or_insert(c);
-            }
+        for item in tagged(&format!("c:dyes/{name}")) {
+            dye_tags.entry(item).or_insert(c);
         }
     }
     let mut g = KNOWN.write().unwrap_or_else(|e| e.into_inner());
     *g = Some(Known { dye_tags, ammo });
+}
+
+/// MatterCannonAmmo recipes to item weights; the first recipe naming an item wins (MatterCannonItem.getPenetration).
+fn ammo_table(recipes: &[Recipe], tagged: impl Fn(&str) -> Vec<String>) -> HashMap<String, f32> {
+    let mut table = HashMap::new();
+    for recipe in recipes {
+        let weight = recipe.json.get("weight").and_then(Value::as_f64);
+        let items = recipe.json.get("ammo").and_then(|a| ammo_items(a, &tagged));
+        let (Some(weight), Some(items)) = (weight, items) else {
+            eprintln!(
+                "[AE2] Skipped matter cannon recipe {}: bad `ammo` or `weight`",
+                recipe.id
+            );
+            continue;
+        };
+        for item in items {
+            table.entry(item).or_insert(weight as f32);
+        }
+    }
+    table
+}
+
+/// AE2 15.4's ingredient JSON: `{"item"}`, `{"tag"}` or a list of them.
+fn ammo_items(ammo: &Value, tagged: &impl Fn(&str) -> Vec<String>) -> Option<Vec<String>> {
+    if let Some(list) = ammo.as_array() {
+        let parts: Option<Vec<_>> = list.iter().map(|a| ammo_items(a, tagged)).collect();
+        return parts.map(|p| p.concat());
+    }
+    if let Some(item) = ammo.get("item").and_then(Value::as_str) {
+        return Some(vec![item.to_owned()]);
+    }
+    ammo.get("tag").and_then(Value::as_str).map(tagged)
 }
 
 pub(crate) fn forget_all() {
@@ -183,10 +120,9 @@ pub(crate) fn forget_all() {
 /// MatterCannonItem.getPenetration: the ammo's weight (0 for paint balls and anything else).
 pub(crate) fn ammo_weight(item: &str) -> f32 {
     let g = KNOWN.read().unwrap_or_else(|e| e.into_inner());
-    let Some(k) = g.as_ref() else {
-        return if item == "ae2:matter_ball" { 32.0 } else { 0.0 };
-    };
-    k.ammo.get(item).copied().unwrap_or(0.0)
+    g.as_ref()
+        .and_then(|k| k.ammo.get(item).copied())
+        .unwrap_or(0.0)
 }
 
 /// ColorApplicatorItem.getColorFromItem: a snowball is TRANSPARENT, a paint ball its colour, a vanilla dye or anything in
@@ -315,6 +251,7 @@ pub(crate) fn cards_for(item: &str, offered: &[String], slots: usize) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mod_api::serde_json::json;
 
     #[test]
     fn tool_cells() {
@@ -331,15 +268,128 @@ mod tests {
         assert!(cell_type("ae2:charged_staff").is_none());
     }
 
-    #[test]
-    fn ammo_and_paint() {
-        assert_eq!(ammo_weight("ae2:matter_ball"), 32.0);
-        assert!(
-            CANNON_AMMO
-                .iter()
-                .any(|(e, w)| *e == "#c:gold_nuggets" && (*w - 196.96655).abs() < 1e-4)
+    fn recipe(id: &str, json: Value) -> Recipe {
+        Recipe::new(id, CANNON, std::sync::Arc::new(json))
+    }
+
+    fn shipped_in(dir: &std::path::Path, id: &str, out: &mut Vec<Recipe>) {
+        for entry in std::fs::read_dir(dir).expect("a recipe folder") {
+            let path = entry.expect("an entry").path();
+            let id = format!(
+                "{id}/{}",
+                path.file_stem().expect("a name").to_string_lossy()
+            );
+            if path.is_dir() {
+                shipped_in(&path, &id, out);
+            } else {
+                let text = std::fs::read_to_string(&path).expect("a recipe file");
+                out.push(recipe(
+                    &id,
+                    mod_api::serde_json::from_str(&text).expect(&id),
+                ));
+            }
+        }
+    }
+
+    fn shipped() -> Vec<Recipe> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut out = Vec::new();
+        shipped_in(
+            &dir.join("data/ae2/recipe/matter_cannon"),
+            "ae2:matter_cannon",
+            &mut out,
         );
-        assert!(accepts(CANNON, "ae2:matter_ball"));
+        out
+    }
+
+    fn nugget_tags(tag: &str) -> Vec<String> {
+        tag.strip_prefix("c:")
+            .and_then(|t| t.strip_suffix("_nuggets"))
+            .map(|metal| format!("test:{metal}_nugget"))
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn shipped_ammo_recipes() {
+        let recipes = shipped();
+        assert_eq!(recipes.len(), 68);
+        for r in &recipes {
+            assert_eq!(r.json["type"], CANNON, "{}", r.id);
+            if let Some(tag) = r.json["ammo"].get("tag") {
+                let condition = &r.json["fabric:load_conditions"][0];
+                assert_eq!(condition["condition"], "fabric:tags_populated", "{}", r.id);
+                assert_eq!(condition["values"][0], *tag, "{}", r.id);
+            }
+        }
+        let table = ammo_table(&recipes, nugget_tags);
+        assert_eq!(table.len(), recipes.len());
+        for (item, weight) in [
+            ("ae2:matter_ball", 32.0),
+            ("test:copper_nugget", 63.546),
+            ("test:gold_nugget", 196.96655),
+            ("test:iron_nugget", 55.845),
+            ("test:lead_nugget", 207.2),
+            ("test:lithium_nugget", 6.941),
+            ("test:plutonium_nugget", 244.0),
+        ] {
+            assert_eq!(table.get(item), Some(&weight), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_pack_overrides_and_removes_ammo() {
+        let mut recipes = shipped();
+        recipes.retain(|r| r.id != "ae2:matter_cannon/matter_ball");
+        let gold = recipes
+            .iter_mut()
+            .find(|r| r.id == "ae2:matter_cannon/nuggets/gold")
+            .expect("AE2's gold recipe");
+        *gold = recipe(
+            &gold.id,
+            json!({"ammo": {"tag": "c:gold_nuggets"}, "weight": 1.5}),
+        );
+        recipes.push(recipe(
+            "pack:stick",
+            json!({"ammo": {"item": "minecraft:stick"}, "weight": 5}),
+        ));
+        let table = ammo_table(&recipes, nugget_tags);
+        assert_eq!(table.get("ae2:matter_ball"), None);
+        assert_eq!(table.get("test:gold_nugget"), Some(&1.5));
+        assert_eq!(table.get("minecraft:stick"), Some(&5.0));
+        assert_eq!(table.get("test:iron_nugget"), Some(&55.845));
+        assert!(ammo_table(&[], nugget_tags).is_empty());
+        assert_eq!(ammo_weight("ae2:matter_ball"), 0.0);
+        assert!(!accepts(CANNON, "ae2:matter_ball"));
+    }
+
+    #[test]
+    fn ammo_recipe_parsing() {
+        let list = json!([{"item": "minecraft:stick"}, {"tag": "c:tin_nuggets"}]);
+        let recipes = [
+            recipe("pack:list", json!({"ammo": list, "weight": 2})),
+            recipe(
+                "pack:again",
+                json!({"ammo": {"item": "minecraft:stick"}, "weight": 9}),
+            ),
+            recipe(
+                "pack:no_weight",
+                json!({"ammo": {"item": "minecraft:dirt"}}),
+            ),
+            recipe("pack:no_ammo", json!({"weight": 3})),
+            recipe(
+                "pack:half",
+                json!({"ammo": [{"item": "minecraft:sand"}, {}], "weight": 3}),
+            ),
+        ];
+        let table = ammo_table(&recipes, nugget_tags);
+        assert_eq!(table.len(), 2);
+        assert_eq!(table.get("minecraft:stick"), Some(&2.0));
+        assert_eq!(table.get("test:tin_nugget"), Some(&2.0));
+    }
+
+    #[test]
+    fn paint_and_cell_filters() {
         assert!(accepts(CANNON, "ae2:blue_lumen_paint_ball"));
         assert!(!accepts(CANNON, "minecraft:dirt"));
         assert_eq!(paint_color("minecraft:snowball"), Some(16));

@@ -93,6 +93,8 @@ pub(crate) fn fire(
         return Fired::Shot;
     }
     let ammo = key.id().to_owned();
+    // A shot right after the start or a `/reload` must not wait for the tick's refresh.
+    crate::tool_cells::refresh_if_stale(&*host);
     let penetration = crate::tool_cells::ammo_weight(&ammo) * n as f32;
     debug(&format!(
         "cannon: shot of {n} {ammo} penetration {penetration} from {from:?} dir {:?} shooter {:?}",
