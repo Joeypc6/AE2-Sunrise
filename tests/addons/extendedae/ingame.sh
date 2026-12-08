@@ -6,9 +6,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 . "$KIT_ROOT/tests/ae2/lib.sh"
 
-# X Y Z SIDE=part ...: a cable bus holding a fluix glass cable and those parts (sides 0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
+# X Y Z SIDE=part ...: a cable bus holding a cable (EAE_CABLE, fluix glass by default) and those parts (sides 0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
 eae_bus_cell(){
-  local at="$1 $2 $3" nbt='cable:"ae2:fluix_glass_cable"' p; shift 3
+  local at="$1 $2 $3" nbt="cable:\"${EAE_CABLE:-ae2:fluix_glass_cable}\"" p; shift 3
   for p in "$@"; do nbt="$nbt,p${p%%=*}:{id:\"${p#*=}\"}"; done
   cmd "setblock $at minecraft:air"; cmd "setblock $at ae2:cable_bus{$nbt}"
 }
@@ -579,5 +579,404 @@ check "after the restart the upgraded export bus part keeps its id" "$(ae2say da
 check "after the restart the ex terminal part is still on its cable bus" "$(ae2say data get block 26 100 2)" 'id: "extendedae:ex_pattern_access_part"'
 me_online "after the restart the ex terminal part is back on the network" 26 100 2 1
 
-section "extendedae: slice 3 (remaining 1.20.1-forge features)"
-skip "slice 3: remaining 1.20.1-forge features, one check each as PARITY.md lists them"
+section "extendedae: slice 3a fixture: a fresh network with a smart cable trunk and nine cable bus cells"
+# Row A (z 25): tag storage 26, mod storage 29, precise storage 32, tag export 35, mod export 38. Row B (z 23): precise export 29, threshold export 32, emitter 35, plane 38. Each part is on the west side; its chest (or lamp, or air) is at x-1.
+E3_TAG_ST="26 25"; E3_MOD_ST="29 25"; E3_PRE_ST="32 25"; E3_TAG_EX="35 25"; E3_MOD_EX="38 25"
+E3_PRE_EX="29 23"; E3_THR_EX="32 23"; E3_EMIT="35 23"; E3_PLANE="38 23"
+pad 20 15 40 45 100
+c tp 28 101 28 >/dev/null; w 20
+me_network 24 100 20
+for z in 21 22 23; do cmd "setblock 25 100 $z ae2:fluix_smart_cable"; done
+for x in $(seq 25 38); do cmd "setblock $x 100 24 ae2:fluix_smart_cable"; done
+EAE_CABLE=ae2:fluix_smart_cable
+me_online "the slice 3a fixture controller is online" $ME_CONTROLLER
+E3_DIRT=$(python3 -c 'print(",".join("{Slot:%db,id:\"minecraft:dirt\",count:64}" % i for i in range(27)))')
+# X Z: an empty chest west of the cell at X Z.
+e3_chest(){ cmd "setblock $(($1 - 1)) 100 $2 minecraft:air"; cmd "setblock $(($1 - 1)) 100 $2 minecraft:chest"; }
+# X Z: that chest full of dirt, so nothing else goes in and the network lists none of what it held.
+e3_park(){ e3_chest "$@"; cmd "data merge block $(($1 - 1)) 100 $2 {Items:[$E3_DIRT]}"; }
+# X Z PART: a cable bus cell with the part on its west side and an empty chest beside it.
+e3_cell(){ eae_bus_cell "$1" 100 "$2" "4=extendedae:$3"; e3_chest "$1" "$2"; w 15; }
+# X Z: the item names in the chest west of the cell.
+e3_items(){ c container "$(($1 - 1))" 100 "$2" | python3 -c 'import json, sys; print(" ".join(sorted({s["item"] for s in json.load(sys.stdin).get("slots", []) if s})))'; }
+# X Z: the cell's block data.
+e3_data(){ ae2say data get block "$1" 100 "$2"; }
+# X Z [up]: opens the cell's west part from the east (aim 100.74 clears the cable core); "up" opens its up part from above.
+e3_open(){
+  if [ "${3:-}" = up ]; then eae_open_up "$1" 100 "$2"; return; fi
+  c tp "$(($1 + 1)).5" 100 "$2.5" >/dev/null; w 5; c look-at "$1.19" 100.74 "$2.5" >/dev/null; w 3; c interact "$1" 100 "$2" >/dev/null; w 10
+}
+# HEIGHT: "ox oy" of the open part screen, from the first inventory slot (inventory x 8, y HEIGHT - 82).
+e3_origin(){
+  c ui | python3 -c '
+import json, sys
+w = next((w for w in json.load(sys.stdin)["widgets"] if w["id"] == "slot-9"), None)
+print(int(w["bounds"][0] - 8), int(w["bounds"][1] - (float(sys.argv[1]) - 82))) if w else print()' "$1"
+}
+# SLOT1 SLOT2: "yes" when the open menu has exactly the part's card slots (100072...) and nothing else.
+e3_cards(){ c screen | python3 -c '
+import json, sys
+print(" ".join(str(s["slot"] - 100000) for s in json.load(sys.stdin)["slots"] if s["slot"] >= 100000))'; }
+# X Z HEIGHT CX CY TEXT [clear]: opens the cell's text screen, clicks the box at CX CY (from the screen corner), types, presses Enter and closes.
+e3_text(){
+  local ox oy
+  e3_open "$1" "$2"; read -r ox oy <<< "$(e3_origin "$3")"
+  [ -n "$ox" ] || { no "the text screen of $1 $2 opened" "$(c screen | head -c 300)"; c close >/dev/null; return 1; }
+  if [ "${7:-}" = clear ]; then c click-at "$((ox + $4))" "$((oy + $5))" right >/dev/null; w 2; else c click-at "$((ox + $4))" "$((oy + $5))" >/dev/null; w 2; fi
+  if [ -n "$6" ]; then c type "$6" >/dev/null; w 3; fi
+  c key enter tap >/dev/null; w 6
+  c close >/dev/null; w 5
+}
+# X Z HEIGHT CX CY HOTBAR ITEM N [Y]: sets the config cell at CX CY (from the screen corner) from a stack of N ITEM held in the cursor.
+e3_ghost(){
+  local ox oy
+  cmd "item replace entity @s hotbar.$6 with $7 $8"; w 3
+  e3_open "$1" "$2" "${9:-}"; read -r ox oy <<< "$(e3_origin "$3")"
+  [ -n "$ox" ] || { no "the screen of $1 $2 opened for a config cell" "$(c screen | head -c 300)"; c close >/dev/null; return 1; }
+  c click-slot "$6" >/dev/null; w 2; c click-at "$((ox + $4))" "$((oy + $5))" >/dev/null; w 2; c click-slot "$6" >/dev/null; w 3
+  c close >/dev/null; w 3
+  cmd "item replace entity @s hotbar.$6 with minecraft:air"
+}
+# X Z HEIGHT BX BY [N] [right]: opens the screen and presses the toolbar button at BX BY (from the screen corner) N times, 6 ticks apart.
+e3_press(){
+  local ox oy i
+  e3_open "$1" "$2" "${8:-}"; read -r ox oy <<< "$(e3_origin "$3")"
+  [ -n "$ox" ] || { no "the screen of $1 $2 opened for a button" "$(c screen | head -c 300)"; c close >/dev/null; return 1; }
+  for i in $(seq 1 "${6:-1}"); do c click-at "$((ox + $4))" "$((oy + $5))" ${7:+$7} >/dev/null; w 6; done
+  c close >/dev/null; w 5
+}
+# An empty 64k cell in the drive: the network holds nothing until the next inserts.
+e3_reset(){ cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_64k"; w 20; }
+# X Z N: waits for the cell's chest to hold at least N items, 20 ticks at a time for up to 1200 ticks; prints the total.
+e3_wait_chest(){ local n i; for i in $(seq 1 60); do n=$(eae_count "$(($1 - 1))" 100 "$2"); [ "$n" -ge "$3" ] && break; w 20; done; echo "$n"; }
+# X Z Y: the block state of the block west of the cell.
+e3_front(){ c block "$(($1 - 1))" 100 "$2" | python3 -c 'import json, sys; print(json.load(sys.stdin)["state"])'; }
+# CARD N X Z: N copies of an ae2 card in the cell's first card slots (part slot 72 is the west part's first).
+e3_cards_put(){
+  local card=$1 n=$2 items="" i
+  for i in $(seq 0 $((n - 1))); do items="$items{Slot:$((72 + i))b,id:\"$card\",count:1},"; done
+  cmd "data merge block $3 100 $4 {Items:[${items%,}]}"; w 5
+}
+
+section "extendedae: slice 3a tag storage bus: whitelist, blacklist and wildcard written by the screen"
+e3_reset
+e3_cell $E3_TAG_ST tag_storage_bus
+me_online "the tag storage bus is on the network" 26 100 25 4
+check "the cable bus holds the tag storage bus on its west side" "$(e3_data $E3_TAG_ST)" 'id: "extendedae:tag_storage_bus"'
+e3_open $E3_TAG_ST
+same "the tag storage bus menu has 2 card slots, 72 and 73" "$(e3_cards)" "72 73"
+read -r TOX TOY _ <<< "$(e3_origin 207)"
+same "the tag storage screen is 207 high (the inventory sits 125 below its top)" "$TOY" 46
+shot eae3-tag-storage
+c close >/dev/null; w 3
+e3_text $E3_TAG_ST 207 88 39 "c:ingots"
+check "the whitelist box wrote x:oreExp c:ingots" "$(e3_data $E3_TAG_ST)" 'x:oreExp": "c:ingots"'
+me_insert minecraft:iron_ingot 16 || no "16 iron went into storage" "$(me_iface_items)"
+eventually "the whitelisted iron ingots land in the bus's chest" 20 10 "^16$" eae_count 25 100 25
+me_insert minecraft:cobblestone 16 || no "16 cobblestone went into storage" "$(me_iface_items)"
+w 20
+same "cobblestone is not whitelisted, so the chest still holds 16" "$(eae_count 25 100 25)" 16
+e3_text $E3_TAG_ST 207 88 79 "c:ingots/gold"
+check "the blacklist box wrote x:oreExp2 c:ingots/gold" "$(e3_data $E3_TAG_ST)" 'x:oreExp2": "c:ingots/gold"'
+me_insert minecraft:gold_ingot 16 || no "16 gold went into storage" "$(me_iface_items)"
+w 20
+same "blacklisted gold stays out of the chest" "$(eae_count 25 100 25)" 16
+me_insert minecraft:iron_ingot 16 || no "16 more iron went into storage" "$(me_iface_items)"
+eventually "iron still passes with gold blacklisted" 20 10 "^32$" eae_count 25 100 25
+e3_text $E3_TAG_ST 207 88 39 "c:ingots/*" clear
+e3_text $E3_TAG_ST 207 88 79 "" clear
+TAG_DATA=$(e3_data $E3_TAG_ST)
+check "the wildcard whitelist is saved" "$TAG_DATA" 'x:oreExp": "c:ingots/\*"'
+nocheck "the cleared blacklist is empty" "$TAG_DATA" 'x:oreExp2": "c:ingots/gold"'
+me_insert minecraft:iron_ingot 16 || no "16 iron went into storage for the wildcard" "$(me_iface_items)"
+eventually "the wildcard c:ingots/* passes iron" 20 10 "^48$" eae_count 25 100 25
+me_insert minecraft:cobblestone 16 || no "16 cobblestone went into storage" "$(me_iface_items)"
+w 20
+same "the wildcard keeps cobblestone out" "$(eae_count 25 100 25)" 48
+e3_reset
+same "the network lists the chest's 48 whitelisted iron" "$(me_count minecraft:iron_ingot)" 48
+e3_cards_put ae2:inverter_card 1 $E3_TAG_ST
+w 20
+same "with an inverter card in slot 72 that iron is no longer listed" "$(me_count minecraft:iron_ingot)" 0
+e3_cards_put ae2:air 0 $E3_TAG_ST
+e3_park $E3_TAG_ST
+
+section "extendedae: slice 3a mod storage bus: modid"
+e3_reset
+e3_cell $E3_MOD_ST mod_storage_bus
+me_online "the mod storage bus is on the network" 29 100 25 4
+e3_open $E3_MOD_ST
+same "the mod storage bus menu has 2 card slots" "$(e3_cards)" "72 73"
+read -r MOX MOY _ <<< "$(e3_origin 142)"
+same "the mod storage screen is 142 high" "$MOY" 79
+shot eae3-mod-storage
+c close >/dev/null; w 3
+e3_text $E3_MOD_ST 142 68 33 "ae2"
+check "the modid box wrote x:modid ae2" "$(e3_data $E3_MOD_ST)" 'x:modid": "ae2"'
+me_insert ae2:certus_quartz_crystal 16 || no "16 certus quartz went into storage" "$(me_iface_items)"
+eventually "an ae2 item goes into the mod bus's chest" 20 10 "^16$" eae_count 28 100 25
+me_insert minecraft:cobblestone 16 || no "16 cobblestone went into storage" "$(me_iface_items)"
+me_insert minecraft:iron_ingot 16 || no "16 iron went into storage" "$(me_iface_items)"
+w 20
+same "minecraft items stay out of the chest" "$(eae_count 28 100 25)" 16
+e3_park $E3_MOD_ST
+
+section "extendedae: slice 3a precise storage bus: config amount and the storage modes"
+e3_reset
+e3_cell $E3_PRE_ST precise_storage_bus
+me_online "the precise storage bus is on the network" 32 100 25 4
+e3_open $E3_PRE_ST
+same "the precise storage bus menu has 4 card slots" "$(e3_cards)" "72 73 74 75"
+read -r POX POY _ <<< "$(e3_origin 256)"
+same "the precise storage screen is 256 high" "$POY" 22
+shot eae3-precise-storage
+c close >/dev/null; w 3
+e3_ghost $E3_PRE_ST 256 16 42 7 minecraft:iron_ingot 10
+check "config cell 0 holds iron with amount 10" "$(e3_data $E3_PRE_ST)" 'ghosts: "minecraft:iron_ingot|0|0| 10;'
+me_insert minecraft:iron_ingot 64 || no "64 iron went into storage" "$(me_iface_items)"
+eventually "the precise bus's chest takes exactly the 10 configured" 20 10 "^10$" eae_count 31 100 25
+same "the other 54 iron are in storage, so the network lists all 64" "$(me_count minecraft:iron_ingot)" 64
+e3_reset
+same "storage mode DEFAULT lists the chest's 10 iron" "$(me_count minecraft:iron_ingot)" 10
+e3_press $E3_PRE_ST 256 -12 116 2
+check "two presses of the mode button set x:storageMode 2 (GREATER)" "$(e3_data $E3_PRE_ST)" 'x:storageMode": "2"'
+same "GREATER with 10 stored and the threshold 10 lists none of the chest's iron" "$(me_count minecraft:iron_ingot)" 0
+e3_press $E3_PRE_ST 256 -12 116 1
+check "a third press sets x:storageMode 3 (EQUAL)" "$(e3_data $E3_PRE_ST)" 'x:storageMode": "3"'
+same "EQUAL lists the chest's 10 iron" "$(me_count minecraft:iron_ingot)" 10
+shot eae3-precise-storage-equal
+e3_park $E3_PRE_ST
+
+section "extendedae: slice 3a tag and mod export buses"
+e3_reset
+e3_cell $E3_TAG_EX tag_export_bus
+me_online "the tag export bus is on the network" 35 100 25 4
+e3_open $E3_TAG_EX
+same "the tag export bus menu has 4 card slots" "$(e3_cards)" "72 73 74 75"
+read -r EOX EOY _ <<< "$(e3_origin 209)"
+same "the tag export screen is 209 high" "$EOY" 45
+shot eae3-tag-export
+c close >/dev/null; w 3
+e3_text $E3_TAG_EX 209 88 39 "c:ingots"
+check "the tag export whitelist wrote x:oreExp c:ingots" "$(e3_data $E3_TAG_EX)" 'x:oreExp": "c:ingots"'
+e3_cards_put ae2:speed_card 4 $E3_TAG_EX
+for it in minecraft:iron_ingot minecraft:gold_ingot minecraft:cobblestone minecraft:oak_log ae2:certus_quartz_crystal ae2:fluix_crystal; do me_insert $it 64 || no "64 $it went into storage" "$(me_iface_items)"; done
+TAG_OUT=$(e3_wait_chest $E3_TAG_EX 64)
+echo "  the tag export bus chest holds $TAG_OUT"
+same "the tag export bus moved at least 64 ingots" "$([ "$TAG_OUT" -ge 64 ] && echo yes || echo no)" yes
+same "and only iron and gold (no cobblestone, log or ae2 item)" "$(e3_items $E3_TAG_EX)" "minecraft:gold_ingot minecraft:iron_ingot"
+same "cobblestone was not exported: the network still holds its 64" "$(me_count minecraft:cobblestone)" 64
+e3_park $E3_TAG_EX
+e3_cell $E3_MOD_EX mod_export_bus
+me_online "the mod export bus is on the network" 38 100 25 4
+e3_text $E3_MOD_EX 144 68 33 "ae2"
+check "the mod export bus wrote x:modid ae2" "$(e3_data $E3_MOD_EX)" 'x:modid": "ae2"'
+e3_cards_put ae2:speed_card 4 $E3_MOD_EX
+MOD_OUT=$(e3_wait_chest $E3_MOD_EX 64)
+echo "  the mod export bus chest holds $MOD_OUT"
+same "the mod export bus moved at least 64 items" "$([ "$MOD_OUT" -ge 64 ] && echo yes || echo no)" yes
+same "and only ae2 items" "$(e3_items $E3_MOD_EX | tr ' ' '\n' | grep -vc '^ae2:')" 0
+e3_park $E3_MOD_EX
+
+section "extendedae: slice 3a precise export bus: exact and batch amounts"
+e3_reset
+me_insert minecraft:cobblestone 64 || no "64 cobblestone went into storage" "$(me_iface_items)"
+e3_cell $E3_PRE_EX precise_export_bus
+me_online "the precise export bus is on the network" 29 100 23 4
+e3_open $E3_PRE_EX
+same "the precise export bus menu has 5 card slots" "$(e3_cards)" "72 73 74 75 76"
+read -r XOX XOY _ <<< "$(e3_origin 251)"
+same "the precise export screen is 251 high" "$XOY" 24
+shot eae3-precise-export
+c close >/dev/null; w 3
+e3_ghost $E3_PRE_EX 251 16 37 7 minecraft:cobblestone 7
+check "config cell 0 holds cobblestone with amount 7" "$(e3_data $E3_PRE_EX)" 'ghosts: "minecraft:cobblestone|0|0| 7;'
+PRE_X=$(e3_wait_chest $E3_PRE_EX 7)
+w 60
+PRE_X=$(eae_count 28 100 23)
+echo "  EXACT: the chest holds $PRE_X cobblestone"
+same "EXACT moves whole sevens only (and at least one)" "$([ "$PRE_X" -ge 7 ] && [ $((PRE_X % 7)) -eq 0 ] && echo yes || echo no)" yes
+e3_chest $E3_PRE_EX
+e3_press $E3_PRE_EX 251 -12 36 1
+check "the mode button set x:mode 1 (BATCH)" "$(e3_data $E3_PRE_EX)" 'x:mode": "1"'
+e3_cards_put ae2:speed_card 4 $E3_PRE_EX
+SEVENS=yes; LAST=0
+for _ in 1 2 3 4 5 6 7 8; do
+  w 5; N=$(eae_count 28 100 23)
+  [ $((N % 7)) -eq 0 ] || SEVENS=no
+  echo "  BATCH + 4 speed cards: chest $N (+$((N - LAST)))"; LAST=$N
+done
+same "BATCH with 4 speed cards still moves multiples of 7 every sample" "$SEVENS" yes
+same "BATCH moved cobblestone" "$([ "$LAST" -ge 7 ] && echo yes || echo no)" yes
+e3_park $E3_PRE_EX
+
+section "extendedae: slice 3a threshold export bus: oak logs above or below 32"
+e3_reset
+me_insert minecraft:oak_log 64 || no "64 oak logs went into storage" "$(me_iface_items)"
+e3_cell $E3_THR_EX threshold_export_bus
+me_online "the threshold export bus is on the network" 32 100 23 4
+e3_open $E3_THR_EX
+same "the threshold export bus menu has 5 card slots" "$(e3_cards)" "72 73 74 75 76"
+shot eae3-threshold-export
+c close >/dev/null; w 3
+e3_ghost $E3_THR_EX 251 16 37 7 minecraft:oak_log 32
+check "config cell 0 holds oak logs with amount 32" "$(e3_data $E3_THR_EX)" 'ghosts: "minecraft:oak_log|0|0| 32;'
+THR_CHEST=$(e3_wait_chest $E3_THR_EX 33)
+w 100
+THR_CHEST=$(eae_count 31 100 23); THR_NET=$(me_count minecraft:oak_log)
+echo "  GREATER: the chest holds $THR_CHEST and the network $THR_NET"
+same "GREATER exports until the network is below 32 (31 or fewer left)" "$([ "$THR_NET" -le 31 ] && [ "$THR_NET" -ge 24 ] && echo yes || echo no)" yes
+same "and the chest holds what left the network" "$((THR_CHEST + THR_NET))" 64
+e3_reset
+e3_chest $E3_THR_EX
+e3_press $E3_THR_EX 251 -12 36 1
+check "the mode button set x:cmod 1 (LOWER)" "$(e3_data $E3_THR_EX)" 'x:cmod": "1"'
+me_insert minecraft:oak_log 64 || no "64 oak logs went into storage" "$(me_iface_items)"
+w 200
+same "LOWER exports nothing while the network holds 64 (more than 32)" "$(eae_count 31 100 23)" 0
+e3_reset
+me_insert minecraft:oak_log 30 || no "30 oak logs went into storage" "$(me_iface_items)"
+LOW_OUT=$(e3_wait_chest $E3_THR_EX 1)
+echo "  LOWER with 30 in the network: the chest holds $LOW_OUT"
+same "LOWER exports once the network holds 30 (at most 32)" "$([ "$LOW_OUT" -ge 1 ] && echo yes || echo no)" yes
+e3_park $E3_THR_EX
+
+section "extendedae: slice 3a threshold level emitter: hysteresis and emit mode"
+e3_reset
+me_insert minecraft:iron_ingot 64 || no "64 iron went into storage" "$(me_iface_items)"
+# The emitter sits on the up side, driven through its screen and read by its saved emit_on (a lamp beside a cable bus emitter never lit in this kit, not even for ae2:energy_level_emitter).
+eae_bus_cell 35 100 23 "1=extendedae:threshold_level_emitter"
+w 20
+e3_open $E3_EMIT up
+same "the up emitter menu shows 1 card slot (part slot 19; the config cell is not a visible slot)" "$(e3_cards)" "19"
+read -r LOX LOY _ <<< "$(e3_origin 184)"
+same "the emitter screen is 184 high" "$LOY" 58
+shot eae3-emitter
+c close >/dev/null; w 3
+e3_ghost $E3_EMIT 184 145 55 7 minecraft:iron_ingot 1 up
+check "the emitter's config cell holds iron" "$(e3_data $E3_EMIT)" 'p1: {nbt: {[^}]*ghosts: "minecraft:iron_ingot|0|0|'
+e3_text $E3_EMIT 184 61 40 "40"
+e3_text $E3_EMIT 184 61 75 "20"
+EMIT=$(e3_data $E3_EMIT)
+check "the upper box wrote x:upperValue 40" "$EMIT" 'x:upperValue": "40"'
+check "the lower box wrote x:lowerValue 20" "$EMIT" 'x:lowerValue": "20"'
+# G: the interface holds G iron out of the network, so the network keeps 64 - G.
+e3_hold(){
+  cmd "data merge block $ME_IFACE {ghosts:\"minecraft:iron_ingot|0|0| $1;;;;;;;;\"}"
+  eventually "the interface holds $1 iron, leaving $((64 - $1)) in the network" 10 20 "^$1$" eae_count $ME_IFACE
+  w 40
+}
+e3_emit(){ e3_data $E3_EMIT | grep -o 'p1: {nbt: {[^}]*' | grep -o 'emit_on: [01]L'; }
+w 40
+check "64 iron: the emitter reads on (emit_on 1)" "$(e3_emit)" "emit_on: 1L"
+e3_hold 34
+check "30 iron: still on (hysteresis)" "$(e3_emit)" "emit_on: 1L"
+e3_hold 45
+check "19 iron: off" "$(e3_emit)" "emit_on: 0L"
+e3_hold 34
+check "30 iron again: still off" "$(e3_emit)" "emit_on: 0L"
+e3_hold 24
+check "40 iron: on" "$(e3_emit)" "emit_on: 1L"
+e3_press $E3_EMIT 184 -12 16 1 "" up
+check "the emit mode button sets below" "$(e3_data $E3_EMIT)" 'p1: {nbt: {[^}]*below: 1'
+w 40
+check "emit mode flipped, 40 iron: off (inverted)" "$(e3_emit)" "emit_on: 0L"
+e3_hold 0
+check "flipped, 64 iron: off" "$(e3_emit)" "emit_on: 0L"
+e3_hold 45
+check "flipped, 19 iron: on" "$(e3_emit)" "emit_on: 1L"
+e3_hold 34
+check "flipped, 30 iron: still on (hysteresis inverted)" "$(e3_emit)" "emit_on: 1L"
+e3_hold 24
+check "flipped, 40 iron: off" "$(e3_emit)" "emit_on: 0L"
+e3_hold 34
+check "flipped, back to 30 iron: still off" "$(e3_emit)" "emit_on: 0L"
+e3_hold 45
+e3_hold 34
+check "flipped, 19 then 30 iron: on again" "$(e3_emit)" "emit_on: 1L"
+
+section "extendedae: slice 3a active formation plane: place, drop and inverter"
+cmd 'data merge block '"$ME_IFACE"' {ghosts:";;;;;;;;"}'; w 40
+e3_reset
+for it in minecraft:cobblestone minecraft:oak_log minecraft:iron_ingot; do me_insert $it 64 || no "64 $it went into storage" "$(me_iface_items)"; done
+e3_cell $E3_PLANE active_formation_plane
+cmd "setblock 37 100 23 minecraft:air"
+me_online "the active formation plane is on the network" 38 100 23 4
+e3_open $E3_PLANE
+same "the plane menu has 5 card slots" "$(e3_cards)" "72 73 74 75 76"
+read -r FOX FOY _ <<< "$(e3_origin 251)"
+same "the plane screen is 251 high" "$FOY" 24
+shot eae3-plane
+c close >/dev/null; w 3
+e3_ghost $E3_PLANE 251 16 37 7 minecraft:cobblestone 1
+check "the plane's config cell 0 holds cobblestone" "$(e3_data $E3_PLANE)" 'ghosts: "minecraft:cobblestone|0|0|'
+eventually "place mode puts a cobblestone block in front of the plane" 20 10 "cobblestone" e3_front $E3_PLANE
+same "and takes one cobblestone from the network" "$(me_count minecraft:cobblestone)" 63
+cmd "setblock 37 100 23 minecraft:air"
+e3_cards_put ae2:speed_card 1 $E3_PLANE
+e3_press $E3_PLANE 251 -12 56 1
+check "the place button sets drop mode (drop_items)" "$(e3_data $E3_PLANE)" 'drop_items: 1'
+w 5
+c tp 30 101 36 >/dev/null; w 60
+DROP_NET=$(me_count minecraft:cobblestone)
+echo "  drop mode: the network holds $DROP_NET cobblestone"
+DROPPED=$((63 - DROP_NET))
+same "drop mode moves cobblestone from the network in multiples of 8" "$([ "$DROPPED" -ge 8 ] && [ $((DROPPED % 8)) -eq 0 ] && echo yes || echo no)" yes
+ITEMS=$(c entities | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+es = d.get("entities", d if isinstance(d, list) else [])
+print(sum(e["item"]["count"] for e in es if e.get("kind") == "item" and e["item"]["item"] == "minecraft:cobblestone"))' 2>/dev/null)
+echo "  cobblestone items on the ground: $ITEMS"
+same "the dropped cobblestone lies in front of the plane (in eights, at least what the count saw leave)" "$([ "$ITEMS" -ge "$DROPPED" ] && [ $((ITEMS % 8)) -eq 0 ] && echo yes || echo no)" yes
+cmd "kill @e[type=item]"
+e3_cards_put ae2:inverter_card 1 $E3_PLANE
+e3_press $E3_PLANE 251 -12 56 1
+nocheck "the place button is back to place mode" "$(e3_data $E3_PLANE)" 'drop_items: 1'
+cmd "setblock 37 100 23 minecraft:air"
+eventually "the inverter plane places a block that is not cobblestone (an oak log)" 30 10 "oak_log" e3_front $E3_PLANE
+nocheck "and that block is not cobblestone" "$(e3_front $E3_PLANE)" "cobblestone"
+
+section "extendedae: slice 3a state persists across kit_relaunch"
+e3_hold 45
+same "before the restart the flipped emitter is on at 19 iron" "$(e3_emit)" "emit_on: 1L"
+e3_chest $E3_TAG_ST; e3_chest $E3_MOD_ST
+w 10
+kit_relaunch
+c tp 28 101 28 >/dev/null; w 100
+for u in "tag_storage_bus 26 25" "mod_storage_bus 29 25" "precise_storage_bus 32 25" "tag_export_bus 35 25" "mod_export_bus 38 25" "precise_export_bus 29 23" "threshold_export_bus 32 23" "active_formation_plane 38 23"; do
+  set -- $u
+  check "after the restart the cell keeps its $1 id" "$(e3_data $2 $3)" "id: \"extendedae:$1\""
+  me_online "after the restart the $1 is back on the network" $2 100 $3 4
+done
+check "after the restart the emitter keeps its id" "$(e3_data $E3_EMIT)" 'id: "extendedae:threshold_level_emitter"'
+check "after the restart the tag storage bus keeps its whitelist" "$(e3_data $E3_TAG_ST)" 'x:oreExp": "c:ingots/\*"'
+check "after the restart the mod storage bus keeps its modid" "$(e3_data $E3_MOD_ST)" 'x:modid": "ae2"'
+PRE_ST=$(e3_data $E3_PRE_ST)
+check "after the restart the precise storage bus keeps its mode" "$PRE_ST" 'x:storageMode": "3"'
+check "after the restart the precise storage bus keeps its ghost amount" "$PRE_ST" 'ghosts: "minecraft:iron_ingot|0|0| 10;'
+check "after the restart the tag export bus keeps its whitelist" "$(e3_data $E3_TAG_EX)" 'x:oreExp": "c:ingots"'
+check "after the restart the mod export bus keeps its modid" "$(e3_data $E3_MOD_EX)" 'x:modid": "ae2"'
+PRE_XD=$(e3_data $E3_PRE_EX)
+check "after the restart the precise export bus keeps mode BATCH" "$PRE_XD" 'x:mode": "1"'
+check "after the restart the precise export bus keeps its ghost amount" "$PRE_XD" 'ghosts: "minecraft:cobblestone|0|0| 7;'
+THR_XD=$(e3_data $E3_THR_EX)
+check "after the restart the threshold export bus keeps mode LOWER" "$THR_XD" 'x:cmod": "1"'
+check "after the restart the threshold export bus keeps its ghost amount" "$THR_XD" 'ghosts: "minecraft:oak_log|0|0| 32;'
+EMIT=$(e3_data $E3_EMIT)
+check "after the restart the emitter keeps its upper value" "$EMIT" 'x:upperValue": "40"'
+check "after the restart the emitter keeps its lower value" "$EMIT" 'x:lowerValue": "20"'
+check "after the restart the emitter keeps its emit mode" "$EMIT" 'p1: {nbt: {[^}]*below: 1'
+same "after the restart the emitter is on at 19 iron again" "$(e3_emit)" "emit_on: 1L"
+cmd 'data merge block '"$ME_IFACE"' {ghosts:";;;;;;;;"}'; w 60
+check "after the restart the plane keeps its config cell" "$(e3_data $E3_PLANE)" 'ghosts: "minecraft:cobblestone|0|0|'
+me_insert minecraft:gold_ingot 16 || no "16 gold went into storage" "$(me_iface_items)"
+eventually "after the restart the tag storage bus still takes gold (its wildcard whitelist works)" 20 10 "^16$" eae_count 25 100 25
+me_insert ae2:certus_quartz_crystal 16 || no "16 certus quartz went into storage" "$(me_iface_items)"
+eventually "after the restart the mod storage bus still takes ae2 items" 20 10 "^16$" eae_count 28 100 25
+
+section "extendedae: slice 3a recipes"
+skip "slice 3a: the nine recipes (tag/mod storage and export buses, threshold level emitter, active formation plane, precise export and storage buses, threshold export bus) are not driven (sunrise-ctl has no recipe-craft command, as in slice 2)"
+
+section "extendedae: slice 3a emitter redstone output"
+skip "slice 3a: a redstone lamp beside a cable bus level emitter never lit in this kit (ae2:level_emitter and ae2:energy_level_emitter parts included), so the emitter's output is read from its saved emit_on"
