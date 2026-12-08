@@ -376,6 +376,7 @@ fn with_state<R>(f: impl FnOnce(&mut PartState) -> R) -> R {
 pub(crate) fn forget_all() {
     *BUS_CACHES.lock().unwrap_or_else(|e| e.into_inner()) = None; // fixA
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *SHADOWS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 pub(crate) fn note_max_stack(host: &dyn Host, key: &AeKey) {
@@ -1665,7 +1666,11 @@ impl SnapshotJournal for Shadow {
     }
 
     fn revert_to_snapshot(&self, snapshot: Self::Snapshot) {
+        let root_abort = snapshot.is_none();
         self.pending.restore(snapshot);
+        if root_abort {
+            with_shadows(|m| m.remove(&(self.dim, self.pos)));
+        }
     }
 
     fn on_root_commit(&self, _original: Self::Snapshot, host: &mut dyn ServerHost) {
