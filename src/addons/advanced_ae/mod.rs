@@ -2,6 +2,7 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod fluid;
 pub(crate) mod reaction;
 pub(crate) mod recipes;
 pub(crate) mod ui;
@@ -184,7 +185,9 @@ fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
     ui::register(r, cx);
 }
 
-fn register_slice2(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    fluid::register(r, cx);
+}
 
 fn register_slice3(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 
