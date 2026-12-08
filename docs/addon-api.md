@@ -350,3 +350,36 @@ Additions for AdvancedAE's Reaction Chamber (`docs/addons/advanced_ae/slices/aae
 - `idle_power` is the AE a tick the grid at the position draws idle (its nodes and its channels), its power group's
   other grids and its parts in other levels included, as of the last rebuild. It is raw (the multiplier is not
   applied), as AE2's is. None off a grid.
+
+## 11. Amendment eae3 (API 1.3)
+
+Additions for ExtendedAE's specialized buses (`docs/addons/extendedae/slices/eae3.md` §3.1). `API_VERSION` is
+`(1, 3)`. With nothing registered AE2 behaves as before: every hook answers AE2's current value.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `HostKind::StorageBus`, `LevelEmitter`, `FormationPlane` | `appeng.parts.storagebus.StorageBusPart`, `appeng.parts.automation.StorageLevelEmitterPart`, `appeng.parts.automation.FormationPlanePart` |
+| `hosts` | `BusLogic`, `register_bus_logic` | `appeng.parts.automation.ExportBusPart.doBusWork`, `appeng.parts.automation.AbstractLevelEmitterPart.isLevelEmitterOn` |
+| `hosts` | `KeyRule` | `appeng.api.storage.cells.IPartitionList`, `appeng.me.storage.MEInventoryHandler.isPreferredStorageFor` |
+| `hosts` | `ExportStep` | `appeng.parts.automation.ExportBusPart.doBusWork` |
+| `hosts` | `PartView` | the part fields its tick reads |
+| `menu` | `send_part_setting`, `client_part_setting` | `appeng.menu.implementations.StorageBusMenu` (a text setting the screen writes on close) |
+| `menu` | `client_screen_data` | `appeng.menu.AEBaseMenu` data slots |
+| `menu` | `PART_*` button ids | `appeng.client.gui.widgets.SettingToggleButton` of AE2's part screens |
+
+- The three new kinds are parts, have no block of their own, and take no slots. Their AE2 bases are
+  `ae2:storage_bus`, `ae2:level_emitter` and `ae2:formation_plane`. A `FormationPlane` opens the storage bus menu.
+- `register_bus_logic` gives a registered host of kind `StorageBus`, `ExportBus`, `LevelEmitter` or `FormationPlane`
+  its `BusLogic`. It refuses an unregistered id, any other kind (an `ImportBus` too) and a second, different logic. The
+  same logic again is Ok. Every `BusLogic` method defaults to AE2's behaviour.
+- A part's own saved state is a setting: an `x:<key>` string tag in its NBT, written only through
+  `send_part_setting`. The server writes it when the key is in `BusLogic::settings`, the value is at most 256 bytes and
+  it has no newline. AE2's parts never carry an `x:` key. `client_part_setting` reads what the server last streamed.
+- `PartView` reads a part's settings, its open config cells (with amounts), the cards that count and AE2's own
+  setting numbers (`flag`). It is read only.
+- `PART_REDSTONE`, `PART_SCHEDULE`, `PART_CRAFT_ONLY`, `PART_FUZZY`, `PART_CLEAR`, `PART_PARTITION`, `PART_REPORT`,
+  `PART_EXTRACT_FILTER`, `PART_ACCESS`, `PART_EMIT_MODE`, `PART_PLACE` and `PART_BACK` are AE2's part screen button ids
+  as the server reads them.
+- In-fork only (`pub(crate)`): `hosts::{bus_logic, part_view, setting_declared}`, which AE2's part code calls.
+  `eae3-core-bus`, `eae3-core-plane` and `eae3-core-screens` wire them in; until then the three stubs
+  `planes::active_plane_tick`, `part_screens::client_setting` and `craft_screens::screen_data` answer AE2's value.

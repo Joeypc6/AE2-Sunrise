@@ -242,6 +242,12 @@ fn unbreakable(host: &dyn Host, block: &str) -> bool {
 }
 
 /// AnnihilationPlanePart's tick: TickRates.AnnihilationPlane (2 to 120 ticks: back to 2 after work, slower without).
+/// An active formation plane's tick: the next tick to ask for, None when it has no work; the plane lane fills it.
+#[allow(dead_code)] // Called by parts::tick once the bus lane lands.
+pub(crate) fn active_plane_tick(_host: &mut dyn ServerHost, _pos: Pos, _block: &str, _fields: &mut Fields, _active: bool) -> Option<u32> {
+    None
+}
+
 pub(crate) fn annihilation_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     let dim = host.dimension();
     if !is_hosted(pos) {
