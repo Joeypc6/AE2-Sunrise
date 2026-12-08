@@ -9,12 +9,12 @@ mod menu;
 mod render;
 mod screen;
 
+use crate::addons::extendedae::EX_INSCRIBER;
 use crate::addons::extendedae::machine_kit::defer;
 use crate::api::hosts::register_crank_target;
 use mod_api::*;
 use std::sync::Arc;
 
-const EX_INSCRIBER: &str = "extendedae:ex_inscriber";
 const EX_INSCRIBER_MENU: &str = "extendedae:ex_inscriber";
 
 /// The container the menu shows: every thread's top, bottom, middle and output, then the speed cards.

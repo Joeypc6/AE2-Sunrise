@@ -2,15 +2,15 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 24%** (20 of 82 rows are Same).
+**Parity: 24%** (20 of 85 rows are Same).
 
 | Status | Rows |
 |---|---:|
 | Same | 20 |
-| deliberate difference | 3 |
+| deliberate difference | 6 |
 | engine-blocked | 6 |
-| missing | 34 |
-| untested | 19 |
+| missing | 24 |
+| untested | 29 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
@@ -26,15 +26,15 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 |---|---|---|
 | ME Extended Pattern Provider (`extendedae:ex_pattern_provider`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
 | ME Extended Interface (`extendedae:ex_interface`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
-| ME Extended Drive (`extendedae:ex_drive`) | missing | Slice 3b |
-| Extended Molecular Assembler (`extendedae:ex_molecular_assembler`) | missing | Slice 3b |
-| Extended Inscriber (`extendedae:ex_inscriber`) | missing | Slice 3b |
-| Extended Charger (`extendedae:ex_charger`) | missing | Slice 3b |
-| Extended IO Port (`extendedae:ex_io_port`) | missing | Slice 3b |
-| Crystal Fixer (`extendedae:crystal_fixer`) | missing | Slice 3b |
-| Caner (`extendedae:caner`) | missing | Slice 3b |
-| Circuit Cutter (`extendedae:circuit_cutter`) | missing | Slice 3b |
-| ME Ingredient Buffer (`extendedae:ingredient_buffer`) | missing | Slice 3b |
+| ME Extended Drive (`extendedae:ex_drive`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Extended Molecular Assembler (`extendedae:ex_molecular_assembler`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Extended Inscriber (`extendedae:ex_inscriber`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Extended Charger (`extendedae:ex_charger`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Extended IO Port (`extendedae:ex_io_port`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Crystal Fixer (`extendedae:crystal_fixer`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Caner (`extendedae:caner`) | untested | Slice 3b; `eae3b-ingame` verifies |
+| Circuit Cutter (`extendedae:circuit_cutter`) | untested | Slice 3b; `eae3b-ingame` verifies. `cutter/silicon` waits for Slice 3e's silicon block (F-19) |
+| ME Ingredient Buffer (`extendedae:ingredient_buffer`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | missing | Slice 3c |
 | Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | missing | Slice 3c |
 | Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | missing | Slice 3c |
@@ -72,7 +72,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Threshold Export Bus (`extendedae:threshold_export_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
 | ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | untested | Slice 3a; `eae3-ingame` verifies |
 | ME Active Formation Plane (`extendedae:active_formation_plane`) | untested | Slice 3a; `eae3-ingame` verifies |
-| Drive Upgrade (`extendedae:drive_upgrade`) | missing | Slice 3b |
+| Drive Upgrade (`extendedae:drive_upgrade`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
 | ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |
 | ME Packing Tape (`extendedae:me_packing_tape`) | missing | Slice 3d |
@@ -127,12 +127,20 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Own screen title ("ME Extended Import/Export Bus") | engine-blocked | The buses open AE2's `ae2:io_bus` screen, whose title follows the base kind |
 | Recipes `ebus_in` / `ebus_out`: bus + 2 speed cards + calculation processor | untested | Slice 1 |
 
+## Extended machines and storage
+
+| Feature | Status | Notes |
+|---|---|---|
+| Extended Molecular Assembler: where a finished craft goes and how it looks | deliberate difference | Slice 3b (F-21). Upstream's threads push outputs to neighbours and play their own animation; as with AE2's assembler here, the crafting CPU is credited directly |
+| Extended Molecular Assembler and Extended Inscriber job pages | deliberate difference | Slice 3b (F-25). Upstream syncs the page through the menu; Sunrise keeps it per screen on the client |
+| ME Ingredient Buffer item access | deliberate difference | Slice 3b (F-22). Upstream exposes no item handler; Sunrise adds one so pattern providers can push items, which also lets hoppers in |
+
 ## Integration
 
 | Feature | Status | Notes |
 |---|---|---|
 | Ids under the `extendedae` namespace instead of upstream's `expatternprovider` | deliberate difference | `sunrise-mod.toml` `namespaces`; paths are upstream's |
-| Ex blocks dismantled by a sneaking wrench, and placement orientation and owner set | engine-blocked | `src/wrench.rs:191`, `:437` (finding F-2) |
+| Ex blocks dismantled by a sneaking wrench, and owner set | engine-blocked | `src/wrench.rs:191`, `:437` (finding F-2) |
 | Part↔block conversion recipes (`epp_part`, `epp_alt`, `ei_part`, `ei_alt`) | engine-blocked | They wait for the D-1 parts |
 | Creative tab "Extended AE2" | untested | Slice 1 |
 | Saved state (patterns, config, cards) kept across save and reload | untested | Slice 1 |

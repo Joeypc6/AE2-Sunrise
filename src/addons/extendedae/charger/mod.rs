@@ -5,10 +5,9 @@ mod items;
 mod logic;
 mod render;
 
+use crate::addons::extendedae::EX_CHARGER;
 use crate::addons::extendedae::machine_kit::defer;
 use mod_api::*;
-
-const EX_CHARGER: &str = "extendedae:ex_charger";
 
 pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
     let ty = r.block_entity_type(EX_CHARGER).blocks(&[EX_CHARGER]).ticker_when(|_, _, _| true).build();

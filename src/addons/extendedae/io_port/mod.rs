@@ -2,12 +2,11 @@
 
 mod screen;
 
+use crate::addons::extendedae::EX_IO_PORT;
 use crate::api::hosts::{HostKind, HostSpec, register_host};
 use mod_api::*;
 use std::sync::Arc;
 
-/// Block id of the Extended ME IO Port (slice 3b).
-pub(crate) const EX_IO_PORT: &str = "extendedae:ex_io_port";
 pub(crate) const EX_IO_PORT_MENU: &str = "extendedae:ex_io_port";
 /// Upstream `TileExIOPort`: speed and redstone cards share five slots.
 pub(crate) const CARD_SLOTS: usize = 5;

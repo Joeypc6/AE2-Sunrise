@@ -150,8 +150,8 @@ pub(super) fn menu_screen(_host: &dyn ClientHost, _open: MenuScreenOpen<'_>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::EX_IO_PORT_MENU;
     use super::*;
+    use crate::addons::extendedae::io_port::EX_IO_PORT_MENU;
 
     fn centre(p: [f32; 2]) -> [f32; 2] {
         [p[0] + 8.0, p[1] + 8.0]

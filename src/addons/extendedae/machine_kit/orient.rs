@@ -73,6 +73,11 @@ fn spin_for(facing: V, up: V) -> Option<u8> {
     (0..4).find(|s| spin_up(facing, *s) == up)
 }
 
+/// `RelativeSide.TOP` of a block at `facing` and `spin`.
+pub(crate) fn top(facing: Direction, spin: u8) -> Direction {
+    direction(spin_up(normal(facing), spin))
+}
+
 /// `OrientationStrategies.facing()`: the front back at the placer (up or down when placed looking that way).
 pub(crate) fn facing(source: &PlacementSource) -> Direction {
     let (yaw, pitch) = placer_look(source);

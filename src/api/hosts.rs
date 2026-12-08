@@ -926,7 +926,6 @@ pub(crate) fn drive_slots(block: &str) -> u32 {
 }
 
 /// An IO port's card slots and its items a tick by speed cards installed (AE2's own by default).
-#[allow(dead_code)] // Called once eae3b-core-io-port lands.
 pub(crate) fn io_port_spec(block: &str) -> (usize, [i64; 6]) {
     HOSTS
         .lock()
@@ -941,7 +940,6 @@ pub(crate) fn io_port_spec(block: &str) -> (usize, [i64; 6]) {
 }
 
 /// A molecular assembler's threads and speed (AE2's: 1 and 1).
-#[allow(dead_code)] // Called once eae3b-core-assembler lands.
 pub(crate) fn assembler_spec(block: &str) -> (usize, u32) {
     HOSTS
         .lock()
@@ -956,7 +954,6 @@ pub(crate) fn assembler_spec(block: &str) -> (usize, u32) {
 }
 
 /// A registered crafting machine's push (autocraft's processing pushes); None: capability inserts as AE2's.
-#[allow(dead_code)] // Called once eae3b-core-assembler lands.
 pub(crate) fn crafting_machine(block: &str) -> Option<&'static dyn CraftingMachine> {
     CRAFTING_MACHINES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, m)| *m)
 }

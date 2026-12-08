@@ -2,11 +2,11 @@
 
 mod screen;
 
+use crate::addons::extendedae::EX_MOLECULAR_ASSEMBLER;
 use crate::api::hosts::{HostKind, HostSpec, register_host};
 use mod_api::*;
 use std::sync::Arc;
 
-const EX_MOLECULAR_ASSEMBLER: &str = "extendedae:ex_molecular_assembler";
 const EX_MOLECULAR_ASSEMBLER_MENU: &str = "extendedae:ex_molecular_assembler";
 const THREADS: usize = 8;
 const SPEED: u32 = 2;

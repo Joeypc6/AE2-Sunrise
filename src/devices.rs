@@ -413,7 +413,7 @@ impl MenuPart for Menus {
 
 /// The blocks whose use opens their screen (each Java block's onActivated or use opening its menu).
 pub(crate) fn has_screen(block: &str) -> bool {
-    MENU_BLOCKS.contains(&block)
+    MENU_BLOCKS.contains(&crate::api::hosts::base_of(block))
         || crate::parts::has_screen(block)
         || crate::autocraft::has_screen(block)
         || crate::generators::has_screen(block)
@@ -1373,6 +1373,19 @@ mod tests {
         }
         for b in JAVA_NO_SCREEN {
             assert!(!has_screen(b), "{b} opens no screen in Java");
+        }
+    }
+
+    #[test]
+    fn block_host_variants_open_a_screen() {
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        for (id, kind) in [
+            ("test_screen:ex_drive", HostKind::Drive { slots: 20 }),
+            ("test_screen:ex_io_port", HostKind::IoPort { card_slots: 5, budget: [1; 6] }),
+            ("test_screen:ex_assembler", HostKind::MolecularAssembler { threads: 8, speed: 2 }),
+        ] {
+            let _ = record_host(HostSpec::new(id, kind).with_menu(id));
+            assert!(has_screen(id), "{id} opens a screen");
         }
     }
 

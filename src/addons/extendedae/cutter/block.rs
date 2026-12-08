@@ -2,7 +2,8 @@
 
 use super::host::{self, bench_of, snapshot};
 use super::logic::{self, State};
-use super::{CUTTER_BLOCK, recipe};
+use super::recipe;
+use crate::addons::extendedae::CIRCUIT_CUTTER;
 use crate::addons::extendedae::machine_kit::power::NetGrid;
 use crate::addons::extendedae::machine_kit::{eject, interact, node, orient};
 use crate::api::Pos;
@@ -111,6 +112,6 @@ fn tick(scope: &mut BlockEntityScope<'_>, pos: Pos, handle: BlockEntityRef, snap
     }
 
     if state.auto_export {
-        eject::item_slot(scope, pos, super::OUTPUT as u32, Some(CUTTER_BLOCK));
+        eject::item_slot(scope, pos, super::OUTPUT as u32, Some(CIRCUIT_CUTTER));
     }
 }

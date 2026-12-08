@@ -2,11 +2,21 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod assembler;
+pub(crate) mod buffer;
 pub(crate) mod bus;
+pub(crate) mod caner;
+pub(crate) mod charger;
+pub(crate) mod cutter;
+pub(crate) mod drive;
 pub(crate) mod export_bus;
 pub(crate) mod filter;
+pub(crate) mod fixer;
 pub(crate) mod infinity;
+pub(crate) mod inscriber;
 pub(crate) mod interface;
+pub(crate) mod io_port;
+pub(crate) mod machine_kit;
 pub(crate) mod pattern_access;
 pub(crate) mod provider;
 pub(crate) mod storage_bus;
@@ -61,9 +71,36 @@ pub const THRESHOLD_LEVEL_EMITTER: &str = "extendedae:threshold_level_emitter";
 /// Part item id for the Active Formation Plane (slice 3a).
 pub const ACTIVE_FORMATION_PLANE: &str = "extendedae:active_formation_plane";
 
+/// Block id for the Extended ME Drive, 20 cell slots (slice 3b).
+pub const EX_DRIVE: &str = "extendedae:ex_drive";
+
+/// Block id for the Extended Molecular Assembler (slice 3b).
+pub const EX_MOLECULAR_ASSEMBLER: &str = "extendedae:ex_molecular_assembler";
+
+/// Block id for the Extended Inscriber (slice 3b).
+pub const EX_INSCRIBER: &str = "extendedae:ex_inscriber";
+
+/// Block id for the Extended Charger (slice 3b).
+pub const EX_CHARGER: &str = "extendedae:ex_charger";
+
+/// Block id for the Extended ME IO Port (slice 3b).
+pub const EX_IO_PORT: &str = "extendedae:ex_io_port";
+
+/// Block id for the Crystal Fixer (slice 3b).
+pub const CRYSTAL_FIXER: &str = "extendedae:crystal_fixer";
+
+/// Block id for the ME Caner (slice 3b).
+pub const CANER: &str = "extendedae:caner";
+
+/// Block id for the Circuit Cutter (slice 3b).
+pub const CIRCUIT_CUTTER: &str = "extendedae:circuit_cutter";
+
+/// Block id for the ME Ingredient Buffer (slice 3b).
+pub const INGREDIENT_BUFFER: &str = "extendedae:ingredient_buffer";
+
 /// Every canonical id the port plans to register, grouped by slice.
 #[cfg(test)]
-const SLICE_IDS: [&[&str]; 3] = [
+const SLICE_IDS: [&[&str]; 4] = [
     &[EX_PATTERN_PROVIDER_BLOCK, EX_INTERFACE_BLOCK, EX_IMPORT_BUS_PART, EX_EXPORT_BUS_PART],
     &[
         INFINITY_CELL,
@@ -84,6 +121,18 @@ const SLICE_IDS: [&[&str]; 3] = [
         THRESHOLD_LEVEL_EMITTER,
         ACTIVE_FORMATION_PLANE,
     ],
+    &[
+        EX_DRIVE,
+        upgrades::DRIVE_UPGRADE,
+        EX_MOLECULAR_ASSEMBLER,
+        EX_INSCRIBER,
+        EX_CHARGER,
+        EX_IO_PORT,
+        CRYSTAL_FIXER,
+        CANER,
+        CIRCUIT_CUTTER,
+        INGREDIENT_BUFFER,
+    ],
 ];
 
 /// Format a namespaced identifier under `extendedae`.
@@ -96,6 +145,7 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_slice1(r, cx);
     register_slice2(r, cx);
     register_slice3(r, cx);
+    register_slice3b(r, cx);
 }
 
 fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -113,17 +163,34 @@ fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
 pub(crate) fn client_forget() {
     pattern_access::client_forget();
     filter::forget();
+    caner::client_forget();
+    cutter::client_forget();
 }
 
 /// Drops the server-side caches that depend on the loaded world and tags.
 pub(crate) fn forget_all() {
     filter::forget();
+    inscriber::forget_all();
+    caner::forget_all();
+    cutter::forget_all();
 }
 
 fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
     storage_bus::register(r, cx);
     export_bus::register(r, cx);
     threshold::register(r, cx);
+}
+
+fn register_slice3b(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    drive::register(r, cx);
+    io_port::register(r, cx);
+    assembler::register(r, cx);
+    inscriber::register(r, cx);
+    charger::register(r, cx);
+    fixer::register(r, cx);
+    caner::register(r, cx);
+    cutter::register(r, cx);
+    buffer::register(r, cx);
 }
 
 #[cfg(test)]
@@ -152,6 +219,16 @@ mod tests {
         assert_eq!(id("threshold_export_bus"), THRESHOLD_EXPORT_BUS);
         assert_eq!(id("threshold_level_emitter"), THRESHOLD_LEVEL_EMITTER);
         assert_eq!(id("active_formation_plane"), ACTIVE_FORMATION_PLANE);
+        assert_eq!(id("ex_drive"), EX_DRIVE);
+        assert_eq!(id("drive_upgrade"), upgrades::DRIVE_UPGRADE);
+        assert_eq!(id("ex_molecular_assembler"), EX_MOLECULAR_ASSEMBLER);
+        assert_eq!(id("ex_inscriber"), EX_INSCRIBER);
+        assert_eq!(id("ex_charger"), EX_CHARGER);
+        assert_eq!(id("ex_io_port"), EX_IO_PORT);
+        assert_eq!(id("crystal_fixer"), CRYSTAL_FIXER);
+        assert_eq!(id("caner"), CANER);
+        assert_eq!(id("circuit_cutter"), CIRCUIT_CUTTER);
+        assert_eq!(id("ingredient_buffer"), INGREDIENT_BUFFER);
         assert!(crate::api::api_version().0 >= 1);
     }
 

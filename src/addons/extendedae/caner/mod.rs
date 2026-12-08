@@ -7,14 +7,13 @@ mod menu;
 mod screen;
 mod wire;
 
+use crate::addons::extendedae::CANER;
 use crate::addons::extendedae::machine_kit::defer;
 use crate::api::hosts::register_crafting_machine;
 use crate::api::menu::{PROTOCOL, register_server_tick};
 use mod_api::*;
 use std::sync::Arc;
 use wire::{CANER_MENU, NET_CANER};
-
-const CANER: &str = "extendedae:caner";
 
 static MACHINE: machine::Machine = machine::Machine;
 

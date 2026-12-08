@@ -5,12 +5,12 @@ mod menu;
 mod screen;
 mod slots;
 
+use crate::addons::extendedae::INGREDIENT_BUFFER;
 use crate::addons::extendedae::machine_kit::eject::remainder;
 use crate::addons::extendedae::machine_kit::interact::{handled, open_menu, sneaking};
 use mod_api::*;
 use std::sync::Arc;
 
-const INGREDIENT_BUFFER_BLOCK: &str = "extendedae:ingredient_buffer";
 const INGREDIENT_BUFFER_MENU: &str = "extendedae:ingredient_buffer";
 
 struct Buffer;
@@ -72,11 +72,11 @@ impl BlockEntityPart for Buffer {
 }
 
 pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
-    let ty = r.block_entity_type(INGREDIENT_BUFFER_BLOCK).blocks(&[INGREDIENT_BUFFER_BLOCK]).build();
+    let ty = r.block_entity_type(INGREDIENT_BUFFER).blocks(&[INGREDIENT_BUFFER]).build();
     if let Err(e) = r.block_entity_part(&ty, Buffer) {
         panic!("extendedae: ingredient buffer block entity: {e}");
     }
-    let key = r.block_key(INGREDIENT_BUFFER_BLOCK);
+    let key = r.block_key(INGREDIENT_BUFFER);
     r.block_container(&key, ModContainer { slots: 0, menu: Some(INGREDIENT_BUFFER_MENU.to_owned()), ..Default::default() });
     r.block_entity_capability_before_game(&ITEMS, &ty, handler::provider::<ItemResource>());
     r.block_entity_capability_before_game(&FLUIDS, &ty, handler::provider::<FluidResource>());

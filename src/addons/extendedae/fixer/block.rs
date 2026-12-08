@@ -1,7 +1,8 @@
 //! The Crystal Fixer's block and block entity (`BlockCrystalFixer`, `TileCrystalFixer`): fuel by hand, the work tick.
 
 use super::logic::{self, Run, SplitMix};
-use super::{BLOCK, FUEL_KEY, PROGRESS};
+use super::{FUEL_KEY, PROGRESS};
+use crate::addons::extendedae::CRYSTAL_FIXER;
 use crate::addons::extendedae::machine_kit::eject::remainder;
 use crate::addons::extendedae::machine_kit::interact::{handled, sneaking};
 use crate::addons::extendedae::machine_kit::node::{self, Sides};
@@ -17,11 +18,11 @@ const FUEL_SLOT: u32 = 0;
 pub(super) struct Fixer;
 
 pub(super) fn register(r: &mut dyn Registrar) {
-    let ty = r.block_entity_type(BLOCK).blocks(&[BLOCK]).ticker_when(|_, _, _| true).build();
+    let ty = r.block_entity_type(CRYSTAL_FIXER).blocks(&[CRYSTAL_FIXER]).ticker_when(|_, _, _| true).build();
     if let Err(e) = r.block_entity_part(&ty, Fixer) {
         panic!("extendedae: crystal fixer block entity: {e}");
     }
-    let key = r.block_key(BLOCK);
+    let key = r.block_key(CRYSTAL_FIXER);
     r.block_container(
         &key,
         ModContainer {

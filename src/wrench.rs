@@ -142,7 +142,7 @@ fn placer_look(source: &PlacementSource) -> (f32, f32) {
 /// `state_for_placement` of AE2's devices: the orientation strategies' states. None leaves the block's own placement.
 pub(crate) fn placement_state(level: &dyn LevelHost, event: &StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
     let block = level.state_block(event.state)?.to_string();
-    let name = block.strip_prefix("ae2:")?.to_owned();
+    let name = crate::api::hosts::base_of(&block).strip_prefix("ae2:")?.to_owned();
     let (yaw, pitch) = placer_look(&event.context.source);
     let state = event.state;
     if has_spin(&name) {

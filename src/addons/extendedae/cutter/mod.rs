@@ -9,10 +9,10 @@ mod menu;
 pub(crate) mod recipe;
 mod screen;
 
+use crate::addons::extendedae::CIRCUIT_CUTTER;
 use mod_api::*;
 use std::ops::Range;
 
-const CUTTER_BLOCK: &str = "extendedae:circuit_cutter";
 const CUTTER_MENU: &str = "extendedae:circuit_cutter";
 /// Recipe type and serializer.
 const RECIPE_TYPE: &str = "extendedae:circuit_cutter";
@@ -41,11 +41,11 @@ pub(crate) const BTN_AUTO_EXPORT: i32 = 1;
 
 pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
     recipe::register(r);
-    let ty = r.block_entity_type(CUTTER_BLOCK).blocks(&[CUTTER_BLOCK]).ticker_when(|_, _, _| true).build();
+    let ty = r.block_entity_type(CIRCUIT_CUTTER).blocks(&[CIRCUIT_CUTTER]).ticker_when(|_, _, _| true).build();
     if let Err(e) = r.block_entity_part(&ty, block::Cutter) {
         panic!("extendedae: circuit cutter block entity: {e}");
     }
-    let key = r.block_key(CUTTER_BLOCK);
+    let key = r.block_key(CIRCUIT_CUTTER);
     r.block_container(
         &key,
         ModContainer {

@@ -301,7 +301,7 @@ impl Mod {
                 inputs: (0..16).collect(),
                 outputs: (0..16).collect(),
                 insert_rules: Vec::new(),
-                menu: Some("ae2:molecular_assembler".to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:molecular_assembler").to_owned()),
             });
         }
         if autocraft::is_access_terminal(block) {

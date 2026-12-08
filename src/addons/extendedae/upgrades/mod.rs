@@ -1,7 +1,7 @@
 //! The in-place upgrades (upstream `ItemUpgrade`): sneak-use turns an AE2 host into its ExtendedAE variant.
 
 use crate::addons::extendedae::{
-    EX_EXPORT_BUS_PART, EX_IMPORT_BUS_PART, EX_INTERFACE_BLOCK, EX_PATTERN_ACCESS_PART, EX_PATTERN_PROVIDER_BLOCK,
+    EX_DRIVE, EX_EXPORT_BUS_PART, EX_IMPORT_BUS_PART, EX_INTERFACE_BLOCK, EX_PATTERN_ACCESS_PART, EX_PATTERN_PROVIDER_BLOCK,
 };
 use mod_api::{
     BlockClick, Host, HostSide, HostTransaction, InteractionResult, ItemPart, ItemPlace, ItemResource, ItemStack,
@@ -13,7 +13,6 @@ pub(crate) const INTERFACE_UPGRADE: &str = "extendedae:interface_upgrade";
 pub(crate) const IO_BUS_UPGRADE: &str = "extendedae:io_bus_upgrade";
 pub(crate) const PATTERN_TERMINAL_UPGRADE: &str = "extendedae:pattern_terminal_upgrade";
 pub(crate) const DRIVE_UPGRADE: &str = "extendedae:drive_upgrade";
-const EX_DRIVE: &str = "extendedae:ex_drive";
 
 const UPGRADES: [&str; 5] = [PATTERN_PROVIDER_UPGRADE, INTERFACE_UPGRADE, IO_BUS_UPGRADE, PATTERN_TERMINAL_UPGRADE, DRIVE_UPGRADE];
 

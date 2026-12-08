@@ -1,11 +1,11 @@
 //! The Extended ME Drive (upstream `ex_drive`, `GuiExDrive`): AE2's drive with 20 cell slots.
 
+use crate::addons::extendedae::EX_DRIVE;
 use crate::api::hosts::{HostKind, HostSpec, register_host};
 use crate::api::menu::{open_priority, translate};
 use mod_api::{ClientHost, DrawContext, MenuScreen, MenuScreenLayout, MenuScreenOpen, Registrar, RegistrationContext, ScreenSlot, Text};
 use std::sync::Arc;
 
-const EX_DRIVE: &str = "extendedae:ex_drive";
 const EX_DRIVE_MENU: &str = "extendedae:ex_drive";
 const CELL_SLOTS: usize = 20;
 

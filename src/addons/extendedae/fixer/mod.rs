@@ -7,9 +7,6 @@ mod logic;
 use mod_api::{ItemKey, Registrar, RegistrationContext};
 use std::sync::OnceLock;
 
-/// Block id of the Crystal Fixer.
-pub(crate) const BLOCK: &str = "extendedae:crystal_fixer";
-
 /// The saved progress toward the next stage.
 const PROGRESS: &str = "progress";
 
@@ -25,11 +22,6 @@ pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
 mod tests {
     use super::*;
     use mod_api::{Compound, JavaString, Tag};
-
-    #[test]
-    fn the_block_id_is_in_the_namespace() {
-        assert_eq!(BLOCK, crate::addons::extendedae::id("crystal_fixer"));
-    }
 
     #[test]
     fn progress_loads_within_a_run_and_defaults_to_zero() {

@@ -8,7 +8,7 @@ fn menu_json() -> Value {
 
 #[test]
 fn the_ids_share_the_namespace() {
-    for id in [CUTTER_BLOCK, CUTTER_MENU, RECIPE_TYPE, NET_TANK] {
+    for id in [CIRCUIT_CUTTER, CUTTER_MENU, RECIPE_TYPE, NET_TANK] {
         assert_eq!(id, crate::addons::extendedae::id("circuit_cutter"));
     }
 }

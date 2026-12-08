@@ -1,6 +1,6 @@
-//! Grid device nodes with a side mask relative to the block's `facing`.
+//! Grid device nodes with a side mask relative to the block's `facing` and `spin`.
 
-use super::orient::facing_at;
+use super::orient::{facing_at, spin_at, top};
 use crate::api::Pos;
 use crate::api::device::{DeviceNode, remove_device_node, report_device_node};
 use mod_api::{Direction, ServerHost};
@@ -30,7 +30,7 @@ pub(crate) fn except(sides: &[Direction]) -> u8 {
     ALL & !mask(sides)
 }
 
-/// Which sides a machine's node connects on, relative to its `facing`.
+/// Which sides a machine's node connects on, relative to its orientation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Sides {
     All,
@@ -40,26 +40,31 @@ pub(crate) enum Sides {
     BackOnly,
     /// Neither front nor back (the circuit cutter).
     NotFrontOrBack,
-    /// Top and bottom, whichever way it faces (the caner).
+    /// Its own top and bottom, which its spin turns (the caner).
     TopAndBottom,
 }
 
 impl Sides {
-    pub(crate) fn mask(self, facing: Direction) -> u8 {
+    pub(crate) fn mask(self, facing: Direction, spin: u8) -> u8 {
         match self {
             Self::All => ALL,
             Self::NotFront => except(&[facing]),
             Self::BackOnly => bit(facing.opposite()),
             Self::NotFrontOrBack => except(&[facing, facing.opposite()]),
-            Self::TopAndBottom => mask(&[Direction::Up, Direction::Down]),
+            Self::TopAndBottom => {
+                let up = top(facing, spin);
+                mask(&[up, up.opposite()])
+            }
         }
     }
 }
 
-/// Reports the device node at `pos` for this tick, its sides read off the block's `facing`.
+/// Reports the device node at `pos` for this tick, its sides read off the block's `facing` and `spin`.
 pub(crate) fn report(host: &mut dyn ServerHost, pos: Pos, sides: Sides, idle_power: f64, requires_channel: bool) {
-    let facing = host.level(host.dimension()).map_or(Direction::North, |level| facing_at(&*host, level, pos));
-    let node = DeviceNode::new(sides.mask(facing), idle_power);
+    let (facing, spin) = host
+        .level(host.dimension())
+        .map_or((Direction::North, 0), |level| (facing_at(&*host, level, pos), spin_at(&*host, level, pos)));
+    let node = DeviceNode::new(sides.mask(facing, spin), idle_power);
     report_device_node(host, pos, if requires_channel { node } else { node.without_channel() });
 }
 
@@ -80,34 +85,53 @@ mod tests {
     #[test]
     fn not_front_drops_only_the_facing_side() {
         for f in Direction::ALL {
-            assert_eq!(Sides::NotFront.mask(f), ALL & !bit(f), "{f:?}");
+            for spin in 0..4 {
+                assert_eq!(Sides::NotFront.mask(f, spin), ALL & !bit(f), "{f:?} {spin}");
+            }
         }
-        assert_eq!(Sides::NotFront.mask(Direction::North), 0b11_1011);
+        assert_eq!(Sides::NotFront.mask(Direction::North, 0), 0b11_1011);
     }
 
     #[test]
     fn back_only_is_the_opposite_of_the_facing_side() {
         for f in Direction::ALL {
-            assert_eq!(Sides::BackOnly.mask(f), bit(f.opposite()), "{f:?}");
+            for spin in 0..4 {
+                assert_eq!(Sides::BackOnly.mask(f, spin), bit(f.opposite()), "{f:?} {spin}");
+            }
         }
-        assert_eq!(Sides::BackOnly.mask(Direction::East), bit(Direction::West));
+        assert_eq!(Sides::BackOnly.mask(Direction::East, 0), bit(Direction::West));
     }
 
     #[test]
     fn not_front_or_back_keeps_the_four_sides_round_the_axis() {
         for f in Direction::ALL {
-            let m = Sides::NotFrontOrBack.mask(f);
-            assert_eq!(m.count_ones(), 4, "{f:?}");
-            assert_eq!(m & (bit(f) | bit(f.opposite())), 0);
+            for spin in 0..4 {
+                let m = Sides::NotFrontOrBack.mask(f, spin);
+                assert_eq!(m.count_ones(), 4, "{f:?} {spin}");
+                assert_eq!(m & (bit(f) | bit(f.opposite())), 0);
+            }
         }
-        assert_eq!(Sides::NotFrontOrBack.mask(Direction::Up), mask(&[Direction::North, Direction::South, Direction::West, Direction::East]));
+        assert_eq!(Sides::NotFrontOrBack.mask(Direction::Up, 0), mask(&[Direction::North, Direction::South, Direction::West, Direction::East]));
     }
 
     #[test]
-    fn top_and_bottom_ignore_the_facing() {
+    fn top_and_bottom_follow_the_facing_and_spin() {
+        let vertical = mask(&[Direction::Up, Direction::Down]);
+        let east_west = mask(&[Direction::West, Direction::East]);
+        let north_south = mask(&[Direction::North, Direction::South]);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::North, 0), vertical);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::North, 1), east_west);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::North, 2), vertical);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::East, 1), north_south);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::Up, 0), north_south);
+        assert_eq!(Sides::TopAndBottom.mask(Direction::Down, 1), east_west);
         for f in Direction::ALL {
-            assert_eq!(Sides::TopAndBottom.mask(f), 0b11);
-            assert_eq!(Sides::All.mask(f), ALL);
+            for spin in 0..4 {
+                let m = Sides::TopAndBottom.mask(f, spin);
+                assert_eq!(m.count_ones(), 2, "{f:?} {spin}");
+                assert_eq!(m & (bit(f) | bit(f.opposite())), 0, "{f:?} {spin}");
+                assert_eq!(Sides::All.mask(f, spin), ALL);
+            }
         }
     }
 }
