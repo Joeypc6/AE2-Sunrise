@@ -265,6 +265,10 @@ pub(crate) fn forget_all() {
     LAST_SELECTED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+pub(crate) fn player_logout(player: u128) {
+    LAST_SELECTED.lock().unwrap_or_else(|e| e.into_inner()).remove(&player);
+}
+
 /// Whether the player has one of these menus open (or opening).
 pub(crate) fn is_open(player: u128) -> bool {
     session(player).is_some()
@@ -966,9 +970,19 @@ mod tests {
 
     #[test]
     fn closing_the_hosting_menus_is_idempotent_without_a_session() {
-        forget_all();
         assert!(!is_open(7));
         end(7);
         assert!(session(7).is_none());
+    }
+
+    #[test]
+    fn logout_forgets_only_that_players_selected_piece() {
+        let (leaver, stayer) = (0xAAE5_3001, 0xAAE5_3002);
+        LAST_SELECTED.lock().unwrap().extend([(leaver, 1), (stayer, 2)]);
+        crate::addons::advanced_ae::player_logout(leaver);
+        let selected = |p| LAST_SELECTED.lock().unwrap().get(&p).copied();
+        assert_eq!((selected(leaver), selected(stayer)), (None, Some(2)));
+        player_logout(stayer);
+        assert_eq!(selected(stayer), None);
     }
 }
