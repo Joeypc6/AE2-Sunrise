@@ -22,6 +22,12 @@ stays under its own licence, and the ported versions are modified versions under
   `adv_pattern_encoder`, `adv_pattern_provider_upgrade`, `adv_pattern_provider_capacity_upgrade` and
   `adv_processing_pattern`, and the GUI textures `adv_pattern_provider`, `adv_pattern_encoder`, the direction buttons
   and `selection_ring` (all under `assets/advanced_ae/textures/`).
+  Copied from it for the Quantum Computer: the block textures `quantum_unit`, `quantum_core{,_out,_nucleus}`,
+  `quantum_storage_{128,256}`, `data_entangler`, `quantum_accelerator`, `quantum_multi_threader`, `quantum_structure` and
+  `quantum_internal_powered_animation{,_tb}` (under `assets/advanced_ae/textures/block/crafting/`), the models
+  `block/quantum_core{,_formed_on}`, and the `quantum_{internal,structure}_{formed_face,formed_sides,powered_sides}`
+  textures (under `tools/advanced_ae/quantum_looks/`). The connected textures under
+  `assets/advanced_ae/textures/block/hz/` are composed from the latter by `tools/advanced_ae/make_quantum_looks.py`.
 - ExtendedAE (extendedae) by GlodBlock, with textures and models by Sea_Kerman
   (https://github.com/GlodBlock/ExtendedAE). GNU Lesser General Public License v3.0; text in
   LICENSES/ExtendedAE-LGPL-3.0.txt.

@@ -1,17 +1,18 @@
 # AdvancedAE for Sunrise: parity with Java AdvancedAE 1.3.6-1.20.1
 
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
-1.0.4), on `int/aae2` @ `4312638` (slice 2 wired); the Slice 3 rows were added on `int/aae3` and stay untested until `aae3-ingame`.
+1.0.4), on `int/aae2` @ `4312638` (slice 2 wired); the Slice 3 rows were added on `int/aae3` and stay untested until `aae3-ingame`,
+and the Slice 4 rows were added on `int/aae4` and stay untested until `aae4-ingame`.
 
-**Parity: 29%** (42 of 146 rows are Same).
+**Parity: 28%** (42 of 150 rows are Same).
 
 | Status | Rows |
 |---|---:|
 | Same | 42 |
-| deliberate difference | 11 |
+| deliberate difference | 15 |
 | engine-blocked | 13 |
-| missing | 58 |
-| untested | 22 |
+| missing | 47 |
+| untested | 33 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -30,7 +31,7 @@ screenshots to `docs/evidence/`; they are not committed. Block, item and fluid r
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows
 say what differs or what is needed. Deliberate difference rows count as not Same. Of them, only Directional output, the
-connected textures and the fluid textures have been checked in game.
+quantum alloy block's connected textures and the fluid textures have been checked in game.
 
 ## Block
 
@@ -46,14 +47,14 @@ connected textures and the fluid textures have been checked in game.
 | Quantum alloy block connected textures | deliberate difference | Slice 2; the plain `cube_all` model, upstream's look without Athena (D-4). The plain look checked in game |
 | Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider`) | untested | Slice 3; built, wired and unit-tested, no in-game run yet |
 | Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider`) | untested | Slice 3; built, wired and unit-tested, no in-game run yet |
-| Quantum Crafting Unit (`advanced_ae:quantum_unit`) | missing | Slice 4 |
-| Quantum Computer Core (`advanced_ae:quantum_core`) | missing | Slice 4 |
-| 128M Quantum Computer Storage (`advanced_ae:quantum_storage_128`) | missing | Slice 4 |
-| 256M Quantum Computer Storage (`advanced_ae:quantum_storage_256`) | missing | Slice 4 |
-| Quantum Data Entangler (`advanced_ae:data_entangler`) | missing | Slice 4 |
-| Quantum Computer Accelerator (`advanced_ae:quantum_accelerator`) | missing | Slice 4 |
-| Quantum Computer Multi-Threader (`advanced_ae:quantum_multi_threader`) | missing | Slice 4 |
-| Quantum Computer Structural Glass (`advanced_ae:quantum_structure`) | missing | Slice 4 |
+| Quantum Crafting Unit (`advanced_ae:quantum_unit`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| Quantum Computer Core (`advanced_ae:quantum_core`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| 128M Quantum Computer Storage (`advanced_ae:quantum_storage_128`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| 256M Quantum Computer Storage (`advanced_ae:quantum_storage_256`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| Quantum Data Entangler (`advanced_ae:data_entangler`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| Quantum Computer Accelerator (`advanced_ae:quantum_accelerator`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| Quantum Computer Multi-Threader (`advanced_ae:quantum_multi_threader`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
+| Quantum Computer Structural Glass (`advanced_ae:quantum_structure`) | untested | Slice 4; built, wired and unit-tested, no in-game run yet |
 | Quantum Crafter (`advanced_ae:quantum_crafter`) | missing | No slice yet |
 
 ## Item
@@ -179,7 +180,7 @@ connected textures and the fluid textures have been checked in game.
 | `advpatpro2`, `advpatpropart` (36-slot part) | engine-blocked | D-1: cable-bus parts are capped at 9 slots (`docs/addon-api.md` §6) |
 | `eaeadvpatpro` (ExtendedAE Pattern Provider → Advanced Extended Pattern Provider) | untested | Slice 3; shipped as a plain shaped recipe on `extendedae:ex_pattern_provider`, none crafted in game yet |
 | `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 2; ExtendedAE is ported in this fork, so this can ship once `extendedae:circuit_cutter` exists |
-| Quantum computer recipes | missing | Slice 4 |
+| Quantum computer recipes | untested | Slice 4; all 8 shipped, none crafted in game yet |
 | Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | missing | Slice 5 |
 | `quantum_infused_dust_crushed` (Mekanism crushing) | engine-blocked | Mekanism is not ported here (workstream decision) |
 | Quantum crafter, terminals, buses, throughput monitor recipes | missing | No slice yet |
@@ -209,9 +210,13 @@ connected textures and the fluid textures have been checked in game.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Multiblock forms from the quantum blocks around one core; shows as a crafting CPU | missing | Slice 4 |
-| Several crafting jobs at once (multi-threaders, data entanglers) | engine-blocked | D-2: Sunrise's CPU runs one job (`docs/addon-api.md` §6) |
-| Config: max size, accelerator threads, multi-threader and entangler limits and multipliers | missing | Slice 4 |
+| Multiblock forms from the quantum blocks around one core (cuboid ≤ 7, glass shell, one core, ≤ 1 entangler and ≤ 1 multi-threader inside; a lone core is a CPU) and shows as one crafting CPU | untested | Slice 4 |
+| Capacity: storages and core bytes × entanglers (summed), core and accelerator threads × multi-threaders (summed) | untested | Slice 4 |
+| Several crafting jobs sharing one computer's bytes | engine-blocked | D-2: Sunrise's CPU runs one job (`docs/addon-api.md` §6); upstream makes a job CPU per submit (`slices/aae4.md` §0.4), and no block limits the count |
+| Menu `advanced_ae:quantum_computer` (job list and remaining capacity) | deliberate difference | AE2's `ae2:crafting_cpu` screen, the same with one job |
+| Config: max size, accelerator threads, multi-threader and entangler limits and multipliers | deliberate difference | Upstream's defaults, fixed (D-3) |
+| Formed looks: connected textures, powered glow and face animation, core nucleus | deliberate difference | AE2-Sunrise's 64-state CT scheme from AdvancedAE's own textures; the composition is ours, not AE2AddonLib's renderer; unformed glass doesn't connect, inner faces of the glass aren't drawn, and inner blocks don't draw a seam against the glass (D-4) |
+| Core connects to the grid only up and down when formed | deliberate difference | Sunrise's crafting blocks open every side; the core is never on the shell, so nothing outside reaches it either way |
 
 ## Quantum Armor
 
