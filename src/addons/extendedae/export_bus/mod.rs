@@ -5,16 +5,12 @@ mod grid_screen;
 mod logic;
 mod text_screen;
 
+use super::{MOD_EXPORT_BUS, PRECISE_EXPORT_BUS, TAG_EXPORT_BUS, THRESHOLD_EXPORT_BUS};
 use crate::api::hosts::{BusLogic, HostKind, HostSpec, register_bus_logic, register_host};
 use mod_api::{Registrar, RegistrationContext, ScreenSlot};
 
 /// Both screens are as wide as AE2's part screens, with the card panel beside them.
 const WIDTH: f32 = 176.0;
-
-const TAG_EXPORT_BUS: &str = "extendedae:tag_export_bus";
-const MOD_EXPORT_BUS: &str = "extendedae:mod_export_bus";
-const PRECISE_EXPORT_BUS: &str = "extendedae:precise_export_bus";
-const THRESHOLD_EXPORT_BUS: &str = "extendedae:threshold_export_bus";
 
 pub(crate) const TAG_EXPORT_BUS_MENU: &str = "extendedae:tag_export_bus";
 pub(crate) const MOD_EXPORT_BUS_MENU: &str = "extendedae:mod_export_bus";

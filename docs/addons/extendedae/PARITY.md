@@ -9,8 +9,8 @@ Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c
 | Same | 20 |
 | deliberate difference | 3 |
 | engine-blocked | 6 |
-| missing | 43 |
-| untested | 10 |
+| missing | 34 |
+| untested | 19 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
@@ -63,15 +63,15 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Interface Upgrade (`extendedae:interface_upgrade`) | Same | Slice 2 — keeps the config cell; one item used in survival (`eae2-ingame` 130/7/2) |
 | Import/Export Bus Upgrade (`extendedae:io_bus_upgrade`) | Same | Slice 2 — import and export bus parts on a cable bus; filter and card slot kept, item used in survival, no change without sneaking (`eae2-ingame` 130/7/2) |
 | Pattern Access Terminal Upgrade (`extendedae:pattern_terminal_upgrade`) | Same | Slice 2 — sneak-use turns a cable-bus `ae2:pattern_access_terminal` into `extendedae:ex_pattern_access_part` consuming 1 item in survival, while leaving `merequester:requester_terminal` alone (`eae2-ingame` 138/1/2) |
-| ME Tag Storage Bus (`extendedae:tag_storage_bus`) | missing | Slice 3a |
-| ME Tag Export Bus (`extendedae:tag_export_bus`) | missing | Slice 3a |
-| ME Mod Storage Bus (`extendedae:mod_storage_bus`) | missing | Slice 3a |
-| ME Mod Export Bus (`extendedae:mod_export_bus`) | missing | Slice 3a |
-| ME Precise Storage Bus (`extendedae:precise_storage_bus`) | missing | Slice 3a |
-| ME Precise Export Bus (`extendedae:precise_export_bus`) | missing | Slice 3a |
-| ME Threshold Export Bus (`extendedae:threshold_export_bus`) | missing | Slice 3a |
-| ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | missing | Slice 3a |
-| ME Active Formation Plane (`extendedae:active_formation_plane`) | missing | Slice 3a |
+| ME Tag Storage Bus (`extendedae:tag_storage_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Tag Export Bus (`extendedae:tag_export_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Mod Storage Bus (`extendedae:mod_storage_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Mod Export Bus (`extendedae:mod_export_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Precise Storage Bus (`extendedae:precise_storage_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Precise Export Bus (`extendedae:precise_export_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Threshold Export Bus (`extendedae:threshold_export_bus`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | untested | Slice 3a; `eae3-ingame` verifies |
+| ME Active Formation Plane (`extendedae:active_formation_plane`) | untested | Slice 3a; `eae3-ingame` verifies |
 | Drive Upgrade (`extendedae:drive_upgrade`) | missing | Slice 3b |
 | ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
 | ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |

@@ -158,15 +158,19 @@ pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: 
 }
 
 fn slot_rules_id(menu: &str, slot: usize, id: &str, may_place: &mut bool, max_stack: &mut u32) {
+    let host = crate::api::hosts::block_for_menu(menu);
     let (menu, custom_slots) = crate::api::menu::menu_base(menu).unwrap_or((menu, 0));
-    let block = match menu {
-        "ae2:io_bus" => "ae2:import_bus",
+    let base = match menu {
+        "ae2:io_bus" | "ae2:import_bus" => "ae2:import_bus",
+        "ae2:export_bus" => "ae2:export_bus",
         "ae2:storage_bus" => "ae2:storage_bus",
+        "ae2:formation_plane" => "ae2:formation_plane",
         "ae2:interface" => "ae2:interface",
         "ae2:level_emitter" => "ae2:level_emitter",
         "ae2:cell_workbench" => "ae2:cell_workbench",
         _ => return,
     };
+    let block = host.unwrap_or(base);
     if menu == "ae2:cell_workbench" && slot == 0 {
         // [tools] Portable cells, the matter cannon and the colour applicator too (ICellWorkbenchItem).
         *may_place = is_cell_item(id) || id == "ae2:view_cell" || crate::tool_cells::workbench_takes(id);
@@ -2535,6 +2539,36 @@ pub(crate) fn opened(player: u128) {
 mod slot_rule_tests {
     use super::*;
     use crate::api::hosts::{HostKind, HostSpec};
+
+    fn takes(menu: &str, slot: usize, card: &str) -> bool {
+        let (mut may_place, mut max_stack) = (true, 64);
+        slot_rules_id(menu, slot, card, &mut may_place, &mut max_stack);
+        may_place
+    }
+
+    fn variant(id: &'static str, kind: HostKind, cards: &'static [(&'static str, usize)]) {
+        crate::api::hosts::record_host(HostSpec::new(id, kind).with_menu(id).with_extra_cards(cards)).expect("record variant");
+    }
+
+    #[test]
+    fn variant_menus_enforce_their_own_card_limits() {
+        variant("test_ext:slot_rules_plane", HostKind::FormationPlane, &[("ae2:speed_card", 4), ("ae2:capacity_card", 5)]);
+        variant("test_ext:slot_rules_tag_bus", HostKind::StorageBus, &[("ae2:inverter_card", 1), ("ae2:capacity_card", 0), ("ae2:fuzzy_card", 0)]);
+        variant("test_ext:slot_rules_emitter", HostKind::LevelEmitter, &[("ae2:fuzzy_card", 1), ("ae2:crafting_card", 0)]);
+        variant("test_ext:slot_rules_export", HostKind::ExportBus, &[("ae2:speed_card", 4), ("ae2:crafting_card", 0), ("ae2:capacity_card", 0)]);
+
+        assert!(takes("test_ext:slot_rules_plane", 0, "ae2:speed_card"));
+        assert!(!takes("ae2:storage_bus", 0, "ae2:speed_card"));
+        assert!(!takes("test_ext:slot_rules_tag_bus", 0, "ae2:capacity_card"));
+        assert!(takes("test_ext:slot_rules_tag_bus", 0, "ae2:inverter_card"));
+        assert!(takes("ae2:storage_bus", 0, "ae2:capacity_card"));
+        assert!(takes("test_ext:slot_rules_emitter", 1, "ae2:fuzzy_card"));
+        assert!(!takes("test_ext:slot_rules_emitter", 1, "ae2:crafting_card"));
+        assert!(takes("ae2:level_emitter", 1, "ae2:crafting_card"));
+        assert!(takes("test_ext:slot_rules_export", 0, "ae2:speed_card"));
+        assert!(!takes("test_ext:slot_rules_export", 0, "ae2:crafting_card"));
+        assert!(!takes("test_ext:slot_rules_export", 0, "ae2:capacity_card"));
+    }
 
     #[test]
     fn custom_interface_menu_enforces_upgrade_slot_rules() {

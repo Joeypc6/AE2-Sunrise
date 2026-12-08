@@ -752,6 +752,11 @@ pub(crate) fn menu_base_of(menu: &str) -> Option<(&'static str, usize)> {
         .map(|h| (h.kind.base_menu(), h.kind.slots().unwrap_or(0)))
 }
 
+/// The block a registered host's own menu opens for, so its variant's card limits apply; None for any other menu.
+pub(crate) fn block_for_menu(menu_id: &str) -> Option<&'static str> {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.menu == Some(menu_id)).map(|h| h.id)
+}
+
 /// A registered terminal part's use (bus and devices' uses and predictions); None: AE2's answer stands.
 pub(crate) fn part_use(id: &str) -> Option<PartUseFn> {
     PART_USES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, f)| *f)

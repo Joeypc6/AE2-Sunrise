@@ -6,12 +6,10 @@ mod plane;
 mod plane_screen;
 mod toolbar;
 
+use super::{ACTIVE_FORMATION_PLANE, THRESHOLD_LEVEL_EMITTER};
 use crate::api::hosts::{BusLogic, HostKind, HostSpec, register_bus_logic, register_host};
 use crate::api::menu::{register_part_screen, register_screen_input};
 use mod_api::{Registrar, RegistrationContext};
-
-const THRESHOLD_LEVEL_EMITTER: &str = "extendedae:threshold_level_emitter";
-const ACTIVE_FORMATION_PLANE: &str = "extendedae:active_formation_plane";
 
 pub(crate) const THRESHOLD_LEVEL_EMITTER_MENU: &str = "extendedae:threshold_level_emitter";
 pub(crate) const ACTIVE_FORMATION_PLANE_MENU: &str = "extendedae:active_formation_plane";

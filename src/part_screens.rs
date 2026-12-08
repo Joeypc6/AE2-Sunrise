@@ -73,6 +73,10 @@ pub(crate) fn send_setting(message: String) {
 // ---- Layouts
 
 pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
+    // An addon's own PartScreen lays itself out (craft_screens::screen), so AE2's base layout must not shadow it.
+    if crate::api::menu::part_screen(block).is_some() {
+        return None;
+    }
     let base = |width: f32, height: f32, slots: Vec<Option<[f32; 2]>>, inventory_y: f32| MenuScreenLayout {
         width,
         height,
@@ -689,5 +693,18 @@ level 0"));
         assert_eq!(sent, ["set oreExp\n#c:ingots", "set oreExp2\n#c:ores"]);
         assert!(with_client(|c| c.outgoing.is_empty()));
         client_forget();
+    }
+
+    #[test]
+    fn addon_part_screens_are_not_shadowed_by_ae2_layouts() {
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        let layout = || MenuScreenLayout { width: 200.0, height: 100.0, ..MenuScreenLayout::default() };
+        let part = crate::api::menu::PartScreen { layout, draw: |_, _, _| {}, click: |_, _, _| None, tooltip: |_, _, _| false };
+        let spec = HostSpec::new("test_ext:part_screen_bus", HostKind::StorageBus).with_menu("test_ext:part_screen_bus");
+        record_host(spec).expect("record test host");
+        crate::api::menu::register_part_screen("test_ext:part_screen_bus", part);
+        assert!(screen("test_ext:part_screen_bus").is_none());
+        assert_eq!(crate::craft_screens::screen("test_ext:part_screen_bus").map(|l| l.width), Some(200.0));
+        assert!(screen("ae2:storage_bus").is_some());
     }
 }

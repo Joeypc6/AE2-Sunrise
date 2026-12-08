@@ -5,6 +5,7 @@ mod rules;
 mod screen;
 mod text;
 
+use super::{MOD_STORAGE_BUS, PRECISE_STORAGE_BUS, TAG_STORAGE_BUS};
 use crate::addons::extendedae::filter::{ModList, TagList};
 use crate::api::hosts::{BusLogic, HostKind, HostSpec, KeyRule, PartView, register_bus_logic, register_host};
 use mod_api::{Host, Registrar, RegistrationContext};
@@ -14,10 +15,6 @@ use std::sync::Arc;
 pub(crate) const TAG_STORAGE_BUS_MENU: &str = "extendedae:tag_storage_bus";
 pub(crate) const MOD_STORAGE_BUS_MENU: &str = "extendedae:mod_storage_bus";
 pub(crate) const PRECISE_STORAGE_BUS_MENU: &str = "extendedae:precise_storage_bus";
-
-const TAG_STORAGE_BUS: &str = "extendedae:tag_storage_bus";
-const MOD_STORAGE_BUS: &str = "extendedae:mod_storage_bus";
-const PRECISE_STORAGE_BUS: &str = "extendedae:precise_storage_bus";
 
 const WHITELIST: &str = "oreExp";
 const BLACKLIST: &str = "oreExp2";
