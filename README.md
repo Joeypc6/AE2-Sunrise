@@ -34,7 +34,7 @@ in-game verification and review.
 |---|---|---|---|---|
 | **ME Requester** | `merequester` | AlmostReliable (`1.20.1-forge`, LGPL-3.0-only) | **Enabled (Slices 1 & 2)** — ME Requester block, stock check & autocrafting loop, scrollable UI, ME Requester Terminal (part & cable bus, search, remote edits, GuideME pages; `mr2-ingame` 52/0/3) | [README](docs/addons/merequester/README.md) · [PARITY](docs/addons/merequester/PARITY.md) |
 | **ExtendedAE** | `extendedae` | GlodBlock / Sea_Kerman (`1.20.1-forge`, LGPL-3.0) | **Enabled (Slice 1)** — 36-slot Extended Pattern Provider, 36-slot 2-page Extended Interface, 8× Extended Import/Export Buses (`eae1-ingame` 67/0/3) | [README](docs/addons/extendedae/README.md) · [PARITY](docs/addons/extendedae/PARITY.md) |
-| **AdvancedAE** | `advanced_ae` | pedroksl / Jm3 (`forge/1.20.1`, LGPL-3.0) | Planned | — |
+| **AdvancedAE** | `advanced_ae` | pedroksl / Jm3 (`forge/1.20.1`, LGPL-3.0) | **Enabled (Slice 1)** — Reaction Chamber (9 inputs, 2 fluid tanks, 11 `advanced_ae:reaction` recipes, speed cards, auto-export, inline side-config panel; `aae1-ingame` 138/1/9 + render sync fix) | [README](docs/addons/advanced_ae/README.md) · [PARITY](docs/addons/advanced_ae/PARITY.md) |
 | **Applied Mekanistics** | `appmek` | ramidzkh / Applied Energistics (`dev/1.20.1`, LGPL-3.0-or-later + CC BY-NC-SA 3.0 assets) | Planned (gated on a public Sunrise Mekanism port) | — |
 
 ## Screenshots
