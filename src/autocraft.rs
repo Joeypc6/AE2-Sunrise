@@ -3234,6 +3234,17 @@ mod matrix_tests {
     }
 
     #[test]
+    fn a_matrix_makes_its_threads_a_craft_core_at_its_pace() {
+        let (a, b) = ([1, 65, 1], [1, 65, 2]);
+        let (ticks, crafters) = eta::matrix_crafts(&matrix(vec![(a, 8), (b, 8)], 5));
+        assert_eq!(ticks, 1.0);
+        assert_eq!(crafters, vec![(a, 8.0), (b, 8.0)]);
+        let (ticks, crafters) = eta::matrix_crafts(&matrix(vec![(a, 8)], 0));
+        assert_eq!((ticks, crafters), (5.0, vec![(a, 1.6)]));
+        assert!(eta::matrix_crafts(&matrix(Vec::new(), 0)).1.is_empty());
+    }
+
+    #[test]
     fn two_craft_cores_take_sixteen_jobs_and_a_seventeenth_waits() {
         let (a, b) = ([1, 65, 1], [1, 65, 2]);
         let m = matrix(vec![(a, 8), (b, 8)], 0);

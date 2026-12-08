@@ -17,6 +17,9 @@ pub(crate) mod inscriber;
 pub(crate) mod interface;
 pub(crate) mod io_port;
 pub(crate) mod machine_kit;
+pub(crate) mod matrix;
+pub(crate) mod matrix_rule;
+pub(crate) mod matrix_screen;
 pub(crate) mod pattern_access;
 pub(crate) mod provider;
 pub(crate) mod storage_bus;
@@ -146,6 +149,7 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_slice2(r, cx);
     register_slice3(r, cx);
     register_slice3b(r, cx);
+    register_slice3c(r, cx);
 }
 
 fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -165,6 +169,7 @@ pub(crate) fn client_forget() {
     filter::forget();
     caner::client_forget();
     cutter::client_forget();
+    matrix_screen::client_forget();
 }
 
 /// Drops the server-side caches that depend on the loaded world and tags.
@@ -191,6 +196,12 @@ fn register_slice3b(r: &mut dyn Registrar, cx: &RegistrationContext) {
     caner::register(r, cx);
     cutter::register(r, cx);
     buffer::register(r, cx);
+}
+
+fn register_slice3c(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    matrix_rule::register(r, cx);
+    matrix::register(r, cx);
+    matrix_screen::register(r, cx);
 }
 
 #[cfg(test)]

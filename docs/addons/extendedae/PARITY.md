@@ -35,12 +35,12 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Caner (`extendedae:caner`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | Circuit Cutter (`extendedae:circuit_cutter`) | untested | Slice 3b; `eae3b-ingame` verifies. `cutter/silicon` waits for Slice 3e's silicon block (F-19) |
 | ME Ingredient Buffer (`extendedae:ingredient_buffer`) | untested | Slice 3b; `eae3b-ingame` verifies |
-| Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | missing | Slice 3c |
-| Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | missing | Slice 3c |
-| Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | missing | Slice 3c |
-| Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | missing | Slice 3c |
-| Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | missing | Slice 3c |
-| Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | missing | Slice 3c |
+| Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | untested | Slice 3c; `eae3c-ingame` verifies |
+| Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | untested | Slice 3c; `eae3c-ingame` verifies |
+| Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | untested | Slice 3c; `eae3c-ingame` verifies |
+| Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | untested | Slice 3c; `eae3c-ingame` verifies |
+| Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | untested | Slice 3c; `eae3c-ingame` verifies |
+| Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | untested | Slice 3c; `eae3c-ingame` verifies |
 | ME Wireless Connector (`extendedae:wireless_connect`) | missing | Slice 3d |
 | ME Wireless Hub (`extendedae:wireless_hub`) | missing | Slice 3d |
 | ME Oversize Interface (`extendedae:oversize_interface`) | missing | Slice 3e |
