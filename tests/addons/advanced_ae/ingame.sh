@@ -652,9 +652,10 @@ ins_recipe quantum_processor_press_from_iron $PRESS minecraft:air minecraft:iron
 ins_recipe quantum_processor_print $PRESS minecraft:air advanced_ae:quantum_alloy advanced_ae:printed_quantum_processor "$PRESS x1 | empty | empty"
 ins_recipe quantum_processor advanced_ae:printed_quantum_processor ae2:printed_silicon minecraft:redstone advanced_ae:quantum_processor "empty | empty | empty"
 ins_clear
-cmd "clear @s"; cmd "gamemode survival"
+cmd "clear @s"; face $INS; cmd "gamemode survival"
 cmd "item replace entity @s hotbar.1 with $PRESS"; cmd "item replace entity @s hotbar.2 with advanced_ae:quantum_alloy"; cmd "item replace entity @s hotbar.3 with minecraft:dirt"
-face $INS; c interact $INS >/dev/null; w 8
+c interact $INS >/dev/null; w 8
+check "the inscriber screen opens" "$(aae_title)" "Inscriber"
 aae_click_slot 3; c click slot-100000 >/dev/null; w 5
 same "control: the inscriber's press slot refuses dirt by hand" "$(aae_carried) / $(aae_slot 0 $INS)" "minecraft:dirt x1 / empty"
 aae_click_slot 3
@@ -669,6 +670,7 @@ section "advanced_ae: slice 2 crafting and stonecutting"
 aae_craft(){
   local name=$1 out=$2 n=$3 i=0 item; shift 3
   cmd "setblock 30 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:chest"
+  cmd "setblock 31 100 10 minecraft:air"; cmd "setblock 31 100 10 minecraft:crafter[orientation=east_up]"
   for item in "$@"; do
     cmd "item replace block 31 100 10 container.$i with $([ "$item" = - ] && echo minecraft:air || echo "$item")"; i=$((i + 1))
   done
@@ -688,9 +690,9 @@ check "control: an unknown recipe id is refused" "$(ae2say recipe give @s advanc
 for r in stairs wall slab; do
   check "the stonecutting recipe quantum_alloy_$r exists" "$(ae2say recipe give @s advanced_ae:quantum_alloy_$r)" "Unlocked 1 recipe"
 done
-cmd "clear @s"; cmd "gamemode survival"
-cmd "setblock 33 100 6 minecraft:stonecutter"; cmd "item replace entity @s hotbar.0 with $AB 3"
-face 33 100 6; c interact 33 100 6 >/dev/null; w 8
+cmd "setblock 33 100 6 minecraft:stonecutter"; cmd "clear @s"; face 33 100 6; cmd "gamemode survival"
+cmd "item replace entity @s hotbar.0 with $AB 3"
+c interact 33 100 6 >/dev/null; w 8
 aae_click_slot 0; aae_click_slot 600
 cut_results(){ c menu | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["info"]["recipe_results"]))'; }
 cut_output(){ c menu | python3 -c 'import json, sys; print(" ".join("%s x%d" % (s["stack"]["item"], s["stack"]["count"]) for s in json.load(sys.stdin)["slots"] if s["slot"] == 650))'; }
