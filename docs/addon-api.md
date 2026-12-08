@@ -350,3 +350,16 @@ Additions for AdvancedAE's Reaction Chamber (`docs/addons/advanced_ae/slices/aae
 - `idle_power` is the AE a tick the grid at the position draws idle (its nodes and its channels), its power group's
   other grids and its parts in other levels included, as of the last rebuild. It is raw (the multiplier is not
   applied), as AE2's is. None off a grid.
+
+## 11. Amendment aae2 (API 1.3)
+
+Additions for AdvancedAE's Quantum Infusion fluid (`docs/addons/advanced_ae/slices/aae2.md` §2). `API_VERSION` is
+`(1, 3)`. With nothing registered AE2 behaves as before.
+
+| Seam | Item | NeoForge |
+|---|---|---|
+| `fluids` | `register_fluid_model` | `RegisterFluidModelsEvent` (`IClientFluidTypeExtensions.getStillTexture`, `getFlowingTexture`, `getOverlayTexture`) |
+
+- `register_fluid_model` adds a `FluidModel` for an addon's world fluid, or replaces the one already registered for
+  the same `fluid`. Call it from `register`; AE2 hands every registered model to `register_fluid_models`, which
+  applies from the next client resource load.
