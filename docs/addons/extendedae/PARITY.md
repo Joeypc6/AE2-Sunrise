@@ -2,21 +2,21 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 0%** (0 of 72 rows are Same).
+**Parity: 13%** (9 of 72 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 0 |
+| Same | 9 |
 | deliberate difference | 2 |
 | engine-blocked | 6 |
 | missing | 48 |
-| untested | 16 |
+| untested | 7 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
 
-Evidence: none yet. Slice 1 is specified in [`slices/eae1.md`](slices/eae1.md) and not yet implemented, so its rows are untested. Linux VM runs are not counted as evidence; in-game tests count only on the Windows PC. Block and item rows are matched id by id against the jar.
+Evidence: Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in that run are `Same`; unexercised Slice 1 rows (recipes, provider toolbar modes, set-stock/card sub-menus) remain `untested`. Block and item rows are matched id by id against the jar.
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows say what differs or what is needed, with a link to the Sunrise issue where there is one.
 
@@ -24,8 +24,8 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| ME Extended Pattern Provider (`extendedae:ex_pattern_provider`) | untested | Slice 1 |
-| ME Extended Interface (`extendedae:ex_interface`) | untested | Slice 1 |
+| ME Extended Pattern Provider (`extendedae:ex_pattern_provider`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
+| ME Extended Interface (`extendedae:ex_interface`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
 | ME Extended Drive (`extendedae:ex_drive`) | missing | Slice 3b |
 | Extended Molecular Assembler (`extendedae:ex_molecular_assembler`) | missing | Slice 3b |
 | Extended Inscriber (`extendedae:ex_inscriber`) | missing | Slice 3b |
@@ -51,8 +51,8 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| ME Extended Import Bus (`extendedae:ex_import_bus_part`) | untested | Slice 1 |
-| ME Extended Export Bus (`extendedae:ex_export_bus_part`) | untested | Slice 1 |
+| ME Extended Import Bus (`extendedae:ex_import_bus_part`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
+| ME Extended Export Bus (`extendedae:ex_export_bus_part`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
 | ME Extended Pattern Provider part (`extendedae:ex_pattern_provider_part`) | missing | D-1: cable-bus parts are capped at 9 slots (`docs/addon-api.md` §7); it waits for the core cable-bus migration. The block is shipped instead. |
 | ME Extended Interface part (`extendedae:ex_interface_part`) | missing | D-1, as above |
 | ME Oversize Interface part (`extendedae:oversize_interface_part`) | missing | D-1, as above |
@@ -86,8 +86,8 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| 36 pattern slots in a 4×9 grid, all scanned for autocrafting | untested | Slice 1 |
-| 9 return slots, filled by machines and hoppers from any side | untested | Slice 1 |
+| 36 pattern slots in a 4×9 grid, all scanned for autocrafting | Same | Slice 1 — slots 20 & 35 verified in-game (`eae1-ingame`) |
+| 9 return slots, filled by machines and hoppers from any side | Same | Slice 1 — return slot 36 drain verified in-game (`eae1-ingame`) |
 | Blocking mode, lock mode, show-in-access-terminal and priority, as AE2's provider | untested | Slice 1 |
 | Push direction turned with a wrench (`push_direction` blockstate) | engine-blocked | `src/wrench.rs:437` handles only `ae2:` ids (finding F-2) |
 | Recipe `epp`: pattern provider + 2 capacity cards + engineering processor | untested | Slice 1 |
@@ -96,17 +96,17 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| 36 config and 36 storage slots, stocked from the network | untested | Slice 1 |
+| 36 config and 36 storage slots, stocked from the network | Same | Slice 1 — cells 0 & 35 stocked and persisted in-game (`eae1-ingame`) |
 | Two pages of 18 cells, with next and previous page buttons | deliberate difference | Slice 1. Upstream saves the page on the block entity (`IPage`); Sunrise keeps it per screen on the client, so it is not saved |
-| Set stock amount per config cell; fuzzy card; crafting card | untested | Slice 1 (needs the `eae1-seam-menu` lane) |
-| All 36 storage slots reachable by adjacent pipes and hoppers | untested | Slice 1 (`eae1-seam-menu` widens `reach`) |
+| Set stock amount per config cell; fuzzy card; crafting card | untested | Slice 1 (implemented & unit-tested; not yet exercised in-game) |
+| All 36 storage slots reachable by adjacent pipes and hoppers | Same | Slice 1 — hopper pull from slot 35 verified in-game (`eae1-ingame`) |
 | Recipe `ei`: interface + 2 capacity cards + logic processor | untested | Slice 1 |
 
 ## Import / Export Bus
 
 | Feature | Status | Notes |
 |---|---|---|
-| 8× AE2's items (or buckets) per run, for the same speed cards | untested | Slice 1 (`HostSpec::with_speed(8)`) |
+| 8× AE2's items (or buckets) per run, for the same speed cards | Same | Slice 1 — 8.0× import/export verified over 400 ticks in-game (`eae1-ingame`) |
 | Configurable multiplier (`exBusMultiplier`, 2..=128) | missing | No ExtendedAE config file in slice 1; fixed at the default of 8 |
 | 8 upgrade card slots | engine-blocked | Sunrise's I/O bus menu has 5 slots and no seam changes it (`parts::upgrade_slots`) |
 | Own screen title ("ME Extended Import/Export Bus") | engine-blocked | The buses open AE2's `ae2:io_bus` screen, whose title follows the base kind |

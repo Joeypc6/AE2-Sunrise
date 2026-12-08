@@ -18,7 +18,7 @@ const ADDONS: &[(&str, Register)] = &[
 ];
 
 /// The addons this release registers; each addon's ship commit adds its id.
-pub const RELEASED: &[&str] = &["merequester"];
+pub const RELEASED: &[&str] = &["merequester", "extendedae"];
 
 /// Called last in AE2's `register` hook; an addon not in `RELEASED` registers nothing.
 pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
