@@ -291,10 +291,7 @@ pub(crate) fn put_side(cell: &mut Fields, side: usize, mut f: Fields) {
             _ => Vec::new(),
         };
         while all.len() < 6 * TANKS {
-            let mut empty = Compound::new();
-            empty.insert(java("Fluid"), Tag::String(java("minecraft:empty")));
-            empty.insert(java("Amount"), Tag::Int(0));
-            all.push(Tag::Compound(empty));
+            all.push(empty_tank());
         }
         for (i, t) in mine.into_iter().enumerate().take(TANKS) {
             if let Some(slot) = all.get_mut(side * TANKS + i) {
@@ -1118,6 +1115,26 @@ pub(crate) fn place(host: &mut dyn ServerHost, stack: &ItemStack, click: &BlockC
 
 // ---- Cables (ColoredPartItem, PartItem.useOn, PartPlacement.placePart): a cable item places a cable bus
 
+fn is_replaceable(host: &dyn ServerHost, level: LevelRef, pos: Pos) -> bool {
+    level.block_state(host, pos).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false)
+}
+
+/// A cable bus block (its block entity empty) in the replaceable, unobstructed block at `at`; false leaves it alone.
+fn set_new_bus(host: &mut dyn ServerHost, level: LevelRef, at: Pos) -> bool {
+    if !is_replaceable(&*host, level, at) {
+        return false;
+    }
+    // CableBusBlock.getStateForPlacement: waterlogged in a water source.
+    let water = level.block_state(&*host, at).and_then(|s| host.block_state_string(s)).is_some_and(|s| s == "minecraft:water[level=0]");
+    let Some(state) = host.block_state_id(&format!("{CABLE_BUS}[light_level=0,waterlogged={water}]")) else { return false };
+    // Java's BlockItem.canPlace (level.isUnobstructed): no cable into an entity standing there.
+    if matches!(level.is_unobstructed(&*host, at, state), Ok(false)) {
+        return false;
+    }
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    matches!(level.set_block(host, at, state, flags), Ok(true))
+}
+
 /// A cable item used on a block (PartItem.useOn, after the block's own use): a new cable bus holding that cable, in
 /// the clicked block when it can be replaced, else in the one beside it on the clicked face
 /// (PartPlacement.getPartPlacement; PartHelper.canPlacePartHost). None when neither can take it.
@@ -1125,20 +1142,8 @@ pub(crate) fn place_cable(host: &mut dyn ServerHost, stack: &ItemStack, player: 
     let level = here(&*host)?;
     let cable = crate::cells::sid(stack).to_owned();
     crate::net::cable(&cable)?;
-    let replaceable = |host: &dyn ServerHost, p: Pos| level.block_state(host, p).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
-    let at = if replaceable(&*host, pos) { pos } else { add(pos, face) };
-    if !replaceable(&*host, at) {
-        return None;
-    }
-    // CableBusBlock.getStateForPlacement: waterlogged in a water source.
-    let water = level.block_state(&*host, at).and_then(|s| host.block_state_string(s)).is_some_and(|s| s == "minecraft:water[level=0]");
-    let state = host.block_state_id(&format!("{CABLE_BUS}[light_level=0,waterlogged={water}]"))?;
-    // Java's BlockItem.canPlace (level.isUnobstructed): no cable into an entity standing there.
-    if matches!(level.is_unobstructed(&*host, at, state), Ok(false)) {
-        return None;
-    }
-    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
-    if !matches!(level.set_block(host, at, state, flags), Ok(true)) {
+    let at = if is_replaceable(&*host, level, pos) { pos } else { add(pos, face) };
+    if !set_new_bus(host, level, at) {
         return None;
     }
     let c = Cell { cable: cable.clone(), ..Cell::default() };
@@ -1456,13 +1461,186 @@ pub(crate) fn swap_part(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, si
     true
 }
 
-// `api::hosts::{take_part, put_part}`; stubs until eae3d-core-bus.
-pub(crate) fn take_part(_host: &mut dyn ServerHost, _pos: Pos, _side: usize) -> Option<crate::api::hosts::PackedPart> {
-    None
+/// A fluid tank with nothing in it.
+fn empty_tank() -> Tag {
+    let mut empty = Compound::new();
+    empty.insert(java("Fluid"), Tag::String(java("minecraft:empty")));
+    empty.insert(java("Amount"), Tag::Int(0));
+    Tag::Compound(empty)
 }
 
-pub(crate) fn put_part(_host: &mut dyn ServerHost, _pos: Pos, _side: usize, _part: &crate::api::hosts::PackedPart) -> bool {
-    false
+/// A side's tanks, when any holds fluid.
+fn side_tanks(nbt: &Compound, side: usize) -> Option<Vec<Tag>> {
+    let Some(Tag::List(all)) = nbt.get(&java("fluids")) else { return None };
+    let mine: Vec<Tag> = all.iter().skip(side * TANKS).take(TANKS).cloned().collect();
+    mine.iter().any(|t| matches!(t, Tag::Compound(c) if nbt_i64(c, "Amount") != 0)).then_some(mine)
+}
+
+/// Writes a side's tanks into the cell's list (the side emptied for None); a cell with no list and nothing to write
+/// keeps none.
+fn set_side_tanks(nbt: &mut Compound, side: usize, tanks: Option<Vec<Tag>>) {
+    let mut all = match nbt.get(&java("fluids")) {
+        Some(Tag::List(all)) => all.clone(),
+        _ if tanks.is_none() => return,
+        _ => Vec::new(),
+    };
+    all.resize(all.len().max(6 * TANKS), empty_tank());
+    let mut mine = tanks.unwrap_or_default().into_iter();
+    for i in 0..TANKS {
+        all[side * TANKS + i] = mine.next().unwrap_or_else(empty_tank);
+    }
+    nbt.insert(java("fluids"), Tag::List(all));
+}
+
+/// A side's part nbt as `PackedPart` carries it: its own compound, with its tanks under `fluids` when they hold any.
+fn pack_side_nbt(cell: &Compound, side: usize) -> Compound {
+    let mut own = match cell.get(&java(&part_key(side))) {
+        Some(Tag::Compound(p)) => match p.get(&java("nbt")) {
+            Some(Tag::Compound(n)) => n.clone(),
+            _ => Compound::new(),
+        },
+        _ => Compound::new(),
+    };
+    own.remove(&java("fluids"));
+    if let Some(tanks) = side_tanks(cell, side) {
+        own.insert(java("fluids"), Tag::List(tanks));
+    }
+    own
+}
+
+/// `pack_side_nbt`'s inverse: the cell's `p<side>` (its id already written by `write_cell`) gets the part's own nbt, the
+/// cell's tanks for that side the packed ones (emptied without any).
+fn unpack_side_nbt(cell: &mut Compound, side: usize, packed: &Compound) {
+    let mut own = packed.clone();
+    let tanks = match own.remove(&java("fluids")) {
+        Some(Tag::List(t)) => Some(t),
+        _ => None,
+    };
+    if let Some(Tag::Compound(mut p)) = cell.get(&java(&part_key(side))).cloned() {
+        p.insert(java("nbt"), Tag::Compound(own));
+        cell.insert(java(&part_key(side)), Tag::Compound(p));
+    }
+    set_side_tanks(cell, side, tanks);
+}
+
+/// Whether a cell holds nothing any more: no cable, part or facade (a bare cable bus a part was put on in the air).
+fn is_bare(c: &Cell) -> bool {
+    c.cable.is_empty() && c.parts.iter().all(Option::is_none) && c.facades.iter().all(Option::is_none)
+}
+
+/// The cable bus at `pos` (not a twin awaiting its conversion).
+fn bus_cell(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<Cell> {
+    level.block(host, pos).and_then(|b| b.id(host).map(|id| id == CABLE_BUS))?.then_some(())?;
+    cell(host, level, pos)
+}
+
+/// Writes a part side's slots (the part's `slots`, the rest of its run emptied) in one transaction.
+fn write_slots(host: &mut dyn ServerHost, be: BlockEntityRef, side: usize, slots: &[Option<ItemStack>]) -> bool {
+    host.transaction(|host, tx| {
+        for i in 0..SLOTS {
+            let stack = slots.get(i).cloned().flatten();
+            be.set_item_slot(host, tx, (side * SLOTS + i) as u32, stack).map_err(|_| ())?;
+        }
+        Ok::<(), ()>(())
+    })
+    .is_ok()
+}
+
+/// What the world and the clients are told after a cell changed.
+fn announce(dim: &'static str, pos: Pos) {
+    crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
+    crate::net::mark_dirty(dim);
+    note_neighbours(dim, pos);
+}
+
+/// `api::hosts::take_part`: the part on `side` of the cable bus at `pos` (id, nbt, slots) lifted out without drops,
+/// its slots emptied; a bare bus (no cable, no other part or facade) goes with it. None leaves the world alone.
+pub(crate) fn take_part(host: &mut dyn ServerHost, pos: Pos, side: usize) -> Option<crate::api::hosts::PackedPart> {
+    let level = here(&*host)?;
+    let c = bus_cell(&*host, level, pos)?;
+    let id = c.parts.get(side)?.clone()?;
+    let be = host.block_entity(level, pos)?;
+    let mut nbt = be.data(&*host)?;
+    let slots: Vec<Option<ItemStack>> = (0..SLOTS).map(|i| be.item_slot(&*host, (side * SLOTS + i) as u32).ok().flatten()).collect();
+    let packed = crate::api::hosts::PackedPart { id, nbt: pack_side_nbt(&nbt, side), slots };
+    let mut left = c.clone();
+    left.parts[side] = None;
+    let dim = host.dimension();
+    if is_bare(&left) {
+        // The block goes with its block entity: nothing to empty.
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS;
+        let air = host.block_state_id("minecraft:air")?;
+        if !matches!(level.set_block(host, pos, air, flags), Ok(true)) {
+            return None;
+        }
+        with_cells(|t| t.remove(&(dim, pos)));
+        with_kept(|k| k.remove(&(dim, pos)));
+    } else {
+        let old = nbt.clone();
+        write_cell(&mut nbt, &left);
+        set_side_tanks(&mut nbt, side, None);
+        be.replace_data(host, nbt).ok()?;
+        if !write_slots(host, be, side, &[]) {
+            let _ = be.replace_data(host, old);
+            return None;
+        }
+        with_cells(|t| t.insert((dim, pos), left));
+        queue_resync(dim, pos);
+    }
+    announce(dim, pos);
+    debug(&format!("bus: {} lifted off {} of {pos:?}", packed.id, SIDE_NAMES[side]));
+    Some(packed)
+}
+
+/// `api::hosts::put_part`: `part` onto the free `side` of the cable bus at `pos` (a bare bus made in a replaceable
+/// block of air), its nbt and slots restored. False leaves the world alone: a side taken, a part that is not hostable,
+/// more slots than a side has, or nothing there to host it.
+pub(crate) fn put_part(host: &mut dyn ServerHost, pos: Pos, side: usize, part: &crate::api::hosts::PackedPart) -> bool {
+    if side >= 6 || !hostable(&part.id) || part.slots.len() > SLOTS {
+        return false;
+    }
+    let Some(level) = here(&*host) else { return false };
+    let dim = host.dimension();
+    let existing = bus_cell(&*host, level, pos);
+    let made = existing.is_none();
+    let mut c = match existing {
+        Some(c) if c.parts[side].is_none() => c,
+        Some(_) => return false,
+        None => {
+            if !set_new_bus(host, level, pos) {
+                return false;
+            }
+            Cell::default()
+        }
+    };
+    c.parts[side] = Some(part.id.clone());
+    let placed = (|| {
+        let be = host.block_entity(level, pos)?;
+        let old = be.data(&*host).unwrap_or_default();
+        let mut nbt = old.clone();
+        write_cell(&mut nbt, &c);
+        unpack_side_nbt(&mut nbt, side, &part.nbt);
+        be.replace_data(host, nbt).ok()?;
+        if write_slots(host, be, side, &part.slots) {
+            return Some(());
+        }
+        let _ = be.replace_data(host, old);
+        None
+    })()
+    .is_some();
+    if !placed {
+        if made && let Some(air) = host.block_state_id("minecraft:air") {
+            let _ = level.set_block(host, pos, air, BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS);
+        }
+        return false;
+    }
+    with_cells(|t| t.insert((dim, pos), c));
+    if made {
+        refresh(host, level, pos);
+    }
+    announce(dim, pos);
+    debug(&format!("bus: {} put on {} of {pos:?}", part.id, SIDE_NAMES[side]));
+    true
 }
 
 /// [tools] The colour applicator on a cell (CableBusBlock.recolorBlock): its cable becomes `to` (another colour of the
@@ -3254,5 +3432,117 @@ mod swap_part_tests {
         assert_eq!(swapped_part(&c, 3, "ae2:export_bus"), None);
         assert_eq!(swapped_part(&c, 6, "ae2:export_bus"), None);
         assert_eq!(swapped_part(&c, 2, "ae2:import_bus"), None);
+    }
+}
+
+#[cfg(test)]
+mod pack_part_tests {
+    use super::*;
+
+    fn cell_nbt(parts: &[(usize, &str)]) -> Compound {
+        let mut c = Cell { cable: "ae2:fluix_glass_cable".to_owned(), ..Cell::default() };
+        for (s, id) in parts {
+            c.parts[*s] = Some((*id).to_owned());
+        }
+        let mut nbt = Compound::new();
+        write_cell(&mut nbt, &c);
+        nbt
+    }
+
+    fn with_own(mut nbt: Compound, side: usize, own: Compound) -> Compound {
+        let Some(Tag::Compound(mut p)) = nbt.get(&java(&part_key(side))).cloned() else { panic!("no part on {side}") };
+        p.insert(java("nbt"), Tag::Compound(own));
+        nbt.insert(java(&part_key(side)), Tag::Compound(p));
+        nbt
+    }
+
+    fn tank(fluid: &str, amount: i32) -> Tag {
+        let mut t = Compound::new();
+        t.insert(java("Fluid"), Tag::String(java(fluid)));
+        t.insert(java("Amount"), Tag::Int(amount));
+        Tag::Compound(t)
+    }
+
+    fn named(v: i64) -> Compound {
+        let mut own = Compound::new();
+        own.insert(java("craftingMode"), Tag::Long(v));
+        own
+    }
+
+    #[test]
+    fn a_sides_nbt_packs_and_unpacks_onto_another_cell() {
+        let from = with_own(cell_nbt(&[(2, "ae2:cable_pattern_provider"), (4, "ae2:export_bus")]), 2, named(7));
+        let packed = pack_side_nbt(&from, 2);
+        assert_eq!(packed, named(7));
+        let mut to = cell_nbt(&[(5, "ae2:cable_pattern_provider")]);
+        unpack_side_nbt(&mut to, 5, &packed);
+        assert_eq!(pack_side_nbt(&to, 5), named(7));
+        assert_eq!(read_cell(&to).parts[5].as_deref(), Some("ae2:cable_pattern_provider"));
+    }
+
+    #[test]
+    fn a_side_without_nbt_packs_to_an_empty_compound() {
+        let nbt = cell_nbt(&[(1, "ae2:terminal")]);
+        assert_eq!(pack_side_nbt(&nbt, 1), Compound::new());
+        assert_eq!(pack_side_nbt(&nbt, 3), Compound::new());
+    }
+
+    #[test]
+    fn only_a_sides_own_tanks_travel_with_it() {
+        let mut nbt = with_own(cell_nbt(&[(1, "ae2:cable_pattern_provider"), (3, "ae2:cable_pattern_provider")]), 1, named(1));
+        set_side_tanks(&mut nbt, 1, Some(vec![tank("minecraft:water", 500)]));
+        set_side_tanks(&mut nbt, 3, Some(vec![tank("minecraft:lava", 250)]));
+        let packed = pack_side_nbt(&nbt, 1);
+        assert_eq!(packed.get(&java("craftingMode")), Some(&Tag::Long(1)));
+        let Some(Tag::List(tanks)) = packed.get(&java("fluids")) else { panic!("tanks travel") };
+        assert_eq!(tanks.len(), TANKS);
+        assert_eq!(tanks[0], tank("minecraft:water", 500));
+        assert_eq!(tanks[1], empty_tank());
+        let mut to = cell_nbt(&[(0, "ae2:cable_pattern_provider")]);
+        unpack_side_nbt(&mut to, 0, &packed);
+        let Some(Tag::List(all)) = to.get(&java("fluids")) else { panic!("the list is made") };
+        assert_eq!(all.len(), 6 * TANKS);
+        assert_eq!(all[0], tank("minecraft:water", 500));
+        assert!(all[TANKS..].iter().all(|t| *t == empty_tank()));
+        // The packed nbt keeps tanks out of the part's own compound.
+        let Some(Tag::Compound(p0)) = to.get(&java("p0")) else { panic!("p0") };
+        let Some(Tag::Compound(own)) = p0.get(&java("nbt")) else { panic!("own") };
+        assert!(own.get(&java("fluids")).is_none());
+    }
+
+    #[test]
+    fn emptied_tanks_are_cleared_and_no_list_stays_none() {
+        let mut nbt = cell_nbt(&[(1, "ae2:cable_pattern_provider")]);
+        set_side_tanks(&mut nbt, 1, None);
+        assert!(nbt.get(&java("fluids")).is_none());
+        set_side_tanks(&mut nbt, 1, Some(vec![tank("minecraft:water", 1)]));
+        assert!(side_tanks(&nbt, 1).is_some());
+        set_side_tanks(&mut nbt, 1, None);
+        assert!(side_tanks(&nbt, 1).is_none());
+        assert!(side_tanks(&nbt, 0).is_none());
+    }
+
+    #[test]
+    fn unpacking_without_tanks_empties_what_the_side_held() {
+        let mut nbt = with_own(cell_nbt(&[(2, "ae2:cable_pattern_provider")]), 2, Compound::new());
+        set_side_tanks(&mut nbt, 2, Some(vec![tank("minecraft:water", 9)]));
+        unpack_side_nbt(&mut nbt, 2, &named(3));
+        assert!(side_tanks(&nbt, 2).is_none());
+        assert_eq!(pack_side_nbt(&nbt, 2), named(3));
+    }
+
+    #[test]
+    fn unpacking_onto_a_side_without_a_part_writes_nothing() {
+        let mut nbt = cell_nbt(&[]);
+        unpack_side_nbt(&mut nbt, 2, &named(3));
+        assert!(nbt.get(&java("p2")).is_none());
+    }
+
+    #[test]
+    fn only_a_cell_with_nothing_left_is_bare() {
+        assert!(is_bare(&Cell::default()));
+        assert!(!is_bare(&Cell { cable: "ae2:fluix_glass_cable".to_owned(), ..Cell::default() }));
+        assert!(!is_bare(&Cell { parts: [None, None, None, None, None, Some("ae2:terminal".to_owned())], ..Cell::default() }));
+        assert!(!is_bare(&Cell { facades: [Some("minecraft:stone".to_owned()), None, None, None, None, None], ..Cell::default() }));
     }
 }
