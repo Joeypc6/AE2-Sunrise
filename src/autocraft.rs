@@ -94,12 +94,38 @@ pub(crate) fn is_access_terminal(block: &str) -> bool {
 
 /// Blocks whose screen this module serves.
 pub(crate) fn has_screen(block: &str) -> bool {
-    is_provider(block) || crate::net::is_crafting(block) || block == "ae2:molecular_assembler" || is_access_terminal(block)
+    is_provider(block) || crate::net::is_crafting(block) || crate::api::hosts::base_of(block) == "ae2:molecular_assembler" || is_access_terminal(block)
 }
 
-/// MolecularAssemblerBlockEntity: ticks a craft and AE a tick by acceleration cards (0 to 5).
-const ASM_TICKS: [u64; 6] = [10, 8, 6, 5, 4, 2];
-const ASM_AE: [f64; 6] = [10.0, 16.9, 28.9, 40.0, 62.5, 250.0];
+/// MolecularAssemblerBlockEntity: the speed bonus and AE tax by acceleration cards (0 to 5).
+const BONUS: [u64; 6] = [10, 13, 17, 20, 25, 50];
+const TAX: [f64; 6] = [1.0, 1.3, 1.7, 2.0, 2.5, 5.0];
+
+/// Ticks of one craft by `cards` and the block's `speed`.
+const fn asm_ticks(cards: usize, speed: u32) -> u64 {
+    let c = if cards > 5 { 5 } else { cards };
+    let speed = if speed == 0 { 1 } else { speed as u64 };
+    100u64.div_ceil(BONUS[c] * speed)
+}
+
+/// AE of one whole craft by `cards` and the block's `speed`.
+fn asm_ae(cards: usize, speed: u32) -> f64 {
+    let c = cards.min(5);
+    BONUS[c] as f64 * TAX[c] * f64::from(speed.max(1)) * asm_ticks(c, speed) as f64
+}
+
+/// AE2's own assembler (speed 1) by cards.
+const ASM_TICKS: [u64; 6] = {
+    let (mut t, mut i) = ([0; 6], 0);
+    while i < 6 {
+        t[i] = asm_ticks(i, 1);
+        i += 1;
+    }
+    t
+};
+
+/// One assembler thread of a level: the block's position and the thread's index.
+type AsmKey = (Loc, u8);
 
 fn speed_cards(host: &dyn Host, level: LevelRef, asm: Pos) -> usize {
     let Some(be) = host.block_entity(level, asm) else { return 0 };
@@ -322,7 +348,7 @@ type Noted = (&'static str, usize, AeKey, i64);
 pub(crate) struct State {
     ticks: HashMap<&'static str, u64>,
     pub(crate) cpus: HashMap<(&'static str, Pos), Cpu>,
-    assembling: HashMap<(&'static str, Pos), Asm>,
+    assembling: HashMap<AsmKey, Asm>,
     awaiting: Vec<Await>,
     plans: HashMap<u128, PlanReq>,
     /// Players' calculations in flight: where their terminal was when it began (as PlanReq keeps it).
@@ -586,12 +612,19 @@ pub(crate) fn targets(host: &dyn Host, level: LevelRef, at: Pos, block: &str) ->
     SIDES.iter().map(|d| (add(at, *d), crate::parts::dir_of(crate::parts::neg(*d)))).collect()
 }
 
-/// Machines beside a provider: anything not of the network with an item or fluid handler on that face.
+/// Machines beside a provider: anything not of the network with an item or fluid handler on that face, or a registered
+/// crafting machine that accepts now.
 fn machines(host: &mut dyn ServerHost, level: LevelRef, at: Pos, block: &str) -> Vec<(Pos, Direction)> {
     let mut out = Vec::new();
     for (q, f) in targets(&*host, level, at, block) {
         let b = crate::net::block_id(&*host, level, q);
         if crate::net::is_network_block(&b) {
+            continue;
+        }
+        if let Some(cm) = crate::api::hosts::crafting_machine(&b) {
+            if cm.accepts(&*host, q) {
+                out.push((q, f));
+            }
             continue;
         }
         if level.capability(host, &ITEMS, q, Some(f)).is_some() || level.capability(host, &FLUIDS, q, Some(f)).is_some() {
@@ -603,6 +636,10 @@ fn machines(host: &mut dyn ServerHost, level: LevelRef, at: Pos, block: &str) ->
 
 /// Blocking mode (`containsPatternInput`): the machine holds an input of one of the provider's processing patterns.
 fn holds_input(host: &mut dyn ServerHost, level: LevelRef, q: Pos, f: Direction, inputs: &[AeKey]) -> bool {
+    // A registered crafting machine says itself whether it is free (`accepts`), so blocking has nothing to look at.
+    if crate::api::hosts::crafting_machine(&crate::net::block_id(&*host, level, q)).is_some() {
+        return false;
+    }
     if let Some(h) = level.capability(host, &ITEMS, q, Some(f)) {
         for i in 0..h.size(host) {
             if h.amount(host, i) > 0
@@ -627,11 +664,30 @@ fn holds_input(host: &mut dyn ServerHost, level: LevelRef, q: Pos, f: Direction,
     false
 }
 
-fn free_assembler(host: &dyn Host, level: LevelRef, at: Pos, block: &str, busy: &HashSet<Pos>) -> Option<Pos> {
-    targets(host, level, at, block)
-        .into_iter()
-        .map(|(q, _)| q)
-        .find(|q| !busy.contains(q) && crate::net::block_id(host, level, *q) == "ae2:molecular_assembler")
+/// The first thread of an assembler at `q` with `threads` that is not in `busy`.
+fn first_free_thread(q: Pos, threads: usize, busy: &HashSet<(Pos, u8)>) -> Option<u8> {
+    (0..threads.min(8) as u8).find(|t| !busy.contains(&(q, *t)))
+}
+
+/// The first assembler thread beside a provider that is free: the block and its thread.
+fn free_assembler(host: &dyn Host, level: LevelRef, at: Pos, block: &str, busy: &HashSet<(Pos, u8)>) -> Option<(Pos, u8)> {
+    targets(host, level, at, block).into_iter().find_map(|(q, _)| {
+        let b = crate::net::block_id(host, level, q);
+        if crate::api::hosts::base_of(&b) != "ae2:molecular_assembler" {
+            return None;
+        }
+        first_free_thread(q, crate::api::hosts::assembler_spec(&b).0, busy).map(|t| (q, t))
+    })
+}
+
+/// A registered crafting machine's push of the whole pattern, from the side facing the provider.
+fn push_crafting_machine(cm: &dyn crate::api::hosts::CraftingMachine, host: &mut dyn ServerHost, q: Pos, from: Direction, pattern: &Pattern, inputs: &[KeyCounter]) -> bool {
+    if !cm.accepts(&*host, q) {
+        return false;
+    }
+    let slots: Vec<Vec<(AeKey, i64)>> = inputs.iter().map(|list| list.iter().map(|(k, n)| (k.clone(), n)).collect()).collect();
+    let outputs: Vec<(AeKey, i64)> = pattern.outputs.iter().map(|o| (o.what.clone(), o.amount)).collect();
+    cm.push(host, q, &crate::api::hosts::PushedPattern { definition: &pattern.definition, inputs: &slots, outputs: &outputs }, from)
 }
 
 fn is_processing(p: &Pattern) -> bool {
@@ -676,13 +732,13 @@ pub(crate) struct CpuNet<'a> {
     tick: u64,
     patterns: PatternList,
     provs: HashMap<Loc, Prov>,
-    busy_asm: HashSet<Loc>,
-    jobs: Vec<(Loc, Asm)>,
+    busy_asm: HashSet<AsmKey>,
+    jobs: Vec<(AsmKey, Asm)>,
     awaits: Vec<Await>,
 }
 
 impl<'a> CpuNet<'a> {
-    fn new(host: &'a mut dyn ServerHost, dim: &'static str, at: Pos, tick: u64, patterns: PatternList, busy_asm: HashSet<Loc>) -> Self {
+    fn new(host: &'a mut dyn ServerHost, dim: &'static str, at: Pos, tick: u64, patterns: PatternList, busy_asm: HashSet<AsmKey>) -> Self {
         let mut net = Self { host, dim, at, tick, patterns, provs: HashMap::new(), busy_asm, jobs: Vec::new(), awaits: Vec::new() };
         let at_list: BTreeSet<Loc> = net.patterns.iter().map(|(p, _)| *p).collect();
         for p in at_list {
@@ -716,7 +772,7 @@ impl<'a> CpuNet<'a> {
             3 | 4 => with_state(|s| s.locks.contains_key(&loc)),
             _ => false,
         } || with_state(|s| s.send.contains_key(&loc));
-        let busy: HashSet<Pos> = self.busy_asm.iter().filter(|(bd, _)| *bd == d).map(|(_, q)| *q).collect();
+        let busy: HashSet<(Pos, u8)> = self.busy_asm.iter().filter(|((bd, _), _)| *bd == d).map(|((_, q), t)| (*q, *t)).collect();
         let craft_free = !locked && free_assembler(&*host, level, p, &block, &busy).is_some();
         let proc_free = !locked && machines(host, level, p, &block).into_iter().any(|(q, f)| !(blocking && holds_input(host, level, q, f, &inputs)));
         self.provs.insert(loc, Prov { lock, block, priority: nbt_i64(&nbt, "priority"), blocking, inputs, craft_free, proc_free });
@@ -839,8 +895,8 @@ impl CpuNetwork for CpuNet<'_> {
         let (pd, at) = loc;
         let Some(level) = loaded_level(&*self.host, pd, at) else { return false };
         if !is_processing(pattern) {
-            let busy: HashSet<Pos> = self.busy_asm.iter().filter(|(bd, _)| *bd == pd).map(|(_, q)| *q).collect();
-            let Some(asm) = free_assembler(&*self.host, level, at, &prov.block, &busy) else { return false };
+            let busy: HashSet<(Pos, u8)> = self.busy_asm.iter().filter(|((bd, _), _)| *bd == pd).map(|((_, q), t)| (*q, *t)).collect();
+            let Some((asm, thread)) = free_assembler(&*self.host, level, at, &prov.block, &busy) else { return false };
             let mut outputs: Vec<(AeKey, i64)> = pattern.outputs.iter().map(|o| (o.what.clone(), o.amount)).collect();
             for (input, list) in pattern.inputs.iter().zip(inputs) {
                 for (key, n) in list.iter() {
@@ -850,19 +906,29 @@ impl CpuNetwork for CpuNet<'_> {
                 }
             }
             let cards = speed_cards(&*self.host, level, asm);
-            let ticks = ASM_TICKS[cards.min(5)];
-            crate::net::extract_power(pd, at, ASM_AE[cards.min(5)] * ticks as f64);
-            self.busy_asm.insert((pd, asm));
-            debug(&format!("push {} to the assembler at {pd} {asm:?} from {at:?}, {cards} cards, {ticks} ticks", pattern.primary_output().what.id()));
+            let speed = crate::api::hosts::assembler_spec(&crate::net::block_id(&*self.host, level, asm)).1;
+            let ticks = asm_ticks(cards, speed);
+            crate::net::extract_power(pd, at, asm_ae(cards, speed));
+            self.busy_asm.insert(((pd, asm), thread));
+            debug(&format!("push {} to the assembler at {pd} {asm:?} thread {thread} from {at:?}, {cards} cards, {ticks} ticks", pattern.primary_output().what.id()));
             let cells = grid_cells(&*self.host, pattern);
             let grid = inputs.iter().enumerate().filter_map(|(j, list)| Some((cells.get(j).copied().unwrap_or(j), list.iter().next()?.0.clone()))).collect();
-            self.jobs.push(((pd, asm), Asm { pattern: pattern.definition.clone(), grid, start: self.tick, done: self.tick + ticks, cpu: (self.dim, self.at), outputs }));
+            self.jobs.push((((pd, asm), thread), Asm { pattern: pattern.definition.clone(), grid, start: self.tick, done: self.tick + ticks, cpu: (self.dim, self.at), outputs }));
             self.after_push(loc, &prov);
             self.refresh(loc);
             return true;
         }
         let host = &mut *self.host;
         for (q, f) in machines(host, level, at, &prov.block) {
+            if let Some(cm) = crate::api::hosts::crafting_machine(&crate::net::block_id(&*host, level, q)) {
+                if push_crafting_machine(cm, host, q, f, pattern, inputs) {
+                    debug(&format!("push {} to the crafting machine at {pd} {q:?} from {at:?}", pattern.primary_output().what.id()));
+                    self.after_push(loc, &prov);
+                    self.refresh(loc);
+                    return true;
+                }
+                continue;
+            }
             if prov.blocking && holds_input(host, level, q, f, &prov.inputs) {
                 continue;
             }
@@ -1048,9 +1114,9 @@ fn run_cpus(host: &mut dyn ServerHost, dim: &'static str, tick: u64) {
     let local: Vec<Noted> = CPU_WATCH.with_borrow_mut(|w| std::mem::take(&mut w.log));
     let mut log: Vec<(&'static str, Noted)> = with_state(|s| take_noted(s, dim, local));
     // fixD: an assembler's craft and a machine's results are this level's CPUs' wherever the assembler or machine is.
-    let (keys, mut done, mut awaits, busy): (Vec<Pos>, Vec<(Loc, Asm)>, Vec<Await>, HashSet<Loc>) = with_state(|s| {
+    let (keys, mut done, mut awaits, busy): (Vec<Pos>, Vec<(AsmKey, Asm)>, Vec<Await>, HashSet<AsmKey>) = with_state(|s| {
         let keys = s.cpus.keys().filter(|(d, _)| *d == dim).map(|(_, p)| *p).collect();
-        let finished: Vec<Loc> = s.assembling.iter().filter(|(_, a)| a.cpu.0 == dim && a.done <= tick).map(|(k, _)| *k).collect();
+        let finished: Vec<AsmKey> = s.assembling.iter().filter(|(_, a)| a.cpu.0 == dim && a.done <= tick).map(|(k, _)| *k).collect();
         let done = finished.into_iter().filter_map(|k| Some((k, s.assembling.remove(&k)?))).collect();
         let (here, rest): (Vec<Await>, Vec<Await>) = std::mem::take(&mut s.awaiting).into_iter().partition(|a| a.cpu.0 == dim);
         s.awaiting = rest;
@@ -1107,7 +1173,7 @@ fn run_cpus(host: &mut dyn ServerHost, dim: &'static str, tick: u64) {
         for (asm, job) in done.iter_mut().filter(|(_, j)| j.cpu == (dim, key)) {
             for (k, n) in std::mem::take(&mut job.outputs) {
                 let took = c.cpu.insert(&k, n, Actionable::Modulate, &mut net);
-                net.store_rest(&k, n - took, *asm);
+                net.store_rest(&k, n - took, asm.0);
             }
         }
         // craftingCpuPullsFromMachines: the outputs straight out of the machine (fixD: through its own level, while
@@ -1184,7 +1250,7 @@ fn run_cpus(host: &mut dyn ServerHost, dim: &'static str, tick: u64) {
         });
     }
     // Results with no CPU left: into the assembler's network (fixD: in its own level), or dropped.
-    for ((ad, asm), job) in done {
+    for (((ad, asm), _), job) in done {
         for (k, n) in job.outputs {
             let stored = quiet(|| storage::with_storage_in(host, ad, Scope::Grid(asm), None, |st| st.insert(&k, n, Actionable::Modulate)).unwrap_or(0));
             spill(host, (ad, asm), &k, n - stored);
@@ -1864,6 +1930,36 @@ pub(crate) fn cancel_job(host: &mut dyn ServerHost, craft_id: u128) -> bool {
 
 // ---- Screens' updates
 
+/// A craft's progress in percent, in its CPU's level's ticks.
+fn asm_percent(s: &State, a: &Asm) -> i32 {
+    let now = s.ticks.get(a.cpu.0).copied().unwrap_or(0);
+    (((now.saturating_sub(a.start)) * 100) / (a.done - a.start).max(1)).min(100) as i32
+}
+
+/// The assembler stream (`craft_screens::parse_asm`): AE2's single thread as its pattern and grid lines, a variant's
+/// threads each after a `#<thread> <percent>` header.
+fn asm_view(s: &State, dim: &'static str, pos: Pos, threads: usize) -> String {
+    let body = |a: Option<&Asm>| match a {
+        None => "-\n".to_owned(),
+        Some(a) => {
+            let mut t = format!("{}\n", key_to_string(&a.pattern));
+            for (i, k) in &a.grid {
+                t.push_str(&format!("{i} {}\n", key_to_string(k)));
+            }
+            t
+        }
+    };
+    if threads <= 1 {
+        return body(s.assembling.get(&((dim, pos), 0)));
+    }
+    (0..threads.min(8) as u8)
+        .map(|t| match s.assembling.get(&((dim, pos), t)) {
+            Some(a) => format!("#{t} {}\n{}", asm_percent(s, a), body(Some(a))),
+            None => format!("#{t}\n{}", body(None)),
+        })
+        .collect()
+}
+
 fn hash_of(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1891,16 +1987,9 @@ fn send_screens(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
             (NET_ENC, crate::encoder::view(host, level, dim, pos))
         } else if is_access_terminal(&block) {
             (NET_PAT, crate::access_term::view(host, level, dim, player, pos))
-        } else if block == "ae2:molecular_assembler" {
-            (NET_ASM, with_state(|s| {
-                s.assembling.get(&(dim, pos)).map_or("-\n".to_owned(), |a| {
-                    let mut t = format!("{}\n", key_to_string(&a.pattern));
-                    for (i, k) in &a.grid {
-                        t.push_str(&format!("{i} {}\n", key_to_string(k)));
-                    }
-                    t
-                })
-            }))
+        } else if crate::api::hosts::base_of(&block) == "ae2:molecular_assembler" {
+            let threads = crate::api::hosts::assembler_spec(&block).0;
+            (NET_ASM, with_state(|s| asm_view(s, dim, pos, threads)))
         } else {
             continue;
         };
@@ -2259,7 +2348,10 @@ pub(crate) fn lock_pending(dim: &'static str, pos: Pos) -> Option<u8> {
 
 // polish: the item an assembler is making now (its renderer's AssemblerAnimationStatus), as a key string.
 pub(crate) fn assembling_output(dim: &'static str, pos: Pos) -> Option<String> {
-    with_state(|s| s.assembling.get(&(dim, pos)).and_then(|a| a.outputs.first()).map(|(k, _)| key_to_string(k)))
+    with_state(|s| {
+        let first = (0..8u8).find_map(|t| s.assembling.get(&((dim, pos), t)))?;
+        first.outputs.first().map(|(k, _)| key_to_string(k))
+    })
 }
 
 /// A molecular assembler's tick: its craft's progress for the screen (data 0, in percent).
@@ -2270,10 +2362,7 @@ pub(crate) fn assembler_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut F
     let dim = host.dimension();
     fields.data[0] = with_state(|s| {
         // fixD: its craft's times are in its CPU's level's ticks.
-        s.assembling.get(&(dim, pos)).map_or(0, |a| {
-            let now = s.ticks.get(a.cpu.0).copied().unwrap_or(0);
-            (((now.saturating_sub(a.start)) * 100) / (a.done - a.start).max(1)).min(100) as i32
-        })
+        s.assembling.get(&((dim, pos), 0)).map_or(0, |a| asm_percent(s, a))
     });
 }
 
@@ -2906,5 +2995,133 @@ mod s6_tests {
         assert_eq!(custom_name_in(&named(Tag::String(java(r#"{"text":"Big Brain"}"#)))).as_deref(), Some("Big Brain"));
         assert_eq!(custom_name_in(&named(Tag::String(java("")))), None);
         assert_eq!(custom_name_in(&Compound::new()), None);
+    }
+}
+
+#[cfg(test)]
+mod assembler_tests {
+    use super::*;
+    use crate::api::hosts::{CraftingMachine, HostKind, HostSpec, PushedPattern, assembler_spec, record_host, register_crafting_machine};
+    use crate::core::GenericStack;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Stub;
+    impl Host for Stub {}
+    mod_api::impl_host_areas!(Stub);
+    impl ServerHost for Stub {}
+    mod_api::impl_server_host_areas!(Stub);
+
+    fn item(id: &str) -> AeKey {
+        AeKey::item(id, "", 0, 0)
+    }
+
+    fn pattern() -> Pattern {
+        Pattern {
+            definition: AeKey::item("ae2:processing_pattern", "eae3b_asm", 0, 0),
+            inputs: vec![PatternInput::of(item("minecraft:iron_ore"), 2), PatternInput::of(item("minecraft:coal"), 1)],
+            outputs: vec![GenericStack { what: item("minecraft:iron_ingot"), amount: 3 }, GenericStack { what: item("minecraft:flint"), amount: 1 }],
+        }
+    }
+
+    #[test]
+    fn speed_one_is_ae2s_table() {
+        const TICKS: [u64; 6] = [10, 8, 6, 5, 4, 2];
+        const AE: [f64; 6] = [10.0, 16.9, 28.9, 40.0, 62.5, 250.0];
+        assert_eq!(ASM_TICKS, TICKS);
+        for c in 0..6 {
+            assert_eq!(asm_ticks(c, 1), TICKS[c]);
+            assert!((asm_ae(c, 1) - AE[c] * TICKS[c] as f64).abs() < 1e-9, "{c} cards");
+        }
+        assert_eq!(asm_ticks(9, 1), 2);
+    }
+
+    #[test]
+    fn speed_two_with_five_cards_is_one_tick_for_500_ae() {
+        assert_eq!(asm_ticks(5, 2), 1);
+        assert!((asm_ae(5, 2) - 500.0).abs() < 1e-9);
+        assert_eq!(asm_ticks(0, 2), 5);
+        assert!((asm_ae(0, 2) - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn eight_threads_take_eight_jobs_and_a_ninth_waits() {
+        const EX: &str = "teae3b:ex_assembler";
+        assert_eq!(record_host(HostSpec::new(EX, HostKind::MolecularAssembler { threads: 8, speed: 2 }).with_menu("teae3b:ex_assembler_menu")), Ok(true));
+        let (q, other) = ([4, 65, 4], [5, 65, 4]);
+        let threads = assembler_spec(EX).0;
+        assert_eq!(threads, 8);
+        let mut busy: HashSet<(Pos, u8)> = HashSet::new();
+        for t in 0..8u8 {
+            assert_eq!(first_free_thread(q, threads, &busy), Some(t));
+            busy.insert((q, t));
+        }
+        assert_eq!(first_free_thread(q, threads, &busy), None);
+        assert_eq!(first_free_thread(other, threads, &busy), Some(0));
+        busy.remove(&(q, 5));
+        assert_eq!(first_free_thread(q, threads, &busy), Some(5));
+        // AE2's own assembler has the one thread.
+        let (one, _) = assembler_spec("ae2:molecular_assembler");
+        let mut busy = HashSet::new();
+        assert_eq!(first_free_thread(q, one, &busy), Some(0));
+        busy.insert((q, 0));
+        assert_eq!(first_free_thread(q, one, &busy), None);
+    }
+
+    fn crafting(cpu_dim: &'static str, start: u64, done: u64, grid: Vec<(usize, AeKey)>) -> Asm {
+        Asm { pattern: item("ae2:crafting_pattern"), grid, start, done, cpu: (cpu_dim, [0, 64, 0]), outputs: vec![(item("minecraft:stick"), 4)] }
+    }
+
+    #[test]
+    fn the_stream_is_ae2s_for_one_thread_and_blocked_per_thread_for_a_variant() {
+        const DIM: &str = "eae3b:asm_stream";
+        let pos = [1, 65, 1];
+        let pat = key_to_string(&item("ae2:crafting_pattern"));
+        let plank = key_to_string(&item("minecraft:oak_planks"));
+        let mut s = State::default();
+        s.ticks.insert(DIM, 14);
+        assert_eq!(asm_view(&s, DIM, pos, 1), "-\n");
+        s.assembling.insert(((DIM, pos), 0), crafting(DIM, 10, 20, vec![(0, item("minecraft:oak_planks"))]));
+        assert_eq!(asm_view(&s, DIM, pos, 1), format!("{pat}\n0 {plank}\n"));
+        s.assembling.insert(((DIM, pos), 2), crafting(DIM, 10, 18, vec![(4, item("minecraft:oak_planks"))]));
+        assert_eq!(asm_view(&s, DIM, pos, 1), format!("{pat}\n0 {plank}\n"), "one thread shows thread 0 only");
+        assert_eq!(asm_view(&s, DIM, pos, 3), format!("#0 40\n{pat}\n0 {plank}\n#1\n-\n#2 50\n{pat}\n4 {plank}\n"));
+        assert_eq!(asm_percent(&s, &s.assembling[&((DIM, pos), 0)]), 40);
+    }
+
+    struct Counting {
+        free: bool,
+        pushes: AtomicUsize,
+        seen: Mutex<Vec<(Pos, usize, usize, Direction)>>,
+    }
+    impl CraftingMachine for Counting {
+        fn accepts(&self, _: &dyn Host, _: Pos) -> bool {
+            self.free
+        }
+        fn push(&self, _: &mut dyn ServerHost, pos: Pos, pattern: &PushedPattern<'_>, from: Direction) -> bool {
+            self.pushes.fetch_add(1, Ordering::SeqCst);
+            self.seen.lock().unwrap().push((pos, pattern.inputs.len(), pattern.outputs.len(), from));
+            assert_eq!(pattern.definition, &AeKey::item("ae2:processing_pattern", "eae3b_asm", 0, 0));
+            assert_eq!(pattern.inputs, [vec![(item("minecraft:iron_ore"), 2)], vec![(item("minecraft:coal"), 1)]]);
+            assert_eq!(pattern.outputs[0], (item("minecraft:iron_ingot"), 3));
+            true
+        }
+    }
+
+    #[test]
+    fn a_registered_crafting_machine_gets_the_pattern_once() {
+        static FREE: Counting = Counting { free: true, pushes: AtomicUsize::new(0), seen: Mutex::new(Vec::new()) };
+        static BUSY: Counting = Counting { free: false, pushes: AtomicUsize::new(0), seen: Mutex::new(Vec::new()) };
+        assert_eq!(register_crafting_machine("teae3b:caner", &FREE), Ok(()));
+        let mut inputs = vec![KeyCounter::new(), KeyCounter::new()];
+        inputs[0].add(&item("minecraft:iron_ore"), 2);
+        inputs[1].add(&item("minecraft:coal"), 1);
+        let mut host = Stub;
+        let cm = crate::api::hosts::crafting_machine("teae3b:caner").unwrap();
+        assert!(push_crafting_machine(cm, &mut host, [3, 65, 3], Direction::West, &pattern(), &inputs));
+        assert_eq!(FREE.pushes.load(Ordering::SeqCst), 1);
+        assert_eq!(*FREE.seen.lock().unwrap(), vec![([3, 65, 3], 2, 2, Direction::West)]);
+        // Busy: refused without a push.
+        assert!(!push_crafting_machine(&BUSY, &mut host, [3, 65, 3], Direction::West, &pattern(), &inputs));
+        assert_eq!(BUSY.pushes.load(Ordering::SeqCst), 0);
     }
 }
