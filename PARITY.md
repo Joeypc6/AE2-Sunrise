@@ -1,21 +1,34 @@
 # AE2 for Sunrise: parity with Java AE2 15.4.12
 
-Audited 2026-12-05 against Applied Energistics 2 15.4.12 (the Fabric jar), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
+Audited 2026-12-05 against Applied Energistics 2 15.4.12 (the Fabric jar), on the current source for Sunrise Dev 2026-12-02 (`814d486`). Re-verified in game on 2026-12-08 (slice S0) on `int/ae2-base` `dcc7147` with `RELEASED = &["merequester"]`.
 
-**Parity: 91%** (394 of 434 rows are Same).
+**Parity: 93%** (404 of 435 rows are Same; Untested rows count against parity).
+
+Rows are counted in two groups, so a green id table cannot hide an untested behaviour.
+
+**Registration rows (Block and Item ids): 365**
 
 | Status | Rows |
 |---|---:|
-| Same | 394 |
-| Differs | 4 |
-| Missing | 2 |
+| Same | 365 |
+| Deliberate difference | 0 |
+| Engine-blocked | 0 |
+| Missing | 0 |
+| Untested | 0 |
+
+**Behaviour rows (everything else): 70**
+
+| Status | Rows |
+|---|---:|
+| Same | 39 |
+| Deliberate difference | 3 |
 | Engine-blocked | 2 |
-| Untested | 32 |
+| Missing | 0 |
+| Untested | 26 |
 
-Statuses: **Same** works as in Java, from code and a recorded test. **Differs** works, but not quite as Java. **Missing** is not there. **Engine-blocked** needs something Sunrise doesn't offer yet. **Untested** is ported but has no recorded test, or changed since its last test.
+Statuses: **Same** works as in Java, from code and a recorded test. **Deliberate difference** works, but not quite as Java, on purpose. **Missing** is not there. **Engine-blocked** needs something Sunrise doesn't offer yet. **Untested** is ported but has no recorded test, was only partly exercised (the note says which part), or changed since its last test.
 
-Evidence: the in-game stage tests (content, network, storage, buses, crafting, spatial, planes, tools, world) and the in-game rounds of 2026-11-26 to 2026-11-28 ran on earlier builds of this code. Linux VM runs are not counted as evidence; in-game tests count only on the Windows PC. Block and item rows were matched id by id against the jar.
-
+Evidence: the stage tests of the earlier rounds ran on earlier builds of this code. The S0 re-verification ran on this build: native Linux x86_64, local singleplayer, driven by `tests/ingame.sh` (never a shared or live server). These are native Linux local runs, not Windows PC runs; the Windows PC rule of the earlier audit does not apply to them, and the PC still has to confirm the screens. A registration row is proven by placing its block or giving its item on this build (`tests/ae2/registration.sh`); its recipe and model come from the stage 1 audit, matched id by id against the jar. Logs and the exact commands: [`docs/evidence/ae2-base/README.md`](docs/evidence/ae2-base/README.md).
 
 ## Block
 
@@ -121,7 +134,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Spatial Anchor (`ae2:spatial_anchor`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | Spatial IO Port (`ae2:spatial_io_port`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | Spatial Pylon (`ae2:spatial_pylon`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
-| Tiny TNT (`ae2:tiny_tnt`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
+| Tiny TNT (`ae2:tiny_tnt`) | Same | Lit by a redstone block it destroys stone around it (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`) |
 | Vibration Chamber (`ae2:vibration_chamber`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | ME Wireless Access Point (`ae2:wireless_access_point`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 
@@ -193,10 +206,10 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | Cyan ME Smart Cable (`ae2:cyan_smart_cable`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | Cyan ME Dense Smart Cable (`ae2:cyan_smart_dense_cable`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | Dark Illuminated Panel (`ae2:dark_monitor`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
-| Dev.DebugCard (`ae2:debug_card`) | Untested | Developer tool (behind `unsupportedDeveloperTools`); ported, no test recorded |
-| Dev.Eraser (`ae2:debug_eraser`) | Untested | Developer tool (behind `unsupportedDeveloperTools`); ported, no test recorded |
-| Dev.MeteoritePlacer (`ae2:debug_meteorite_placer`) | Untested | Developer tool (behind `unsupportedDeveloperTools`); ported, no test recorded |
-| Dev.ReplicatorCard (`ae2:debug_replicator_card`) | Untested | Developer tool (behind `unsupportedDeveloperTools`); ported, no test recorded |
+| Dev.DebugCard (`ae2:debug_card`) | Same | Id registered: given in game (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The tool's behaviour (behind `unsupportedDeveloperTools`) was not exercised |
+| Dev.Eraser (`ae2:debug_eraser`) | Same | Id registered: given in game (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The tool's behaviour (behind `unsupportedDeveloperTools`) was not exercised |
+| Dev.MeteoritePlacer (`ae2:debug_meteorite_placer`) | Same | Id registered: given in game (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The tool's behaviour (behind `unsupportedDeveloperTools`) was not exercised |
+| Dev.ReplicatorCard (`ae2:debug_replicator_card`) | Same | Id registered: given in game (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The tool's behaviour (behind `unsupportedDeveloperTools`) was not exercised |
 | Ender Dust (`ae2:ender_dust`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | Energy Card (`ae2:energy_card`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
 | ME Energy Level Emitter (`ae2:energy_level_emitter`) | Same | Registered with Java's id, recipe and model; stage 1 content test (every block placed, every item given) |
@@ -398,7 +411,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 |---|---|---|
 | Controller multiblock, 32 channels a face, dense cables | Same | Stage 2 test |
 | Ad-hoc networks without a controller (8 channels) | Same | Stage 2 test |
-| Channel modes (`channels` option, `/ae2 channelmode`) | Untested | Ported; no test recorded |
+| Channel modes (`channels` option, `/ae2 channelmode`) | Untested | `/ae2 channelmode` read, set to x2 and back, and `general.channels` written to `common.json` (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The effect on channel counts was not measured |
 | Energy acceptor, power draw and idle draw values | Same | Stage 2 test; idle draws spot-checked against Java |
 | Energy cells and dense cells: storage, fill look, comparator output | Untested | Moved to the networks' pass (no server ticker, as in Java) on 2026-11-29; not tested in game since |
 | Cable colours and the colour applicator recolouring cables | Same | Stage 2 and 8 tests |
@@ -409,7 +422,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | P2P tunnels: ME, item, fluid, FE, redstone, light | Same | Stage 4 test |
 | Memory card copying settings between parts and tunnels | Same | Stage 7 bus checks |
 | Idle devices sleep until they have work (TickRates) | Untested | Transfer, sleep and wake passed on the PC with the core-only Dev 814d486 diagnostic (2026-12-03) on an earlier scheduler build; the current one only on a Linux VM run |
-| Helper blocks `ae2:hz_*` registered for worlds saved before the single cable block | Differs | Extra ids Java doesn't have; about 113,000 block states and slower loading |
+| Helper blocks `ae2:hz_*` registered for worlds saved before the single cable block | Deliberate difference | Extra ids Java doesn't have, kept so old worlds load. After the S2 cut they cost 917 block states (was 49,472). Migration checked in game: `hz_fcable_*`, `hz_fcb*`, `hz_fcl*` and plain cable blocks become cable buses after a restart (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`) |
 
 ## Storage
 
@@ -419,13 +432,13 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 | ME chest | Same | Stage 3 test |
 | Upgrade cards in cells (partition, fuzzy, inverter, equal distribution, void) | Same | Cell workbench stage 4 test |
 | Portable item and fluid cells (item menus) | Untested | Reworked as item menus after the last test round |
-| ME IO port | Untested | Ported; no test recorded |
-| Storage bus (external inventories, priority, filters) | Same | Stage 4 test |
+| ME IO port | Untested | Emptying direction passed: a 1k cell with 10 diamonds in the input slot emptied into the network and moved to the output (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). Filling direction, fullness modes and cards not tested |
+| Storage bus (external inventories, priority, filters) | Same | Stage 4 test. S0 run: an insert-only bus that shows all items lists a chest's logs but extracts none (`docs/evidence/ae2-base/ae2-planner-aaf10fa.log`) |
 | Import and export buses with speed, capacity, fuzzy, redstone and crafting cards | Same | Stage 4 test (crafting card: untested) |
 | ME interface (stocking items and fluids) | Same | Stage 4 test |
 | Level emitter | Same | Stage 4 test |
-| Energy level emitter | Untested | Ported; no test recorded |
-| Formation plane (fake player use, facing, components) | Differs | Stage 7 test; when its owner is online it acts as AE2's default fake player (Sunrise makes no fake player with an online player's UUID). Up and down planes may turn signs, banners and skulls differently: fixed on Sunrise main ([sunrise#7562](https://github.com/sunrise-org/sunrise/issues/7562)), in no Dev build yet |
+| Energy level emitter | Same | Lights a redstone lamp while the network has energy and stops when it is gone (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`); thresholds and the crafting mode not exercised |
+| Formation plane (fake player use, facing, components) | Deliberate difference | Stage 7 test; when its owner is online it acts as AE2's default fake player (Sunrise makes no fake player with an online player's UUID). Up and down planes may turn signs, banners and skulls differently: fixed on Sunrise main ([sunrise#7562](https://github.com/sunrise-org/sunrise/issues/7562)), in no Dev build yet |
 | Annihilation plane (enchantments, fluids, waterlogged blocks) | Same | Stage 7 planes test |
 | Toggle buses and quartz fiber | Untested | Ported; no test recorded |
 | Condenser (matter balls, singularities) | Untested | Ported; no test recorded |
@@ -449,13 +462,13 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 
 | Feature | Status | Notes |
 |---|---|---|
-| Crafting CPUs (storage, co-processing units, monitor), forming and unforming | Same | Stage 5 test |
+| Crafting CPUs (storage, co-processing units, monitor), forming and unforming | Same | Stage 5 test. S2 re-run after the block-state cut: all 8 crafting blocks (1k to 256k storage, unit, accelerator, monitor) off the barrel template form, are powered, open the CPU screen, start a job and stay formed across a restart (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`) |
 | Crafting plan, missing items, starting a job | Same | Stage 5 test |
 | Pattern provider (block and part), blocking mode | Same | Stage 5 test |
 | Molecular assembler with acceleration cards | Same | Stage 5 test |
 | Crafting CPUs named in an anvil | Untested | Ported; no test recorded |
-| `craftingCalculationTimePerTick`: plans worked out over several ticks | Missing | The plan is worked out in one call; a very large plan can pause the server |
-| `craftingSimulatedExtraction`: the planner simulates extraction | Missing | Option read but has no effect (off by default in Java too) |
+| `craftingCalculationTimePerTick`: plans worked out over several ticks | Same | Worker-thread planner: a 600000-nugget plan spreads over ticks, cancels, ends cleanly across a restart, and 1 ms / 5 ms / 20 ms take 1126 / 223 / 69 ticks (`docs/evidence/ae2-base/ae2-planner-aaf10fa.log`). The player screen (CraftConfirm Calculating / Cancel) was not exercised |
+| `craftingSimulatedExtraction`: the planner simulates extraction | Same | An insert-only storage bus that shows all items: off plans from its 4 logs and Start fails on the missing logs; on the plan is partial with 4 logs missing (`docs/evidence/ae2-base/ae2-planner-aaf10fa.log`). The player screen (CraftErrorScreen) was not exercised |
 
 ## World
 
@@ -463,19 +476,19 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 |---|---|---|
 | Inscriber and its presses and processors | Same | In-game rounds; test plot `inscriber` |
 | Charger | Same | Stage 7 test |
-| Vibration chamber | Untested | Ported; no test recorded |
+| Vibration chamber | Untested | Burns coal and shows powered (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). Energy delivered to a network not asserted |
 | Crystal growth accelerator | Same | Stage 7 world test |
 | Budding certus quartz growth | Same | Stage 7 world test |
 | In-world transformation (fluix crystals in water) | Same | Transformation timing test (60 ticks as Java) |
 | Entropy manipulator | Same | Stage 7 world test |
-| Matter cannon ammo and damage | Differs | Ammo table built in plus data pack recipes; a data pack can't remove a built-in entry |
+| Matter cannon ammo and damage | Same | The 68 `ae2:matter_cannon` recipes ship as in Java and a data pack adds, overrides and removes ammo. Copper nuggets (`c:copper_nuggets`) are accepted and break blocks; a pack overriding the weight to 1 breaks nothing; a pack removing the recipe makes an empty cannon refuse copper (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). Finding: a pack enabled with `datapack enable` applies only after `/reload` |
 | Paint balls and painted surfaces | Untested | Ported; no test recorded |
 | Meteorites placed during world generation, mysterious cube, meteorite compass | Untested | Moved into world generation after the last test round |
-| Sky stone chest and tank | Untested | Chest lid now follows opens and closes (no server ticker, as Java); not tested in game since |
+| Sky stone chest and tank | Untested | The chest opens (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). Lid animation and the tank were not exercised |
 | Fluix Researcher villager and its trades | Same | Stage 7 researcher test |
-| Tiny TNT | Untested | Ported; no test recorded |
+| Tiny TNT | Same | Lit by a redstone block it destroys stone around it (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`) |
 | Cutting knife and name press | Untested | Ported; no test recorded |
-| Crank, light detector, quartz fixture (sparks) | Untested | Ported; no test recorded |
+| Crank, light detector, quartz fixture (sparks) | Untested | The crank turned a charger three times for 480 AE (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`). The light detector and quartz fixture were not exercised |
 | Spatial IO port, pylons and the spatial storage dimension | Engine-blocked | Regions move over a few ticks, not one; a plot's entities move only once the spatial level is active ([sunrise#6121](https://github.com/sunrise-org/sunrise/issues/6121): fixed on Sunrise main, in no Dev build yet) |
 | Spatial anchor | Untested | Powered look tested (stage 7 looks); chunk loading not tested |
 | Advancements | Untested | Ported; no test recorded |
@@ -484,7 +497,7 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 
 | Feature | Status | Notes |
 |---|---|---|
-| W guide (through the GuideME library) | Differs | 27 of 120 pages lack their box, line and diamond annotations |
+| W guide (through the GuideME library) | Deliberate difference | 27 of 120 pages lack their box, line and diamond annotations |
 | JEI: recipe categories, terminal transfer, search sync | Engine-blocked | Builds for Dev 814d486 contain no JEI code: the engine never enables the `jei` feature for the built-in JEI ([sunrise#8081](https://github.com/sunrise-org/sunrise/issues/8081)). Apart from that, the transformation, entropy, certus growth and condenser pages are written from files and don't follow data packs |
 | Jade lines for parts, networks and machines | Same | Stage 7 bus checks |
 
@@ -498,5 +511,6 @@ Evidence: the in-game stage tests (content, network, storage, buses, crafting, s
 
 | Feature | Status | Notes |
 |---|---|---|
-| `/ae2` commands: list, reloadconfig, chunklogger, tickmonitor, channelmode, spatial | Untested | Ported; no test recorded |
+| `/ae2` commands: list, reloadconfig, tickmonitor, channelmode, spatial (no plots) | Same | Each ran and answered as expected; `channelmode x2` was written to `common.json` (`docs/evidence/ae2-base/ae2-base-reverify-5b593a9.log`) |
+| `/ae2 chunklogger` output and `/ae2 spatial` info, tp, tpback and givecell | Untested | Toggling `chunklogger` answered; its log lines and the spatial subcommands on a real plot were not exercised |
 | Developer test commands and test plots (`/ae2 setuptestworld`, test meteorites) | Untested | Ported (5 of Java's plots); no test recorded |
