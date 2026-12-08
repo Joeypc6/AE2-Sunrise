@@ -17,6 +17,9 @@
 use super::{storage::GridStatus, Pos};
 use mod_api::{Host, ServerHost};
 
+/// The anvil name in a block entity's NBT (`components."minecraft:custom_name"`) as plain text.
+pub(crate) use crate::autocraft::custom_name_in as custom_name_of;
+
 /// A device node: AE2 builds the node from this each rebuild.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -64,6 +67,26 @@ pub fn device_status(host: &dyn Host, pos: Pos) -> Option<GridStatus> {
     super::storage::grid_status(host, pos)
 }
 
+/// Whether `a` and `b` are on one grid as of the last rebuild (IGridNode.getGrid); false when either is on none.
+pub fn same_grid(host: &dyn Host, a: Pos, b: Pos) -> bool {
+    same_grid_in(host.dimension(), a, b)
+}
+
+fn same_grid_in(dimension: &'static str, a: Pos, b: Pos) -> bool {
+    let grid = |pos| crate::net::device_state(dimension, pos).0;
+    grid(a).is_some_and(|g| grid(b) == Some(g))
+}
+
+/// The block or hosted part at a node position, as the grid walk names it; None for air or an unloaded level.
+pub fn node_block(host: &dyn Host, pos: Pos) -> Option<String> {
+    let level = host.level(host.dimension())?;
+    standing(crate::net::block_id(host, level, pos))
+}
+
+fn standing(block: String) -> Option<String> {
+    (!matches!(block.as_str(), "" | "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")).then_some(block)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,5 +109,26 @@ mod tests {
         let pos = [999_999, 64, 999_999];
         let (grid, _, _) = crate::net::device_state("minecraft:overworld", pos);
         assert_eq!(grid, None);
+    }
+
+    #[test]
+    fn same_grid_needs_both_nodes_on_one_grid() {
+        let dim = "test:mr2_same_grid";
+        let (a, b, c, off) = ([0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]);
+        assert!(!same_grid_in(dim, a, b));
+        assert!(!same_grid_in(dim, off, off));
+        crate::net::with_net(dim, |n| n.grid_of.extend([(a, 0), (b, 0), (c, 1)]));
+        assert!(same_grid_in(dim, a, b));
+        assert!(!same_grid_in(dim, a, c));
+        assert!(!same_grid_in(dim, a, off));
+        assert!(!same_grid_in(dim, off, a));
+    }
+
+    #[test]
+    fn node_block_names_nothing_for_air() {
+        for air in ["", "minecraft:air", "minecraft:cave_air", "minecraft:void_air"] {
+            assert_eq!(standing(air.to_owned()), None);
+        }
+        assert_eq!(standing("ae2:drive".to_owned()).as_deref(), Some("ae2:drive"));
     }
 }

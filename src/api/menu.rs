@@ -148,6 +148,47 @@ pub(crate) fn dispatch_screen_tick(host: &mut dyn ClientHost) {
     }
 }
 
+/// Called on the server for every player every tick (`player_tick_post`); the addon checks its own sessions.
+pub type ServerTickFn = fn(&mut dyn ServerHost, u128);
+
+static SERVER_TICKS: RwLock<Vec<ServerTickFn>> = RwLock::new(Vec::new());
+
+/// Registering the same function twice keeps one.
+pub fn register_server_tick(f: ServerTickFn) {
+    let mut g = SERVER_TICKS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|h| *h as usize == f as usize) {
+        g.push(f);
+    }
+}
+
+pub(crate) fn dispatch_server_tick(host: &mut dyn ServerHost, player: u128) {
+    let handlers = SERVER_TICKS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    for f in handlers {
+        f(host, player);
+    }
+}
+
+/// The mouse wheel over a screen of `menu` (vertical delta); true: taken.
+pub type ScreenScrollFn = fn(&mut dyn ClientHost, &ScreenView<'_>, f64) -> bool;
+
+static SCREEN_SCROLL_HANDLERS: RwLock<Vec<(&'static str, ScreenScrollFn)>> = RwLock::new(Vec::new());
+
+/// First registration for a menu wins, as `register_screen_input`.
+pub fn register_screen_scroll(menu: &'static str, f: ScreenScrollFn) {
+    let mut g = SCREEN_SCROLL_HANDLERS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|(m, _)| *m == menu) {
+        g.push((menu, f));
+    }
+}
+
+fn scroll_handler(menu: &str) -> Option<ScreenScrollFn> {
+    SCREEN_SCROLL_HANDLERS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(m, _)| *m == menu).map(|(_, f)| *f)
+}
+
+pub(crate) fn dispatch_screen_scroll(host: &mut dyn ClientHost, screen: &ScreenView<'_>, dy: f64) -> bool {
+    screen.menu.and_then(scroll_handler).is_some_and(|f| f(host, screen, dy))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +207,30 @@ mod tests {
     fn screen_input_empty_registry_is_noop() {
         let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
         assert!(g.iter().all(|e| e.menu != "unreg:menu"));
+    }
+
+    #[test]
+    fn server_tick_registered_twice_is_kept_once() {
+        fn tick(_: &mut dyn ServerHost, _: u128) {}
+        let count = || SERVER_TICKS.read().unwrap().iter().filter(|h| **h as usize == tick as ServerTickFn as usize).count();
+        assert_eq!(count(), 0);
+        register_server_tick(tick);
+        register_server_tick(tick);
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn screen_scroll_first_registration_wins() {
+        fn first(_: &mut dyn ClientHost, _: &ScreenView<'_>, _: f64) -> bool {
+            true
+        }
+        fn second(_: &mut dyn ClientHost, _: &ScreenView<'_>, _: f64) -> bool {
+            false
+        }
+        assert!(scroll_handler("tmenu:scroll").is_none());
+        register_screen_scroll("tmenu:scroll", first);
+        register_screen_scroll("tmenu:scroll", second);
+        assert_eq!(scroll_handler("tmenu:scroll").map(|f| f as usize), Some(first as ScreenScrollFn as usize));
+        assert!(scroll_handler("ae2:terminal").is_none());
     }
 }
