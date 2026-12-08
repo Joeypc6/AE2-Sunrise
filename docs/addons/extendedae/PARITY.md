@@ -2,21 +2,21 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 24%** (20 of 82 rows are Same).
+**Parity: 30%** (25 of 82 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 20 |
-| deliberate difference | 3 |
+| Same | 25 |
+| deliberate difference | 7 |
 | engine-blocked | 6 |
-| missing | 43 |
+| missing | 34 |
 | untested | 10 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
 
-Evidence: Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
+Evidence: Slice 3a (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3`, `int/eae3` `38ca363`, `RELEASED = &["merequester", "extendedae", "advanced_ae"]` already on `main`) ran `RESULT pass=276 fail=1 skip=3` for the whole suite: all 138 Slice 3a checks passed (tag/mod/precise storage buses, tag/mod/precise/threshold export buses, threshold level emitter, active formation plane, and their state across `kit_relaunch`). The 1 fail is the Slice 2 check "after the restart the network still supplies cobblestone" (`me_count` 0 after `kit_relaunch`), the same failure Slice 2 recorded below; the 3 skips are the Slice 2 and Slice 3a recipe rows and the emitter's redstone output (a lamp beside any cable bus level emitter, `ae2:energy_level_emitter` included, never lit in the kit, so the emitter's output was read from its saved `emit_on`). Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows say what differs or what is needed, with a link to the Sunrise issue where there is one.
 
@@ -63,15 +63,15 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Interface Upgrade (`extendedae:interface_upgrade`) | Same | Slice 2 — keeps the config cell; one item used in survival (`eae2-ingame` 130/7/2) |
 | Import/Export Bus Upgrade (`extendedae:io_bus_upgrade`) | Same | Slice 2 — import and export bus parts on a cable bus; filter and card slot kept, item used in survival, no change without sneaking (`eae2-ingame` 130/7/2) |
 | Pattern Access Terminal Upgrade (`extendedae:pattern_terminal_upgrade`) | Same | Slice 2 — sneak-use turns a cable-bus `ae2:pattern_access_terminal` into `extendedae:ex_pattern_access_part` consuming 1 item in survival, while leaving `merequester:requester_terminal` alone (`eae2-ingame` 138/1/2) |
-| ME Tag Storage Bus (`extendedae:tag_storage_bus`) | missing | Slice 3a |
-| ME Tag Export Bus (`extendedae:tag_export_bus`) | missing | Slice 3a |
-| ME Mod Storage Bus (`extendedae:mod_storage_bus`) | missing | Slice 3a |
-| ME Mod Export Bus (`extendedae:mod_export_bus`) | missing | Slice 3a |
-| ME Precise Storage Bus (`extendedae:precise_storage_bus`) | missing | Slice 3a |
-| ME Precise Export Bus (`extendedae:precise_export_bus`) | missing | Slice 3a |
-| ME Threshold Export Bus (`extendedae:threshold_export_bus`) | missing | Slice 3a |
-| ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | missing | Slice 3a |
-| ME Active Formation Plane (`extendedae:active_formation_plane`) | missing | Slice 3a |
+| ME Tag Storage Bus (`extendedae:tag_storage_bus`) | deliberate difference | Slice 3a — whitelist `c:ingots`, blacklist `c:ingots/gold`, wildcard `c:ingots/*` and the inverter card verified in-game; `x:oreExp`/`x:oreExp2` saved and restored (`eae3-ingame`). Tags are the item's own tags only: Java also matches a block item's block tags and fluid tags by wildcard (F-10, F-11). The menu has 2 card slots (72, 73) |
+| ME Tag Export Bus (`extendedae:tag_export_bus`) | deliberate difference | Slice 3a — `c:ingots` exports only iron and gold from a network of six item kinds, with 4 speed cards (`eae3-ingame`). Same tag limits as the storage bus (F-10, F-11). A blank whitelist and blacklist exports every item, as Java |
+| ME Mod Storage Bus (`extendedae:mod_storage_bus`) | deliberate difference | Slice 3a — `modid` `ae2` takes `ae2:` items and refuses `minecraft:` ones; `x:modid` saved and restored (`eae3-ingame`). Matches mod ids only, not mod display names (F-12) |
+| ME Mod Export Bus (`extendedae:mod_export_bus`) | deliberate difference | Slice 3a — `ae2` exports only `ae2:` items (`eae3-ingame`). Matches mod ids only (F-12) |
+| ME Precise Storage Bus (`extendedae:precise_storage_bus`) | Same | Slice 3a — iron ×10 config takes exactly 10 of 64 inserted; storage modes DEFAULT, GREATER (lists none at 10 = 10) and EQUAL (lists 10) verified in-game (`eae3-ingame` 276/1/3); config amount and mode survive `kit_relaunch`. 4 card slots (F-13 settled: AE2's default) |
+| ME Precise Export Bus (`extendedae:precise_export_bus`) | Same | Slice 3a — cobblestone ×7: EXACT and BATCH with 4 speed cards both move only multiples of 7 (`eae3-ingame` 276/1/3); config amount and mode survive `kit_relaunch`. Crafting and redstone-pulse exactness are not driven |
+| ME Threshold Export Bus (`extendedae:threshold_export_bus`) | Same | Slice 3a — oak log ×32: GREATER exports until 31 remain, LOWER exports nothing above 32 and exports at 30 (`eae3-ingame` 276/1/3); config amount and mode survive `kit_relaunch` |
+| ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | Same | Slice 3a — upper 40 / lower 20 on iron: hysteresis (64 on, 30 on, 19 off, 30 off, 40 on) and the flipped emit mode (inverted) verified through the saved `emit_on`; `x:upperValue`, `x:lowerValue` and the mode survive `kit_relaunch` (`eae3-ingame` 276/1/3). The redstone output itself is not observed (see the evidence note), and the hysteresis memory does not survive a restart: the emitter answers off while its network is inactive (`emit_decision`), so after boot it starts again from the count alone |
+| ME Active Formation Plane (`extendedae:active_formation_plane`) | Same | Slice 3a — place mode puts a cobblestone block in front and takes 1 from the network; drop mode with 1 speed card drops cobblestone in eights; with an inverter card it places an oak log instead of the configured cobblestone (`eae3-ingame` 276/1/3); config survives `kit_relaunch` |
 | Drive Upgrade (`extendedae:drive_upgrade`) | missing | Slice 3b |
 | ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
 | ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |

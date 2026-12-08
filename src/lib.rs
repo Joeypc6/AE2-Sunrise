@@ -580,6 +580,7 @@ impl Hooks for Mod {
     /// A `/reload`: the meteorites' biome table is built again on the overworld's next tick.
     fn tags_updated(&self, _context: &dyn ReloadContext, event: &mut TagsUpdatedEvent) {
         tool_cells::STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+        addons::tags_reloaded();
         if matches!(event.cause, TagsUpdateCause::ServerDataLoad { reload: true }) {
             meteor::tags_reloaded();
         }
@@ -766,6 +767,7 @@ impl Hooks for Mod {
         bus::forget_all();
         storage::forget_all();
         parts::forget_all();
+        planes::forget_all();
         autocraft::forget_all();
         world::forget_all();
         generators::forget_all();

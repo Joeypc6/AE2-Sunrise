@@ -1065,6 +1065,15 @@
     "advanced_ae:quantum_alloy_block",
     "advanced_ae:quantum_alloy_stairs",
     "advanced_ae:quantum_alloy_wall",
-    "advanced_ae:quantum_alloy_slab"
+    "advanced_ae:quantum_alloy_slab",
+    "extendedae:tag_storage_bus",
+    "extendedae:tag_export_bus",
+    "extendedae:threshold_level_emitter",
+    "extendedae:mod_storage_bus",
+    "extendedae:mod_export_bus",
+    "extendedae:active_formation_plane",
+    "extendedae:precise_export_bus",
+    "extendedae:precise_storage_bus",
+    "extendedae:threshold_export_bus"
   ]
 }

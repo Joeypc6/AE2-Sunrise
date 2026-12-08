@@ -34,6 +34,20 @@ pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
 /// A config cell's click on an interface (or bus) screen, as AE2's own screen sends it:
 /// `CONFIG_CELL | cell << 3 | action` (action 0 left, 1 right, 2 wheel up, 3 wheel down).
 pub const CONFIG_CELL: i32 = crate::parts::GHOST;
+/// AE2's part toolbar buttons, as its part screens send them; `| PART_BACK` is a right-click (the setting before).
+pub const PART_REDSTONE: i32 = crate::parts::BTN_REDSTONE;
+pub const PART_SCHEDULE: i32 = crate::parts::BTN_SCHEDULE;
+pub const PART_CRAFT_ONLY: i32 = crate::parts::BTN_CRAFT_ONLY;
+pub const PART_FUZZY: i32 = crate::parts::BTN_FUZZY;
+pub const PART_CLEAR: i32 = crate::parts::BTN_CLEAR;
+pub const PART_PARTITION: i32 = crate::parts::BTN_PARTITION;
+pub const PART_REPORT: i32 = crate::parts::BTN_REPORT;
+pub const PART_EXTRACT_FILTER: i32 = crate::parts::BTN_EXTRACT_FILTER;
+pub const PART_ACCESS: i32 = crate::parts::BTN_ACCESS;
+pub const PART_EMIT_MODE: i32 = crate::parts::BTN_EMIT_MODE;
+pub const PART_PLACE: i32 = crate::parts::BTN_PLACE;
+pub const PART_BACK: i32 = crate::parts::BACK;
+
 /// An interface's fuzzy-mode toggle (the left toolbar's button with a Fuzzy Card installed).
 pub const INTERFACE_FUZZY: i32 = crate::parts::BTN_FUZZY;
 
@@ -41,6 +55,29 @@ pub const INTERFACE_FUZZY: i32 = crate::parts::BTN_FUZZY;
 /// None when it is empty or no host screen is open. Client side.
 pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
     crate::part_screens::client_ghost(cell)
+}
+
+/// Asks the server to write `value` (at most 256 bytes, no newline) into declared setting `key` of the open part
+/// screen's part (`BusLogic::settings`); anything else is dropped here and refused again by the server. Client side.
+pub fn send_part_setting(key: &str, value: &str) {
+    if let Some(message) = setting_message(key, value) {
+        crate::part_screens::send_setting(message);
+    }
+}
+
+fn setting_message(key: &str, value: &str) -> Option<String> {
+    let valid = !key.is_empty() && !key.contains(char::is_whitespace) && value.len() <= 256 && !value.contains('\n');
+    valid.then(|| format!("set {key}\n{value}"))
+}
+
+/// The open part screen's setting `key` as the server last streamed it; None before the first stream. Client side.
+pub fn client_part_setting(key: &str) -> Option<String> {
+    crate::part_screens::client_setting(key)
+}
+
+/// The open part screen's menu data slots as last drawn (a storage or I/O bus's nine, an emitter's five). Client side.
+pub fn client_screen_data() -> Vec<i32> {
+    crate::craft_screens::screen_data()
 }
 
 /// Asks the server to open the priority screen for the open host's screen (the priority tab). Client side.
@@ -390,6 +427,28 @@ mod tests {
         assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
         assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
         assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+    }
+
+    #[test]
+    fn part_toolbar_ids_are_ae2s() {
+        assert_eq!(
+            [PART_REDSTONE, PART_SCHEDULE, PART_CRAFT_ONLY, PART_FUZZY, PART_CLEAR, PART_PARTITION, PART_REPORT, PART_EXTRACT_FILTER, PART_ACCESS, PART_EMIT_MODE, PART_PLACE],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 20]
+        );
+        assert_eq!(PART_BACK, 1 << 8);
+        assert_eq!(PART_FUZZY, INTERFACE_FUZZY);
+    }
+
+    #[test]
+    fn part_setting_wire_and_accessors() {
+        assert_eq!(client_part_setting("unset:key"), None);
+        assert_eq!(setting_message("oreExp", "c:ingots").as_deref(), Some("set oreExp\nc:ingots"));
+        assert_eq!(setting_message("oreExp", ""), Some("set oreExp\n".to_owned()));
+        assert!(setting_message("oreExp", &"x".repeat(256)).is_some());
+        assert_eq!(setting_message("oreExp", &"x".repeat(257)), None);
+        assert_eq!(setting_message("oreExp", "a\nb"), None);
+        assert_eq!(setting_message("bad key", "v"), None);
+        assert_eq!(setting_message("", "v"), None);
     }
 
     #[test]

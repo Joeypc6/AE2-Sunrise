@@ -31,7 +31,13 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
 
 pub(crate) fn forget_all() {
     merequester::forget_all();
+    extendedae::forget_all();
     advanced_ae::forget_all();
+}
+
+/// Loaded tags changed (`/reload`): drops the addon caches that read them.
+pub(crate) fn tags_reloaded() {
+    extendedae::filter::forget();
 }
 
 pub(crate) fn client_forget() {

@@ -19,13 +19,14 @@
 //! and within 8 blocks, rate limited (`storage::viewer_for_button`, `rate_ok`); a level typed on the client is checked
 //! and clamped on the server.
 
+use crate::api::hosts::{base_of, bus_logic, ExportStep, KeyRule};
 use crate::cells::*;
 use crate::core::{Actionable, AeKey, FuzzyMode, KeyCounter, KeyType};
 use crate::storage::{self, Scope};
 use crate::util::*;
 use mod_api::*;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub(crate) const NET_PART: &str = "ae2:part";
 
@@ -157,15 +158,19 @@ pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: 
 }
 
 fn slot_rules_id(menu: &str, slot: usize, id: &str, may_place: &mut bool, max_stack: &mut u32) {
+    let host = crate::api::hosts::block_for_menu(menu);
     let (menu, custom_slots) = crate::api::menu::menu_base(menu).unwrap_or((menu, 0));
-    let block = match menu {
-        "ae2:io_bus" => "ae2:import_bus",
+    let base = match menu {
+        "ae2:io_bus" | "ae2:import_bus" => "ae2:import_bus",
+        "ae2:export_bus" => "ae2:export_bus",
         "ae2:storage_bus" => "ae2:storage_bus",
+        "ae2:formation_plane" => "ae2:formation_plane",
         "ae2:interface" => "ae2:interface",
         "ae2:level_emitter" => "ae2:level_emitter",
         "ae2:cell_workbench" => "ae2:cell_workbench",
         _ => return,
     };
+    let block = host.unwrap_or(base);
     if menu == "ae2:cell_workbench" && slot == 0 {
         // [tools] Portable cells, the matter cannon and the colour applicator too (ICellWorkbenchItem).
         *may_place = is_cell_item(id) || id == "ae2:view_cell" || crate::tool_cells::workbench_takes(id);
@@ -230,6 +235,9 @@ pub(crate) fn set_ghosts(nbt: &mut Compound, cells: &[Option<(AeKey, i64)>]) {
 
 /// How many config cells a part has, and how many are open (capacity cards).
 pub(crate) fn config_cells(block: &str, fields: &Fields) -> (usize, usize) {
+    if let Some(c) = bus_logic(block).and_then(|l| l.config_cells(cards(block, fields, "ae2:capacity_card"))) {
+        return c;
+    }
     match kind(block) {
         Some(Kind::Import | Kind::Export) => (9, [1, 5, 9][cards(block, fields, "ae2:capacity_card").min(2)]),
         Some(Kind::StorageBus) => (63, (18 + 9 * cards(block, fields, "ae2:capacity_card")).min(63)),
@@ -258,15 +266,34 @@ pub(crate) struct BusFilter {
     pub(crate) report_all: bool,
     /// fixA: a Void Card (StorageBusPart: MEInventoryHandler.setVoidOverflow).
     pub(crate) void: bool,
+    /// A specialized storage bus's rule, replacing `keys` (`BusLogic::storage_rule`).
+    pub(crate) rule: Option<Arc<dyn KeyRule>>,
 }
 
 impl BusFilter {
     /// `MEInventoryHandler.isPreferredStorageFor`: a whitelist naming it.
     pub(crate) fn prefers(&self, what: &AeKey) -> bool {
+        if let Some(rule) = &self.rule {
+            return !self.inverted && !rule.is_empty() && crate::ext_cache::host_do(|h| rule.prefers(&*h, what)).unwrap_or(false);
+        }
         !self.inverted && !self.keys.is_empty() && self.allows(what)
     }
 
+    /// PreciseInventory.insert: the most of `key` a rule takes while the container holds `held`.
+    pub(crate) fn insert_cap(&self, key: &AeKey, held: i64) -> i64 {
+        self.rule.as_ref().map_or(i64::MAX, |r| r.insert_cap(key, held))
+    }
+
+    /// PreciseInventory.extract and getAvailableStacks: whether a rule lets `key` out and lists it while `held` is held.
+    pub(crate) fn shows(&self, key: &AeKey, held: i64) -> bool {
+        self.rule.as_ref().is_none_or(|r| r.shows(key, held))
+    }
+
     pub(crate) fn allows(&self, key: &AeKey) -> bool {
+        if let Some(rule) = &self.rule {
+            // Its rule asks the host: outside a storage call (no host) no move happens.
+            return rule.is_empty() || crate::ext_cache::host_do(|h| rule.allows(&*h, key)).unwrap_or(false) != self.inverted;
+        }
         if self.keys.is_empty() {
             return true;
         }
@@ -279,9 +306,11 @@ fn fuzzy_mode(nbt: &Compound) -> FuzzyMode {
     FuzzyMode::VALUES[nbt_i64(nbt, "fuzzy").clamp(0, 4) as usize]
 }
 
-fn bus_filter(block: &str, fields: &Fields) -> BusFilter {
+fn bus_filter(host: &dyn Host, block: &str, fields: &Fields) -> BusFilter {
     let (n, open) = config_cells(block, fields);
+    let rule = if kind(block) == Some(Kind::StorageBus) { bus_logic(block).and_then(|l| l.storage_rule(host, &crate::api::hosts::part_view(block, fields))) } else { None };
     BusFilter {
+        rule,
         keys: ghosts(&fields.nbt, n).into_iter().take(open).flatten().map(|(k, _)| k).collect(),
         fuzzy: cards(block, fields, "ae2:fuzzy_card") > 0,
         inverted: cards(block, fields, "ae2:inverter_card") > 0,
@@ -320,6 +349,8 @@ pub(crate) struct PartState {
     p2p_pending: HashMap<(&'static str, Pos), (i64, bool)>,
     /// Levels typed into emitters' screens, for their next tick.
     levels: HashMap<(&'static str, Pos), i64>,
+    /// Settings typed into specialized parts' screens (`set <key>`), for their next tick: key and value.
+    settings: HashMap<(&'static str, Pos), Vec<(String, String)>>,
     /// Each viewer's part screen as last sent.
     sent: HashMap<u128, u64>,
     /// Item stack limits by id (a storage bus fills an empty slot up to it).
@@ -384,16 +415,24 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
     let Some(k) = kind(block) else { return };
     let dim = host.dimension();
     let Some(level) = here(&*host) else { return };
+    // Settings typed into the screen (`from_client`), before anything reads them.
+    apply_settings(dim, pos, fields);
     let (_, online, active) = crate::net::device_state(dim, pos);
     match k {
         Kind::Import | Kind::Export | Kind::StorageBus => {
             bus_data(host, level, pos, block, fields);
             if k == Kind::StorageBus {
-                let filter = bus_filter(block, fields);
+                let filter = bus_filter(&*host, block, fields);
                 let priority = nbt_i64(&fields.nbt, "priority") as i32;
                 with_state(|s| s.storage_buses.insert((dim, pos), (filter, priority)));
-                // fixA: the cached container. `ticks`: asleep until its sweep's wait is over.
-                match storage_bus_tick(host, level, dim, pos, active) {
+                // An active formation plane is no storage: its own tick (`planes`) takes the storage bus's place.
+                let wait = if base_of(block) == "ae2:formation_plane" && bus_logic(block).is_some() {
+                    crate::planes::active_plane_tick(host, pos, block, fields, active)
+                } else {
+                    // fixA: the cached container. `ticks`: asleep until its sweep's wait is over.
+                    storage_bus_tick(host, level, dim, pos, active)
+                };
+                match wait {
                     Some(wait) => crate::ticks::request(crate::ticks::now() + u64::from(wait) + 1),
                     None => crate::ticks::request(crate::ticks::now() + crate::ticks::IDLE),
                 }
@@ -440,7 +479,7 @@ fn bus_data(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, block: &str, f
         if card("ae2:crafting_card") { n("craft_only") } else { -1 },
         if card("ae2:fuzzy_card") { n("fuzzy") } else { -1 },
         // The formation plane's Settings.PLACE_BLOCK in the access slot (it has no access mode).
-        if block == "ae2:formation_plane" { n("drop_items") } else { n("access") },
+        if base_of(block) == "ae2:formation_plane" { n("drop_items") } else { n("access") },
         n("no_extract_filter"),
         n("report_all"),
     ]
@@ -516,7 +555,7 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
     if tb.starts_with("ae2:") && kind(&tb) != Some(Kind::Interface) && !is_p2p(&tb) && !crate::autocraft::is_provider(&tb) && crate::net::is_device(&tb) && !matches!(tb.as_str(), "ae2:inscriber" | "ae2:charger" | "ae2:molecular_assembler") {
         return;
     }
-    let filter = bus_filter(block, fields);
+    let filter = bus_filter(&*host, block, fields);
     let per = crate::api::hosts::bus_per_run(block, [1i64, 8, 32, 64, 96][cards(block, fields, "ae2:speed_card").min(4)]);
     let scope = Scope::Grid(pos);
     let moved = if import {
@@ -532,53 +571,34 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
         if !craft_only {
             crate::craft_cards::forget_credit(dim, pos);
         }
-        let mut keys = filter.keys.clone();
-        if !keys.is_empty() {
+        let net = bus_logic(block).filter(|l| l.wants_network()).map_or_else(Vec::new, |_| storage::contents(host, scope, None));
+        let logic_steps = bus_logic(block).and_then(|l| l.export_steps(&*host, &crate::api::hosts::part_view(block, fields), &net));
+        let from_logic = logic_steps.is_some();
+        let mut steps = logic_steps.unwrap_or_else(|| filter.keys.iter().cloned().map(ExportStep::Key).collect());
+        if !steps.is_empty() {
             match nbt_i64(&fields.nbt, "schedule") {
                 1 => {
-                    let n = keys.len() as i64;
-                    keys.rotate_left(turn.rem_euclid(n) as usize);
+                    let n = steps.len() as i64;
+                    steps.rotate_left(turn.rem_euclid(n) as usize);
                 }
                 2 => {
-                    let r = (now as usize).wrapping_mul(2_654_435_761) % keys.len();
-                    keys.rotate_left(r);
+                    let r = (now as usize).wrapping_mul(2_654_435_761) % steps.len();
+                    steps.rotate_left(r);
                 }
                 _ => {}
             }
         }
+        // ExportBusPart's fuzzy search is AE2's run only: a logic's steps name their keys.
+        let run = ExportRun { level, dim, pos, target, face, mode: filter.mode, fuzzy: filter.fuzzy && !from_logic, crafting, craft_only };
         let mut moved = 0;
-        for key in keys {
+        for step in steps {
             if moved >= per {
                 break;
             }
-            let fluid = key.key_type() == KeyType::Fluids;
-            let registered = key.key_type().index() >= 2;
-            // ExportBusPart: with a Fuzzy Card, the first of what matches its config in the network.
-            let key = if filter.fuzzy && !fluid && !registered && !craft_only {
-                storage::with_storage(host, scope, None, |st| st.contents().find_fuzzy(&key, filter.mode)).unwrap_or_default().into_iter().find(|(_, n)| *n > 0).map_or(key, |(k, _)| k)
-            } else {
-                key
+            moved += match step {
+                ExportStep::Key(key) => export_key(host, &run, key, per - moved),
+                ExportStep::Batch { key, batch, many } => export_batch(host, &run, &key, batch, many, per - moved),
             };
-            // A run moves `per - moved` items, or that many buckets of a fluid (in mB), or `amount_per_operation` for registered types.
-            let unit = if fluid { 1000 } else if registered { key.key_type().amount_per_operation().max(1) } else { 1 };
-            let want = (per - moved) * unit;
-            let allowed = if craft_only { crate::craft_cards::credit(dim, pos, &key).min(want) } else { want };
-            let went = if allowed <= 0 {
-                0
-            } else if fluid {
-                export_fluid_mb(host, level, pos, target, face, &key, allowed)
-            } else if registered {
-                export_registered(host, level, pos, target, face, &key, allowed)
-            } else {
-                export_items(host, level, pos, target, face, &key, allowed)
-            };
-            if craft_only {
-                crate::craft_cards::spend(dim, pos, &key, went);
-            }
-            moved += (went + unit - 1) / unit;
-            if went == 0 && crafting {
-                crate::craft_cards::export_bus(host, level, pos, target, face, &key, want, craft_only);
-            }
         }
         moved
     };
@@ -594,6 +614,114 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
             let (run, last) = next_burst(b.0, b.1, moved > 0);
             *b = (run, last, target);
         });
+    }
+}
+
+/// One export run's fixed parts: where it goes and how its keys are handled.
+struct ExportRun {
+    level: LevelRef,
+    dim: &'static str,
+    pos: Pos,
+    target: Pos,
+    face: Direction,
+    mode: FuzzyMode,
+    /// A Fuzzy Card on AE2's run.
+    fuzzy: bool,
+    crafting: bool,
+    craft_only: bool,
+}
+
+/// What one operation of `key` moves: a bucket of a fluid (in mB), the key type's `amount_per_operation`, or one item.
+fn export_unit(key: &AeKey) -> i64 {
+    if key.key_type() == KeyType::Fluids {
+        1000
+    } else if key.key_type().index() >= 2 {
+        key.key_type().amount_per_operation().max(1)
+    } else {
+        1
+    }
+}
+
+/// Up to `want` of `key` out of the network into the container in front: how much went.
+fn export_amount(host: &mut dyn ServerHost, run: &ExportRun, key: &AeKey, want: i64) -> i64 {
+    let ExportRun { level, pos, target, face, .. } = *run;
+    if key.key_type() == KeyType::Fluids {
+        export_fluid_mb(host, level, pos, target, face, key, want)
+    } else if key.key_type().index() >= 2 {
+        export_registered(host, level, pos, target, face, key, want)
+    } else {
+        export_items(host, level, pos, target, face, key, want)
+    }
+}
+
+/// AE2's move of one key (ExportBusPart.doBusWork) with up to `ops` operations left: the operations used.
+fn export_key(host: &mut dyn ServerHost, run: &ExportRun, key: AeKey, ops: i64) -> i64 {
+    let ExportRun { level, dim, pos, target, face, .. } = *run;
+    let fluid = key.key_type() == KeyType::Fluids;
+    let registered = key.key_type().index() >= 2;
+    // ExportBusPart: with a Fuzzy Card, the first of what matches its config in the network.
+    let key = if run.fuzzy && !fluid && !registered && !run.craft_only {
+        storage::with_storage(host, Scope::Grid(pos), None, |st| st.contents().find_fuzzy(&key, run.mode)).unwrap_or_default().into_iter().find(|(_, n)| *n > 0).map_or(key, |(k, _)| k)
+    } else {
+        key
+    };
+    // A run moves `ops` items, or that many buckets of a fluid (in mB), or `amount_per_operation` for registered types.
+    let unit = export_unit(&key);
+    let want = ops * unit;
+    let allowed = if run.craft_only { crate::craft_cards::credit(dim, pos, &key).min(want) } else { want };
+    let went = if allowed <= 0 { 0 } else { export_amount(host, run, &key, allowed) };
+    if run.craft_only {
+        crate::craft_cards::spend(dim, pos, &key, went);
+    }
+    if went == 0 && run.crafting {
+        crate::craft_cards::export_bus(host, level, pos, target, face, &key, want, run.craft_only);
+    }
+    (went + unit - 1) / unit
+}
+
+/// How much a batch step moves: whole multiples of `batch` only, one batch or with `many` all that `limit` (what the run,
+/// the credit and the network may give), `room` (what the target takes) allow.
+fn batch_amount(batch: i64, many: bool, limit: i64, room: i64) -> i64 {
+    if batch <= 0 {
+        return 0;
+    }
+    let fits = limit.min(room) / batch * batch;
+    if many { fits } else { fits.min(batch) }
+}
+
+/// PartPreciseExportBus: a step that moves whole batches of `key`, with up to `ops` operations left: the operations used.
+fn export_batch(host: &mut dyn ServerHost, run: &ExportRun, key: &AeKey, batch: i64, many: bool, ops: i64) -> i64 {
+    let ExportRun { level, dim, pos, target, face, .. } = *run;
+    let unit = export_unit(key);
+    let mut limit = ops * unit;
+    if run.craft_only {
+        limit = limit.min(crate::craft_cards::credit(dim, pos, key));
+    }
+    let scope = Scope::Grid(pos);
+    // What the network gives and the target takes, simulated first so only whole batches move.
+    let have = if limit >= batch.max(1) { storage::simulate(host, scope, None, key, limit, false) } else { 0 };
+    let room = if have >= batch.max(1) { export_room(host, level, target, face, key, have) } else { 0 };
+    let n = batch_amount(batch, many, have, room);
+    let went = if n > 0 { export_amount(host, run, key, n) } else { 0 };
+    if run.craft_only {
+        crate::craft_cards::spend(dim, pos, key, went);
+    }
+    if went < batch && limit >= batch && run.crafting {
+        crate::craft_cards::export_bus(host, level, pos, target, face, key, batch, run.craft_only);
+    }
+    if went > 0 { (went / unit).max(1) } else { 0 }
+}
+
+/// How much of `key` the container in front takes (up to `want`), nothing moved.
+fn export_room(host: &mut dyn ServerHost, level: LevelRef, target: Pos, face: Direction, key: &AeKey, want: i64) -> i64 {
+    if key.key_type() == KeyType::Fluids {
+        let (Some(h), Some(res)) = (level.capability(host, &FLUIDS, target, Some(face)), fluid_resource(&*host, key)) else { return 0 };
+        i64::from(fits(host, &h, &res, want.min(i64::from(u32::MAX)) as u32))
+    } else if key.key_type().index() >= 2 {
+        crate::api::keys::insert_at(host, level, target, face, key, want, Actionable::Simulate)
+    } else {
+        let (Some(h), Some(res)) = (level.capability(host, &ITEMS, target, Some(face)), item_resource(&*host, key)) else { return 0 };
+        i64::from(fits(host, &h, &res, want.min(i64::from(u32::MAX)) as u32))
     }
 }
 
@@ -1030,6 +1158,11 @@ impl ExtStore {
     fn is_fluid(key: &AeKey) -> bool {
         key.key_type() == KeyType::Fluids
     }
+
+    /// What the container holds of `key` as last cached.
+    fn held(&self, key: &AeKey) -> i64 {
+        if Self::is_fluid(key) { self.cache.fluids.total(key) } else { self.cache.items.total(key) }
+    }
 }
 
 impl crate::grid::MeStorage for ExtStore {
@@ -1037,21 +1170,25 @@ impl crate::grid::MeStorage for ExtStore {
         if amount <= 0 || self.filter.access == 1 || !self.filter.allows(what) {
             return 0;
         }
+        // A rule's insert cap (PreciseInventory.insert); a Void Card still takes what is over it.
+        let take = amount.min(self.filter.insert_cap(what, self.held(what)));
         let most = max_stack_of(what);
-        let went = if mode == Actionable::Simulate {
-            if Self::is_fluid(what) { self.cache.fluids.insert(None, what, amount, most) } else { self.cache.items.insert(None, what, amount, most) }
+        let went = if take <= 0 {
+            0
+        } else if mode == Actionable::Simulate {
+            if Self::is_fluid(what) { self.cache.fluids.insert(None, what, take, most) } else { self.cache.items.insert(None, what, take, most) }
         } else if Self::is_fluid(what) {
             let (level, target, face, cache) = (self.level, self.target, self.face, &mut self.cache.fluids);
             crate::ext_cache::host_do(|host| {
                 let Some(h) = level.capability(host, &FLUIDS, target, Some(face)) else { return 0 };
-                host.transaction(|host, tx| Ok::<i64, ()>(cache.insert(Some(&mut LiveFluids { h: &h, host, tx: Some(tx) }), what, amount, most))).unwrap_or(0)
+                host.transaction(|host, tx| Ok::<i64, ()>(cache.insert(Some(&mut LiveFluids { h: &h, host, tx: Some(tx) }), what, take, most))).unwrap_or(0)
             })
             .unwrap_or(0)
         } else {
             let (level, target, face, cache) = (self.level, self.target, self.face, &mut self.cache.items);
             crate::ext_cache::host_do(|host| {
                 let Some(h) = level.capability(host, &ITEMS, target, Some(face)) else { return 0 };
-                host.transaction(|host, tx| Ok::<i64, ()>(cache.insert(Some(&mut LiveItems { h: &h, host, tx: Some(tx) }), what, amount, most))).unwrap_or(0)
+                host.transaction(|host, tx| Ok::<i64, ()>(cache.insert(Some(&mut LiveItems { h: &h, host, tx: Some(tx) }), what, take, most))).unwrap_or(0)
             })
             .unwrap_or(0)
         };
@@ -1061,6 +1198,9 @@ impl crate::grid::MeStorage for ExtStore {
 
     fn extract(&mut self, what: &AeKey, amount: i64, mode: Actionable) -> i64 {
         if amount <= 0 || self.filter.access == 2 || !(self.filter.no_extract_filter || self.filter.allows(what)) {
+            return 0;
+        }
+        if !self.filter.shows(what, self.held(what)) {
             return 0;
         }
         if mode == Actionable::Simulate {
@@ -1094,9 +1234,9 @@ impl crate::grid::MeStorage for ExtStore {
         if filter_listed && f.access == 2 {
             return;
         }
-        let allow = |k: &AeKey| !filter_listed || f.allows(k);
-        self.cache.items.available(out, ext_only, allow);
-        self.cache.fluids.available(out, ext_only, allow);
+        let listed = |k: &AeKey, held: i64| (!filter_listed || f.allows(k)) && f.shows(k, held);
+        self.cache.items.available(out, ext_only, |k| listed(k, self.cache.items.total(k)));
+        self.cache.fluids.available(out, ext_only, |k| listed(k, self.cache.fluids.total(k)));
     }
 
     fn is_preferred_for(&self, what: &AeKey) -> bool {
@@ -1123,7 +1263,7 @@ pub(crate) enum ExtOpen {
 pub(crate) fn open_externals(host: &mut dyn ServerHost, devices: &[(&'static str, Pos, String)]) -> Vec<(i32, ExtOpen)> {
     let mut out = Vec::new();
     for (dim, bus, block) in devices {
-        if block != "ae2:storage_bus" {
+        if base_of(block) != "ae2:storage_bus" {
             continue;
         }
         let (dim, bus) = (*dim, *bus);
@@ -1306,31 +1446,50 @@ fn emitter_tick(host: &mut dyn ServerHost, dim: &'static str, pos: Pos, block: &
         return;
     }
     let level = nbt_i64(&fields.nbt, "level");
-    let reached = if !active {
-        false
-    } else if energy {
-        crate::net::grid_power(dim, pos).is_some_and(|(e, _)| e >= level as f64)
-    } else {
-        match ghosts(&fields.nbt, 1).into_iter().next().flatten() {
-            Some((key, _)) => {
-                let fuzzy = (cards(block, fields, "ae2:fuzzy_card") > 0).then(|| fuzzy_mode(&fields.nbt));
-                let held: i64 = storage::with_storage(host, Scope::Grid(pos), None, |st| {
-                    let c = st.contents();
-                    match fuzzy {
-                        Some(mode) if key.supports_fuzzy_range_search() => c.find_fuzzy(&key, mode).iter().map(|(_, n)| *n).sum(),
-                        _ => c.get(&key),
-                    }
-                })
-                .unwrap_or(0);
-                held >= level.max(1)
+    let key = configured;
+    let logic = bus_logic(block).filter(|_| !energy);
+    let held_in_network = |host: &mut dyn ServerHost, fuzzy: Option<FuzzyMode>| -> i64 {
+        storage::with_storage(host, Scope::Grid(pos), None, |st| {
+            let c = st.contents();
+            match (&key, fuzzy) {
+                (Some(key), Some(mode)) if key.supports_fuzzy_range_search() => c.find_fuzzy(key, mode).iter().map(|(_, n)| *n).sum(),
+                (Some(key), _) => c.get(key),
+                // No key: every stack of the network.
+                (None, _) => c.iter().map(|(_, n)| n).sum(),
             }
-            None => false,
+        })
+        .unwrap_or(0)
+    };
+    let fuzzy = (!energy && cards(block, fields, "ae2:fuzzy_card") > 0).then(|| fuzzy_mode(&fields.nbt));
+    // A specialized emitter decides itself (and remembers whether it emitted: a hysteresis).
+    let custom = logic.and_then(|logic| {
+        let held = if active { held_in_network(host, fuzzy) } else { 0 };
+        emit_decision(logic, block, fields, held, active)
+    });
+    let on = match custom {
+        Some(on) => on,
+        None => {
+            let reached = if !active {
+                false
+            } else if energy {
+                crate::net::grid_power(dim, pos).is_some_and(|(e, _)| e >= level as f64)
+            } else {
+                key.is_some() && held_in_network(host, fuzzy) >= level.max(1)
+            };
+            // RedstoneMode: emit at or above the level, or below it.
+            active && if nbt_i64(&fields.nbt, "below") != 0 { !reached } else { reached }
         }
     };
-    // RedstoneMode: emit at or above the level, or below it.
-    let on = active && if nbt_i64(&fields.nbt, "below") != 0 { !reached } else { reached };
     set_signal(dim, pos, if on { 15 } else { 0 });
     crate::net::with_net(dim, |n| n.prop_sets.push((pos, "powered", on.to_string())));
+}
+
+/// A specialized emitter's answer from what the network holds, and whether it emitted last (`emit_on`, saved again).
+fn emit_decision(logic: &dyn crate::api::hosts::BusLogic, block: &str, fields: &mut Fields, held: i64, active: bool) -> Option<bool> {
+    let was_on = nbt_i64(&fields.nbt, "emit_on") != 0;
+    let answer = if active { logic.emits(&crate::api::hosts::part_view(block, fields), held, was_on) } else { Some(false) };
+    set_nbt_i64(&mut fields.nbt, "emit_on", i64::from(answer == Some(true)));
+    answer
 }
 
 fn set_signal(dim: &'static str, pos: Pos, level: i32) {
@@ -1348,7 +1507,7 @@ pub(crate) fn signal(dim: &'static str, pos: Pos) -> Option<i32> {
 }
 
 pub(crate) fn is_signal_block(block: &str) -> bool {
-    matches!(block, "ae2:level_emitter" | "ae2:energy_level_emitter" | "ae2:redstone_p2p_tunnel")
+    matches!(base_of(block), "ae2:level_emitter" | "ae2:energy_level_emitter" | "ae2:redstone_p2p_tunnel")
 }
 
 // ---- P2P tunnels
@@ -2107,10 +2266,11 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             return;
         }
         let mut cells = ghosts(&fields.nbt, n);
-        let interface = k == Kind::Interface;
+        // An interface's config keeps amounts, and a specialized bus's that asks for them.
+        let amounts = k == Kind::Interface || bus_logic(block).is_some_and(|l| l.config_amounts());
         match (action, carried) {
-            // Wheel over an interface's config: one more or less.
-            (2 | 3, _) if interface => {
+            // Wheel over a config with amounts: one more or less.
+            (2 | 3, _) if amounts => {
                 if let Some((_, a)) = cells[cell].as_mut() {
                     *a = if action == 2 { *a + 1 } else { (*a - 1).max(1) };
                 }
@@ -2118,7 +2278,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             (2 | 3, _) => return,
             (0 | 1, Some(st)) => {
                 let key = ghost_key(&*host, st);
-                let amount = if !interface {
+                let amount = if !amounts {
                     1
                 } else if key.key_type() == KeyType::Fluids {
                     1000
@@ -2133,7 +2293,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
                 };
                 cells[cell] = Some((key, amount));
             }
-            (1, None) if interface => {
+            (1, None) if amounts => {
                 // A right-click with nothing: one less, cleared at none.
                 if let Some((_, a)) = cells[cell].as_mut() {
                     *a -= 1;
@@ -2177,29 +2337,29 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             let Some(level) = here(&*host) else { return };
             let f = facing(&*host, level, pos);
             let (target, face) = (add(pos, f), dir_of(neg(f)));
-            let mut keys: Vec<AeKey> = Vec::new();
+            // What the container holds, by key (a precise bus's partition takes the amounts too).
+            let mut held: Vec<(AeKey, i64)> = Vec::new();
+            let mut add_held = |key: AeKey, n: i64| match held.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, total)) => *total += n,
+                None => held.push((key, n)),
+            };
             if let Some(h) = level.capability(host, &ITEMS, target, Some(face)) {
                 for i in 0..h.size(host) {
                     if let Some(r) = h.resource(host, i).filter(|_| h.amount(host, i) > 0) {
-                        let key = key_of(&*host, r.as_stack());
-                        if !keys.contains(&key) {
-                            keys.push(key);
-                        }
+                        add_held(key_of(&*host, r.as_stack()), i64::from(h.amount(host, i)));
                     }
                 }
             }
             if let Some(h) = level.capability(host, &FLUIDS, target, Some(face)) {
                 for i in 0..h.size(host) {
                     if let Some(id) = h.resource(host, i).filter(|_| h.amount(host, i) > 0).and_then(|r| fluid_id(&*host, &r)) {
-                        let key = AeKey::fluid(&id, "");
-                        if !keys.contains(&key) {
-                            keys.push(key);
-                        }
+                        add_held(AeKey::fluid(&id, ""), i64::from(h.amount(host, i)));
                     }
                 }
             }
+            let amounts = bus_logic(block).is_some_and(|l| l.config_amounts());
             let (n, open) = config_cells(block, fields);
-            let mut cells: Vec<Option<(AeKey, i64)>> = keys.into_iter().take(open).map(|k| Some((k, 1))).collect();
+            let mut cells: Vec<Option<(AeKey, i64)>> = held.into_iter().take(open).map(|(k, total)| Some((k, if amounts { total } else { 1 }))).collect();
             cells.resize(n, None);
             set_ghosts(&mut fields.nbt, &cells);
         }
@@ -2207,10 +2367,20 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
     }
 }
 
-/// A message from a client on `ae2:part`: the level typed into an emitter's screen (`level <n>`), for the part the
-/// player has open, in reach.
+/// The longest `set <key>\n<value>` line, and the longest value (a specialized part's text setting).
+const SET_LINE_MAX: usize = 320;
+const SET_VALUE_MAX: usize = 256;
+
+/// A message from a client on `ae2:part`: the level typed into an emitter's screen (`level <n>`), or a text setting of
+/// a specialized part (`set <key>\n<value>`), for the part the player has open, in reach.
 pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
-    if data.len() > 64 || !storage::rate_ok(player) {
+    if data.len() > SET_LINE_MAX || !storage::rate_ok(player) {
+        return;
+    }
+    if let Some(rest) = data.strip_prefix(b"set ") {
+        return set_setting(host, player, rest);
+    }
+    if data.len() > 64 {
         return;
     }
     let text = String::from_utf8_lossy(data);
@@ -2223,6 +2393,39 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
     with_state(|s| s.levels.insert((dim, pos), n.clamp(0, i64::MAX / 2)));
     // A hosted emitter's block entity is its cable bus.
     crate::ticks::wake(dim, crate::util::real(pos));
+}
+
+/// A `set` line's key and value (the line after `set `): a value of at most `SET_VALUE_MAX` bytes with no newline.
+fn parse_set(rest: &[u8]) -> Option<(&str, &str)> {
+    let (key, value) = std::str::from_utf8(rest).ok()?.split_once('\n')?;
+    (value.len() <= SET_VALUE_MAX && !value.contains('\n')).then_some((key, value))
+}
+
+/// `set <key>\n<value>`: a declared setting of the part the player has open, written at the part's next tick.
+fn set_setting(host: &mut dyn ServerHost, player: u128, rest: &[u8]) {
+    let Some((key, value)) = parse_set(rest) else { return };
+    let Some((pos, block, _)) = storage::viewer_for_button(&*host, player) else { return };
+    if !crate::api::hosts::setting_declared(&block, key) {
+        return;
+    }
+    let dim = host.dimension();
+    queue_setting(dim, pos, key, value);
+    crate::ticks::wake(dim, crate::util::real(pos));
+}
+
+fn queue_setting(dim: &'static str, pos: Pos, key: &str, value: &str) {
+    with_state(|s| {
+        let queue = s.settings.entry((dim, pos)).or_default();
+        queue.retain(|(k, _)| k != key);
+        queue.push((key.to_owned(), value.to_owned()));
+    });
+}
+
+/// The settings typed into the part's screen since its last tick, into its nbt (`x:<key>`, as `PartView::setting` reads).
+fn apply_settings(dim: &'static str, pos: Pos, fields: &mut Fields) {
+    for (key, value) in with_state(|s| s.settings.remove(&(dim, pos))).unwrap_or_default() {
+        fields.nbt.insert(java(&format!("x:{key}")), Tag::String(java(&value)));
+    }
 }
 
 // ---- The level's tick end
@@ -2261,7 +2464,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
 }
 
 /// Each part screen's viewer gets its config when it changed (`ae2:part`): `#part`, then `g <cell> <amount> <key>`
-/// lines, `level <n>`, `target <block>` (what a storage bus is on).
+/// lines, `level <n>`, `s <key> <value>` (a specialized part's text settings), `target <block>` (what a storage bus is on).
 fn stream(host: &mut dyn ServerHost, level: LevelRef) {
     let dim = host.dimension();
     // Sent again every second: a config that reached the client before its screen did (or as the menu's screen
@@ -2291,7 +2494,14 @@ fn stream(host: &mut dyn ServerHost, level: LevelRef) {
             }
         }
         text.push_str(&format!("level {}\n", nbt_i64(&nbt, "level")));
-        if block == "ae2:storage_bus" {
+        if let Some(logic) = bus_logic(&block) {
+            for key in logic.settings() {
+                if let Some(Tag::String(v)) = nbt.get(&java(&format!("x:{key}"))) {
+                    text.push_str(&format!("s {key} {}\n", v.to_string_lossy()));
+                }
+            }
+        }
+        if base_of(&block) == "ae2:storage_bus" {
             let target = add(pos, facing(&*host, level, pos));
             text.push_str(&format!("target {}\n", crate::net::block_id(&*host, level, target)));
         }
@@ -2330,6 +2540,36 @@ mod slot_rule_tests {
     use super::*;
     use crate::api::hosts::{HostKind, HostSpec};
 
+    fn takes(menu: &str, slot: usize, card: &str) -> bool {
+        let (mut may_place, mut max_stack) = (true, 64);
+        slot_rules_id(menu, slot, card, &mut may_place, &mut max_stack);
+        may_place
+    }
+
+    fn variant(id: &'static str, kind: HostKind, cards: &'static [(&'static str, usize)]) {
+        crate::api::hosts::record_host(HostSpec::new(id, kind).with_menu(id).with_extra_cards(cards)).expect("record variant");
+    }
+
+    #[test]
+    fn variant_menus_enforce_their_own_card_limits() {
+        variant("test_ext:slot_rules_plane", HostKind::FormationPlane, &[("ae2:speed_card", 4), ("ae2:capacity_card", 5)]);
+        variant("test_ext:slot_rules_tag_bus", HostKind::StorageBus, &[("ae2:inverter_card", 1), ("ae2:capacity_card", 0), ("ae2:fuzzy_card", 0)]);
+        variant("test_ext:slot_rules_emitter", HostKind::LevelEmitter, &[("ae2:fuzzy_card", 1), ("ae2:crafting_card", 0)]);
+        variant("test_ext:slot_rules_export", HostKind::ExportBus, &[("ae2:speed_card", 4), ("ae2:crafting_card", 0), ("ae2:capacity_card", 0)]);
+
+        assert!(takes("test_ext:slot_rules_plane", 0, "ae2:speed_card"));
+        assert!(!takes("ae2:storage_bus", 0, "ae2:speed_card"));
+        assert!(!takes("test_ext:slot_rules_tag_bus", 0, "ae2:capacity_card"));
+        assert!(takes("test_ext:slot_rules_tag_bus", 0, "ae2:inverter_card"));
+        assert!(takes("ae2:storage_bus", 0, "ae2:capacity_card"));
+        assert!(takes("test_ext:slot_rules_emitter", 1, "ae2:fuzzy_card"));
+        assert!(!takes("test_ext:slot_rules_emitter", 1, "ae2:crafting_card"));
+        assert!(takes("ae2:level_emitter", 1, "ae2:crafting_card"));
+        assert!(takes("test_ext:slot_rules_export", 0, "ae2:speed_card"));
+        assert!(!takes("test_ext:slot_rules_export", 0, "ae2:crafting_card"));
+        assert!(!takes("test_ext:slot_rules_export", 0, "ae2:capacity_card"));
+    }
+
     #[test]
     fn custom_interface_menu_enforces_upgrade_slot_rules() {
         let spec = HostSpec::new("test_ext:slot_rules_interface", HostKind::Interface { slots: 36 })
@@ -2350,5 +2590,196 @@ mod slot_rule_tests {
         slot_rules_id("test_ext:slot_rules_interface", 35, "minecraft:stone", &mut may_place, &mut max_stack);
         assert!(may_place);
         assert_eq!(max_stack, 64);
+    }
+}
+
+#[cfg(test)]
+mod bus_logic_tests {
+    use super::*;
+    use crate::api::hosts::{register_bus_logic, BusLogic, HostKind, HostSpec};
+
+    fn register(id: &'static str, kind: HostKind, logic: &'static dyn BusLogic) {
+        crate::api::hosts::record_host(HostSpec::new(id, kind)).expect("record test host");
+        register_bus_logic(id, logic).expect("register test logic");
+    }
+
+    struct Cells;
+    impl BusLogic for Cells {
+        fn config_cells(&self, capacity: usize) -> Option<(usize, usize)> {
+            Some((63, (18 + 9 * capacity).min(63)))
+        }
+        fn config_amounts(&self) -> bool {
+            true
+        }
+        fn settings(&self) -> &'static [&'static str] {
+            &["oreExp"]
+        }
+    }
+
+    /// Emits from 10 up and stays on until under 5.
+    struct Hysteresis;
+    impl BusLogic for Hysteresis {
+        fn emits(&self, _part: &crate::api::hosts::PartView<'_>, held: i64, was_on: bool) -> Option<bool> {
+            Some(if was_on { held >= 5 } else { held >= 10 })
+        }
+    }
+
+    /// `config - stored` inserts only, and nothing extractable below 3.
+    struct Precise(i64);
+    impl KeyRule for Precise {
+        fn is_empty(&self) -> bool {
+            false
+        }
+        fn allows(&self, _: &dyn Host, _: &AeKey) -> bool {
+            true
+        }
+        fn insert_cap(&self, _: &AeKey, stored: i64) -> i64 {
+            (self.0 - stored).max(0)
+        }
+        fn shows(&self, _: &AeKey, stored: i64) -> bool {
+            stored >= 3
+        }
+    }
+
+    struct Empty;
+    impl KeyRule for Empty {
+        fn is_empty(&self) -> bool {
+            true
+        }
+        fn allows(&self, _: &dyn Host, _: &AeKey) -> bool {
+            false
+        }
+    }
+
+    fn stick() -> AeKey {
+        AeKey::item("minecraft:stick", "", 0, 0)
+    }
+
+    #[test]
+    fn empty_registry_keeps_ae2s_answers() {
+        let fields = Fields::default();
+        assert_eq!(config_cells("ae2:storage_bus", &fields), (63, 18));
+        assert_eq!(config_cells("ae2:import_bus", &fields), (9, 1));
+        assert_eq!(config_cells("ae2:level_emitter", &fields), (1, 1));
+        assert!(is_signal_block("ae2:level_emitter") && is_signal_block("ae2:redstone_p2p_tunnel"));
+        assert!(!is_signal_block("ae2:storage_bus"));
+        let filter = BusFilter { keys: vec![stick()], ..BusFilter::default() };
+        assert!(filter.rule.is_none() && filter.allows(&stick()) && !filter.allows(&AeKey::item("minecraft:dirt", "", 0, 0)));
+        assert!(filter.prefers(&stick()));
+        assert_eq!(filter.insert_cap(&stick(), 7), i64::MAX);
+        assert!(filter.shows(&stick(), 0));
+        assert!(BusFilter::default().allows(&stick()));
+    }
+
+    #[test]
+    fn a_logics_config_cells_replace_ae2s() {
+        register("test_ext:eae3_cells", HostKind::StorageBus, &Cells);
+        let fields = Fields::default();
+        assert_eq!(config_cells("test_ext:eae3_cells", &fields), (63, 18));
+        assert_eq!(Cells.config_cells(1), Some((63, 27)));
+        assert_eq!(Cells.config_cells(5), Some((63, 63)));
+        assert_eq!(kind("test_ext:eae3_cells"), Some(Kind::StorageBus));
+        assert_eq!(upgrade_slots("test_ext:eae3_cells"), (0, 5));
+    }
+
+    #[test]
+    fn a_rule_caps_inserts_and_hides_keys() {
+        let filter = BusFilter { rule: Some(Arc::new(Precise(10))), ..BusFilter::default() };
+        assert_eq!(filter.insert_cap(&stick(), 0), 10);
+        assert_eq!(filter.insert_cap(&stick(), 4), 6);
+        assert_eq!(filter.insert_cap(&stick(), 10), 0);
+        assert!(!filter.shows(&stick(), 2));
+        assert!(filter.shows(&stick(), 3));
+    }
+
+    #[test]
+    fn a_rule_filters_through_the_storage_calls_host_only() {
+        // An empty rule passes everything, as AE2's empty config; a rule asks the host, which an idle thread has not.
+        let empty = BusFilter { rule: Some(Arc::new(Empty)), ..BusFilter::default() };
+        assert!(empty.allows(&stick()));
+        assert!(!empty.prefers(&stick()));
+        let ruled = BusFilter { rule: Some(Arc::new(Precise(10))), ..BusFilter::default() };
+        assert!(!ruled.allows(&stick()));
+        assert!(!ruled.prefers(&stick()));
+        let inverted = BusFilter { inverted: true, ..ruled };
+        assert!(inverted.allows(&stick()));
+    }
+
+    #[test]
+    fn a_batch_moves_whole_multiples_only() {
+        // Less than one batch fits: nothing.
+        assert_eq!(batch_amount(64, false, 40, 1000), 0);
+        assert_eq!(batch_amount(64, true, 1000, 63), 0);
+        // One batch, however much more is there.
+        assert_eq!(batch_amount(64, false, 1000, 1000), 64);
+        // 3.5 batches in the network: three.
+        assert_eq!(batch_amount(64, true, 224, 1000), 192);
+        // The target takes 2.5: two.
+        assert_eq!(batch_amount(64, true, 1000, 160), 128);
+        assert_eq!(batch_amount(0, true, 1000, 1000), 0);
+    }
+
+    #[test]
+    fn set_lines_are_checked() {
+        assert_eq!(parse_set(b"oreExp\nc:ingots"), Some(("oreExp", "c:ingots")));
+        assert_eq!(parse_set(b"oreExp\n"), Some(("oreExp", "")));
+        assert_eq!(parse_set(b"oreExp"), None);
+        assert_eq!(parse_set(b"oreExp\nc:ingots\nmore"), None);
+        let at_limit = format!("oreExp\n{}", "a".repeat(SET_VALUE_MAX));
+        assert!(parse_set(at_limit.as_bytes()).is_some());
+        let over = format!("oreExp\n{}", "a".repeat(SET_VALUE_MAX + 1));
+        assert_eq!(parse_set(over.as_bytes()), None);
+        assert_eq!(parse_set(&[b'k', b'\n', 0xFF]), None);
+        // Only a declared setting of the open part is queued (`from_client` checks it before `queue_setting`).
+        register("test_ext:eae3_settings", HostKind::StorageBus, &Cells);
+        assert!(crate::api::hosts::setting_declared("test_ext:eae3_settings", "oreExp"));
+        assert!(!crate::api::hosts::setting_declared("test_ext:eae3_settings", "modid"));
+        assert!(!crate::api::hosts::setting_declared("ae2:storage_bus", "oreExp"));
+    }
+
+    #[test]
+    fn queued_settings_land_in_the_nbt() {
+        let mut fields = Fields::default();
+        let pos = [3, 64, -2];
+        queue_setting("test:dim", pos, "oreExp", "c:ingots");
+        queue_setting("test:dim", pos, "oreExp", "c:gems");
+        queue_setting("test:dim", pos, "oreExp2", "c:dusts");
+        apply_settings("test:dim", [0, 0, 0], &mut fields);
+        assert_eq!(crate::api::hosts::part_view("ae2:storage_bus", &fields).setting("oreExp"), None);
+        apply_settings("test:dim", pos, &mut fields);
+        let view = crate::api::hosts::part_view("ae2:storage_bus", &fields);
+        assert_eq!(view.setting("oreExp").as_deref(), Some("c:gems"));
+        assert_eq!(view.setting("oreExp2").as_deref(), Some("c:dusts"));
+        // Written once.
+        let mut again = Fields::default();
+        apply_settings("test:dim", pos, &mut again);
+        assert_eq!(crate::api::hosts::part_view("ae2:storage_bus", &again).setting("oreExp"), None);
+    }
+
+    #[test]
+    fn emit_on_round_trips() {
+        let mut fields = Fields::default();
+        let block = "ae2:level_emitter";
+        let held_then = |fields: &mut Fields, held: i64, active: bool| emit_decision(&Hysteresis, block, fields, held, active);
+        assert_eq!(held_then(&mut fields, 7, true), Some(false));
+        assert_eq!(held_then(&mut fields, 10, true), Some(true));
+        assert_eq!(nbt_i64(&fields.nbt, "emit_on"), 1);
+        // On, it stays on above the lower value.
+        assert_eq!(held_then(&mut fields, 7, true), Some(true));
+        assert_eq!(held_then(&mut fields, 4, true), Some(false));
+        assert_eq!(nbt_i64(&fields.nbt, "emit_on"), 0);
+        assert_eq!(held_then(&mut fields, 7, true), Some(false));
+        // Without a channel it is off, and remembers that.
+        held_then(&mut fields, 10, true);
+        assert_eq!(held_then(&mut fields, 10, false), Some(false));
+        assert_eq!(nbt_i64(&fields.nbt, "emit_on"), 0);
+    }
+
+    #[test]
+    fn registered_parts_signal_as_their_base() {
+        register("test_ext:eae3_emitter", HostKind::LevelEmitter, &Hysteresis);
+        assert!(is_signal_block("test_ext:eae3_emitter"));
+        assert_eq!(kind("test_ext:eae3_emitter"), Some(Kind::LevelEmitter));
+        assert_eq!(upgrade_slots("test_ext:eae3_emitter"), (1, 1));
     }
 }
