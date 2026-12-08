@@ -9,6 +9,7 @@
 //! bring a machine's output back (AE2's return path). `craftingCpuPullsFromMachines` in `config/ae2/common.json`
 //! makes the CPU also take the outputs out of the machine itself (the upstream port's old way).
 
+use crate::api::hosts::{CpuCapacity, cluster_capacity};
 use crate::cells::*;
 use crate::core::{Actionable, AeKey, KeyCounter, KeyType};
 use crate::crafting::{self, CalculationStrategy, CraftingPlan, Pattern, PatternBook, PatternInput};
@@ -33,6 +34,7 @@ pub(crate) const NET_CRAFT: &str = "ae2:craft";
 pub(crate) const NET_PLAN: &str = "ae2:plan";
 /// Server to client: the open crafting CPU's status.
 pub(crate) const NET_CPU: &str = "ae2:cpu";
+const SAVED_CPU: &str = "ae2:cpu";
 /// Server to client: the open pattern encoding terminal's mode, cells and result.
 pub(crate) const NET_ENC: &str = "ae2:enc";
 
@@ -1113,6 +1115,26 @@ fn storage_bytes(block: &str) -> i64 {
     }
 }
 
+/// A formed cluster's bytes and co-processors: its rule's answer, else the sum of its blocks.
+fn capacity_of(blocks: &[(Pos, &str)]) -> CpuCapacity {
+    cluster_capacity(blocks).unwrap_or_else(|| {
+        let bytes = blocks.iter().map(|(_, b)| storage_bytes(b)).sum();
+        let co = blocks
+            .iter()
+            .map(|(_, b)| {
+                if crate::net::ae2_name(b) == Some("crafting_accelerator") {
+                    1
+                } else if let Some(crate::api::hosts::CpuRole::Accelerator { threads }) = crate::api::hosts::cpu_role(b) {
+                    threads
+                } else {
+                    0
+                }
+            })
+            .sum();
+        CpuCapacity::new(bytes, co)
+    })
+}
+
 /// The formed clusters now (CraftingCPUCalculator): new ones get a CPU, a changed one keeps its job, a broken one
 /// cancels it and its items go back to the network (or drop where it stood).
 fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
@@ -1125,19 +1147,8 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
     let mut seen = HashSet::new();
     for (n, cluster) in clusters.iter().enumerate() {
         let key = cluster[0];
-        let bytes: i64 = cluster.iter().map(|p| storage_bytes(&blocks[p])).sum();
-        let co: i32 = cluster
-            .iter()
-            .map(|p| {
-                if crate::net::ae2_name(&blocks[p]) == Some("crafting_accelerator") {
-                    1
-                } else if let Some(crate::api::hosts::CpuRole::Accelerator { threads }) = crate::api::hosts::cpu_role(&blocks[p]) {
-                    threads
-                } else {
-                    0
-                }
-            })
-            .sum();
+        let ids: Vec<(Pos, &str)> = cluster.iter().map(|p| (*p, blocks[p].as_str())).collect();
+        let CpuCapacity { bytes, co_processors: co } = capacity_of(&ids);
         seen.insert(key);
         let restore = with_state(|s| if s.cpus.contains_key(&(dim, key)) { None } else { s.pending.remove(&(dim, key)) });
         with_state(|s| {
@@ -1156,6 +1167,8 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
         keys.into_iter().filter_map(|k| Some((k, s.cpus.remove(&(dim, k))?))).collect()
     });
     for (key, c) in gone {
+        // What it holds goes back below, so the copy saved on its block must not be restored when the cluster re-forms.
+        forget_saved_cpu(host, level, key);
         let mut held = KeyCounter::new();
         c.cpu.all_items(&mut held);
         let held: Vec<(AeKey, i64)> = held.iter().map(|(k, _)| (k.clone(), c.cpu.stored(k))).filter(|(_, n)| *n > 0).collect();
@@ -1168,6 +1181,14 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
             };
             spill(host, (dim, key), &k, n - stored);
         }
+    }
+}
+
+/// Removes the CPU saved on a torn-down cluster's key block; a broken or unloaded block has nothing to remove.
+fn forget_saved_cpu(host: &mut dyn ServerHost, level: LevelRef, key: Pos) {
+    let mut nbt = be_nbt(&*host, level, key);
+    if nbt.remove(&java(SAVED_CPU)).is_some() {
+        crate::bus::set_nbt_at(host, level, key, nbt);
     }
 }
 
@@ -1981,6 +2002,36 @@ pub(crate) fn debug_plans(_host: &mut dyn ServerHost, _at: [f64; 3], _words: &[&
     planner::progress().iter().map(|p| format!("{} dim={} phase={:?} steps={} ticks={}", owner_text(&p.owner), p.dim, p.phase, p.steps, p.ticks)).collect()
 }
 
+/// `/ae2debug cpus <x> <y> <z>`: a line per CPU on that grid in number order (`at` is its key block).
+pub(crate) fn debug_cpus(host: &mut dyn ServerHost, _at: [f64; 3], words: &[&str]) -> Vec<String> {
+    let [x, y, z] = words else { return vec!["usage: cpus <x> <y> <z>".to_owned()] };
+    let (Ok(x), Ok(y), Ok(z)) = (x.parse::<i32>(), y.parse::<i32>(), z.parse::<i32>()) else { return vec!["error bad position".to_owned()] };
+    cpu_lines(host.dimension(), [x, y, z])
+}
+
+fn cpu_lines(dim: &'static str, pos: Pos) -> Vec<String> {
+    if joint_grids(dim, pos).is_empty() {
+        return vec!["cpus: no grid".to_owned()];
+    }
+    let cpus = grid_cpus(dim, pos);
+    with_state(|s| {
+        cpus.iter()
+            .filter_map(|(loc, number)| {
+                let c = s.cpus.get(loc)?;
+                let [x, y, z] = loc.1;
+                Some(format!(
+                    "cpu {number} bytes={} co={} blocks={} busy={} mode={} at={x},{y},{z}",
+                    c.cpu.storage_bytes,
+                    c.cpu.co_processors,
+                    c.blocks.len(),
+                    u8::from(c.cpu.has_job()),
+                    c.mode
+                ))
+            })
+            .collect()
+    })
+}
+
 /// Whether a CPU on the grid already crafts `key` as its job's final output.
 /// fixD: a CPU in any level of the grid.
 pub(crate) fn grid_crafting(dim: &'static str, grid: usize, key: &AeKey) -> bool {
@@ -2496,22 +2547,22 @@ pub(crate) fn crafting_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fi
     });
     match save {
         Some(Some(text)) => {
-            let old = match fields.nbt.get(&java("ae2:cpu")) {
+            let old = match fields.nbt.get(&java(SAVED_CPU)) {
                 Some(Tag::String(t)) => t.to_string_lossy(),
                 _ => String::new(),
             };
             if text != old {
                 if text.is_empty() {
-                    fields.nbt.remove(&java("ae2:cpu"));
+                    fields.nbt.remove(&java(SAVED_CPU));
                 } else {
-                    fields.nbt.insert(java("ae2:cpu"), Tag::String(java(&text)));
+                    fields.nbt.insert(java(SAVED_CPU), Tag::String(java(&text)));
                 }
             }
         }
         Some(None) => {}
         None => {
             let _ = tick;
-            if let Some(Tag::String(t)) = fields.nbt.get(&java("ae2:cpu"))
+            if let Some(Tag::String(t)) = fields.nbt.get(&java(SAVED_CPU))
             {
                 let t = t.to_string_lossy();
                 with_state(|s| s.pending.insert((dim, pos), t));
@@ -3403,5 +3454,71 @@ mod assembler_tests {
         // Busy: refused without a push.
         assert!(!push_crafting_machine(&BUSY, &mut host, [3, 65, 3], Direction::West, &pattern(), &inputs));
         assert_eq!(BUSY.pushes.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod cpu_capacity_tests {
+    use super::*;
+    use crate::api::hosts::{self, ClusterRule, CpuRole};
+    use crate::net::{GridInfo, LevelNet, with_net};
+
+    struct Fixed;
+    impl ClusterRule for Fixed {
+        fn owns(&self, block: &str) -> bool {
+            block == "tcap:core"
+        }
+        fn valid(&self, _: &[(Pos, &str)]) -> bool {
+            true
+        }
+        fn capacity(&self, _: &[(Pos, &str)]) -> Option<CpuCapacity> {
+            Some(CpuCapacity::new(5, 7))
+        }
+    }
+    static FIXED: Fixed = Fixed;
+
+    #[test]
+    fn a_rules_capacity_replaces_the_sum_of_roles() {
+        hosts::record_cpu_block("tcap:core", CpuRole::Storage { bytes: 1000 }).unwrap();
+        assert_eq!(hosts::register_cluster_rule(&FIXED), Ok(()));
+        assert_eq!(capacity_of(&[([0, 0, 0], "tcap:core")]), CpuCapacity::new(5, 7));
+    }
+
+    #[test]
+    fn without_a_rule_the_blocks_add_up() {
+        hosts::record_cpu_block("tcap:storage", CpuRole::Storage { bytes: 100 }).unwrap();
+        hosts::record_cpu_block("tcap:threads", CpuRole::Accelerator { threads: 3 }).unwrap();
+        let blocks = [
+            ([0, 0, 0], "ae2:1k_crafting_storage"),
+            ([1, 0, 0], "ae2:crafting_accelerator"),
+            ([2, 0, 0], "ae2:crafting_unit"),
+            ([3, 0, 0], "tcap:storage"),
+            ([4, 0, 0], "tcap:threads"),
+        ];
+        assert_eq!(capacity_of(&blocks), CpuCapacity::new(1124, 4));
+    }
+
+    #[test]
+    fn debug_lines_list_each_cpu_of_the_grid() {
+        const DIM: &str = "tcap:debug";
+        let (a, b, off) = ([0, 64, 0], [2, 64, 0], [9, 64, 9]);
+        assert_eq!(cpu_lines(DIM, off), ["cpus: no grid"]);
+        with_net(DIM, |n| {
+            *n = LevelNet::default();
+            n.grid_of = [(a, 0), (b, 0)].into_iter().collect();
+            n.grids = vec![GridInfo { nodes: [a, b].into_iter().collect(), online: true, ..Default::default() }];
+        });
+        assert!(cpu_lines(DIM, a).is_empty());
+        with_state(|s| {
+            for (key, number, bytes, co, mode) in [(b, 2, 1024, 0, 1), (a, 1, 268_435_456, 8, 0)] {
+                s.cpus.insert((DIM, key), Cpu { cpu: CraftingCpu::new(bytes, co), blocks: vec![key], number, owed: Vec::new(), mode });
+            }
+        });
+        assert_eq!(
+            cpu_lines(DIM, a),
+            ["cpu 1 bytes=268435456 co=8 blocks=1 busy=0 mode=0 at=0,64,0", "cpu 2 bytes=1024 co=0 blocks=1 busy=0 mode=1 at=2,64,0"]
+        );
+        with_state(|s| s.cpus.retain(|(d, _), _| *d != DIM));
+        with_net(DIM, |n| *n = LevelNet::default());
     }
 }

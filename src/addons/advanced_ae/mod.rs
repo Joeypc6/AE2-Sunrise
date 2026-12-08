@@ -6,6 +6,7 @@ pub(crate) mod encoder;
 pub(crate) mod fluid;
 pub(crate) mod pattern;
 pub(crate) mod provider;
+pub(crate) mod quantum;
 pub(crate) mod reaction;
 pub(crate) mod recipes;
 pub(crate) mod ui;
@@ -201,7 +202,9 @@ fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
     encoder::register(r, cx);
 }
 
-fn register_slice4(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice4(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    quantum::register(r, cx);
+}
 
 fn register_slice5(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 

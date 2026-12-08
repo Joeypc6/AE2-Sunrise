@@ -466,3 +466,21 @@ before.
 - Filtered Import covers item returns. Fluid return tanks are not filtered: the SDK has no tank admission hook.
 - AE2 adds its pattern tooltip lines to its own patterns only. An extension's item draws its own, with
   `pattern_tooltip` for AE2's lines.
+
+## 13. Amendment aae4 (API 1.5)
+
+Additions for AdvancedAE's Quantum Computer (`docs/addons/advanced_ae/slices/aae4.md` §2). `API_VERSION` is
+`(1, 5)`. With nothing registered AE2 behaves as before.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `CpuCapacity`, `ClusterRule::capacity` (defaulted) | `appeng.api.networking.crafting.ICraftingCPU.getAvailableStorage`, `getCoProcessors` |
+
+- `ClusterRule::capacity` gives a cluster its bytes and co-processors in place of the sum of its blocks' `CpuRole`s.
+  It is asked only for a cluster `valid` accepted. None, the default, keeps the sum.
+- Crafting blocks join one cluster, and share its one channel, only within one family
+  (`appeng.me.cluster.MBCalculator.isValidBlockEntity`): the first registered rule that `owns` the block, or AE2's own
+  family for a block no rule owns. A rule must therefore own every block of its multiblock. This replaces judging a
+  mixed cluster by the rule.
+- `register_cpu_block` also declares the block's CPU container (menu `ae2:crafting_cpu`), so a formed addon CPU opens
+  AE2's CPU screen.

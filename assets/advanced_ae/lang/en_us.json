@@ -44,5 +44,18 @@
   "gui.tooltips.advanced_ae.FilteredImportOff": "Input is unrestricted",
   "gui.tooltips.advanced_ae.PatternProviderUpgrade": "Upgrades a normal or extended pattern provider to the advanced version with the same amount of pattern slots",
   "gui.tooltips.advanced_ae.PatternProviderCapacityUpgrade": "Upgrades an Advanced Pattern Provider to the maximum amount of pattern slots",
-  "block.advanced_ae.small_adv_pattern_provider_part": "Advanced Pattern Provider"
+  "block.advanced_ae.small_adv_pattern_provider_part": "Advanced Pattern Provider",
+  "block.advanced_ae.quantum_unit": "Quantum Crafting Unit",
+  "block.advanced_ae.quantum_core": "Quantum Computer Core",
+  "block.advanced_ae.quantum_storage_128": "128M Quantum Computer Storage",
+  "block.advanced_ae.quantum_storage_256": "256M Quantum Computer Storage",
+  "block.advanced_ae.data_entangler": "Quantum Data Entangler",
+  "block.advanced_ae.quantum_accelerator": "Quantum Computer Accelerator",
+  "block.advanced_ae.quantum_multi_threader": "Quantum Computer Multi-Threader",
+  "block.advanced_ae.quantum_structure": "Quantum Computer Structural Glass",
+  "gui.tooltips.advanced_ae.AcceleratorThreads": "Provides %s co-processing threads per block.",
+  "gui.tooltips.advanced_ae.MultiThreaderMultiplication": "Multiplies the amount of co-processors in the Quantum Computer Multiblock by %s. Limited to %s per multiblock.",
+  "gui.tooltips.advanced_ae.DataEntanglerMultiplication": "Multiplies the total storage in the Quantum Computer Multiblock by %s. Limited to %s per multiblock.",
+  "gui.tooltips.advanced_ae.CoreTooltip": "Provides 256M crafting storage and %s co-processing threads.",
+  "gui.tooltips.advanced_ae.QuantumStructureTooltip": "Used in the outside layer of the Quantum Computer Multiblock. Maximum multiblock size is %1$sx%1$sx%1$s."
 }
