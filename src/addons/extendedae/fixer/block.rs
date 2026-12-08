@@ -110,7 +110,8 @@ impl BlockPart for Fixer {
         if sneaking(&*host, event.click.player) {
             return Some(InteractionResult::Pass);
         }
-        Some(handled(insert_fuel(host, event.click)))
+        let empty_hand = event.click.stack.is_none_or(|s| s.count() == 0);
+        Some(handled(if empty_hand { take_fuel(host, event.click) } else { insert_fuel(host, event.click) }))
     }
 
     fn on_destroyed_by_player(&self, host: &mut dyn ServerHost, event: &mut OnDestroyedByPlayerEvent<'_>) -> Option<bool> {
