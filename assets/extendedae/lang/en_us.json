@@ -13,5 +13,19 @@
   "gui.expatternprovider.ex_interface.pre": "Previous Page",
   "gui.expatternprovider.ex_export_bus_part": "ME Extended Export Bus",
   "gui.expatternprovider.ex_import_bus_part": "ME Extended Import Bus",
-  "group.ex_io_bus_part": "ME Extended Import/Export Bus"
+  "group.ex_io_bus_part": "ME Extended Import/Export Bus",
+  "item.extendedae.infinity_cell": "ME Infinity Cell",
+  "item.extendedae.infinity_cell_name": "ME Infinity %s Cell",
+  "infinity.tooltip": "It is an infinity source.",
+  "item.extendedae.ex_pattern_access_part": "ME Extended Pattern Access Terminal",
+  "block.extendedae.ex_pattern_access_part": "ME Extended Pattern Access Terminal",
+  "item.extendedae.pattern_provider_upgrade": "Pattern Provider Upgrade",
+  "item.extendedae.interface_upgrade": "Interface Upgrade",
+  "item.extendedae.io_bus_upgrade": "Import/Export Bus Upgrade",
+  "item.extendedae.pattern_terminal_upgrade": "Pattern Access Terminal Upgrade",
+  "gui.expatternprovider.ex_pattern_access_terminal": "ME Extended Pattern A. Terminal",
+  "gui.expatternprovider.ex_pattern_access_terminal.tooltip.01": "Search by output or pattern provider name.",
+  "gui.expatternprovider.ex_pattern_access_terminal.tooltip.02": "Search by input or pattern provider name.",
+  "gui.expatternprovider.ex_pattern_access_terminal.tooltip.03": "Highlight the pattern provider in world.",
+  "chat.ex_pattern_access_terminal.pos": "The pattern provider is now highlighted at: %s, Dim: %s (%s blocks away)"
 }

@@ -909,6 +909,7 @@
     "extendedae:ex_pattern_provider",
     "merequester:requester",
     "merequester:requester_terminal",
-    "advanced_ae:reaction_chamber"
+    "advanced_ae:reaction_chamber",
+    "extendedae:ex_pattern_access_part"
   ]
 }
