@@ -1,0 +1,46 @@
+# AdvancedAE (`advanced_ae`)
+
+Sunrise port of **AdvancedAE**, bundled in the AE2-Sunrise fork under the `advanced_ae` manifest namespace and built strictly on AE2's `crate::api` seams.
+
+## Upstream & Attribution
+
+- **Upstream:** [pedroksl/AdvancedAE](https://github.com/pedroksl/AdvancedAE) (`forge/1.20.1` branch at `3137d63403`, version 1.3.6, AE2 15.4 era per D3)
+- **Authors:** pedroksl, with base models and textures by Jm3
+- **Licence:** GNU Lesser General Public License v3.0 (`LGPL-3.0`); full licence text is in `LICENSES/AdvancedAE-LGPL-3.0.md` and attribution is recorded in the root `NOTICE` file.
+- **Implementation:** Clean Rust rewrite for Sunrise; no original Java code runs.
+
+## Planned Slices
+
+Ids are upstream's own; every one below is a constant in `src/addons/advanced_ae/mod.rs`.
+
+1. **Slice 1 — Reaction Chamber:** `advanced_ae:reaction_chamber`.
+2. **Slice 2 — Quantum materials and Quantum Infusion:** the Quantum Infusion fluid (`advanced_ae:quantum_infusion_source`, `_flowing`, `_block`, `_bucket`), Quantum Infused Dust, Quantum Alloy and its plate, block, stairs, wall and slab, Shattered Singularity, the quantum press, printed circuit and processor, and the Quantum Storage Component.
+3. **Slice 3 — Advanced Pattern Provider and Encoder:** the Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider` and `_part`), the Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider` and `_part`), both provider upgrades, `advanced_ae:adv_processing_pattern` and `advanced_ae:adv_pattern_encoder`.
+4. **Slice 4 — Quantum Computer multiblock:** `advanced_ae:quantum_unit`, `quantum_core`, `quantum_storage_128`, `quantum_storage_256`, `data_entangler`, `quantum_accelerator`, `quantum_multi_threader` and `quantum_structure`.
+5. **Slice 5 — Quantum Armor and upgrades:** the four armor pieces (`advanced_ae:quantum_helmet`, `quantum_chestplate`, `quantum_leggings`, `quantum_boots`), `advanced_ae:quantum_upgrade_base` and the 23 upgrade cards upstream registers.
+
+### Upstream content in no slice yet
+
+These upstream `1.20.1` ids are not planned in slices 1 to 5 and have no constant:
+
+- `advanced_ae:quantum_crafter`, `quantum_crafter_terminal` and `wireless_quantum_crafter_terminal` (the last only with AE2WTLib)
+- `advanced_ae:stock_export_bus_part`, `import_export_bus_part` and `advanced_io_bus_part`
+- `advanced_ae:throughput_monitor` and `throughput_monitor_configurator`
+
+## Release Gating
+
+`src/addons/advanced_ae/mod.rs` is compiled as part of the crate, but `src/addons/mod.rs` only invokes `advanced_ae::register` once `"advanced_ae"` is listed in `RELEASED`. While the port is in progress, `"advanced_ae"` stays out of `RELEASED` so nothing is registered in game until the addon is ready to ship. Each slice has its own `register_slice*` hook in the module.
+
+## In-Game Tests
+
+`tests/addons/advanced_ae/ingame.sh` uses the shared in-game test kit (`tests/lib/kit.sh` and `tests/lib/me.sh`) and drives a local singleplayer game started by `cargo sunrise-mod run` via `sunrise-ctl` over a fresh per-run socket (it never connects to a shared or live server). It builds an isolated ME network fixture pad and has `skip` hooks for the planned checks of slices 1 to 5; each slice replaces its hooks with real checks as it lands.
+
+Run it through the top-level harness or directly:
+
+```sh
+tests/ingame.sh advanced_ae
+# or directly:
+tests/addons/advanced_ae/ingame.sh
+```
+
+Logs and screenshots are written to `docs/evidence/`.
