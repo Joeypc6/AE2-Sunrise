@@ -1,5 +1,15 @@
 # Changelog
 
+## 15.4.18
+
+Pinned to Sunrise Dev 2026-12-02 (`814d486`). Released by Joeypc6. It contains everything in 15.4.17 (released by nugwa628), plus this changelog entry and matching version numbers in `Cargo.toml` and `README.md`.
+
+- Credits: `authors` lists "Parity by: nugwa628" after the Sunrise port.
+- Package size: the committed test evidence (`docs/evidence/`, `docs/addons/merequester/evidence/`) is no longer shipped, so the `.smod` is about 11 MB instead of 55 MB.
+- ExtendedAE slice 2: ME Infinity Cells (water and cobblestone), the Extended Pattern Access Terminal (wide view, two searches, highlighting in the world) and the four in-place upgrade items. The access terminal now has 36 slots.
+- ExtendedAE slice 3a: nine specialized buses: Tag, Mod and Precise Storage and Export Buses, the Threshold Export Bus, the Threshold Level Emitter and the Active Formation Plane.
+- AdvancedAE slices 1 and 2: the Reaction Chamber (9 inputs, two fluid tanks, 16 `advanced_ae:reaction` recipes, speed cards, auto-export and side configuration), the Quantum Infusion fluid and bucket, 8 quantum materials, 4 Quantum Alloy blocks, and their inscriber, crafting and stonecutting recipes.
+
 ## 15.4.16
 
 Pinned to Sunrise Dev 2026-12-02 (`814d486`).
