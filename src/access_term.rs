@@ -137,8 +137,13 @@ struct Server {
     sent: HashMap<u128, Vec<Pos>>,
     /// ShowPatternProviders.NOT_FULL's pinned providers, by viewer.
     pinned: HashMap<u128, HashSet<Pos>>,
-    /// Shift-clicks waiting for the player's tick: (player, provider, slot).
-    shifts: Vec<(u128, Pos, usize)>,
+    /// Shift-clicks waiting for the player's tick: (player, dimension, (provider, slot)).
+    shifts: Vec<(u128, &'static str, (Pos, usize))>,
+}
+
+/// Takes the player's queued shift-clicks; one queued in another dimension is dropped.
+pub(crate) fn take_shifts<T>(queue: &mut Vec<(u128, &'static str, T)>, player: u128, dim: &str) -> Vec<T> {
+    queue.extract_if(.., |(p, ..)| *p == player).filter(|(_, d, _)| *d == dim).map(|(.., click)| click).collect()
 }
 
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
@@ -288,7 +293,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
         // Into the inventory in the player's tick (Inventory.add), only if it fits there.
         with_server(|s| {
             if s.shifts.len() < 256 {
-                s.shifts.push((player, at, slot));
+                s.shifts.push((player, dim, (at, slot)));
             }
         });
         return;
@@ -317,14 +322,8 @@ fn resend(player: u128) {
 
 /// The player's tick: their shift-clicks on provider slots, each pattern into the inventory if it fits there.
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
-    let mine: Vec<(Pos, usize)> = with_server(|s| {
-        if !s.shifts.iter().any(|(p, _, _)| *p == player) {
-            return Vec::new();
-        }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut s.shifts).into_iter().partition(|(p, _, _)| *p == player);
-        s.shifts = rest;
-        mine.into_iter().map(|(_, at, slot)| (at, slot)).collect()
-    });
+    let dim = host.dimension();
+    let mine = with_server(|s| take_shifts(&mut s.shifts, player, dim));
     let Some(level) = here(&*host) else { return };
     for (at, slot) in mine {
         let Some(stack) = crate::bus::item_slot(&*host, level, at, slot) else { continue };
@@ -823,6 +822,15 @@ pub(crate) fn from_server(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_provider_shift_click_from_another_dimension_is_dropped() {
+        let mut s = Server::default();
+        s.shifts.push((1, "minecraft:overworld", ([1, 64, 1], 0)));
+        s.shifts.push((2, "minecraft:overworld", ([1, 64, 1], 1)));
+        assert_eq!(take_shifts(&mut s.shifts, 1, "minecraft:the_nether"), []);
+        assert_eq!(s.shifts, [(2, "minecraft:overworld", ([1, 64, 1], 1))]);
+    }
 
     #[test]
     fn display_modes() {
