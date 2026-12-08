@@ -17,6 +17,7 @@ mod commands_menu;
 mod perf;
 mod ticks;
 mod autocraft;
+mod planner;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
 mod addons;
@@ -503,6 +504,7 @@ impl Hooks for Mod {
             { let _s = crate::perf::sub("parts"); parts::level_tick(host, event.level); }
             { let _s = crate::perf::sub("spatial"); spatial::level_tick(host, event.level); }
             { let _s = crate::perf::sub("autocraft"); autocraft::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("planner"); planner::level_tick(dim); }
             { let _s = crate::perf::sub("meteor"); meteor::level_tick(host, event.level); }
             { let _s = crate::perf::sub("comparator"); comparator::level_tick(host, event.level); }
             { let _s = crate::perf::sub("inscriber"); inscriber::export_pending(host, event.level); }
@@ -540,6 +542,8 @@ impl Hooks for Mod {
     fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         // F15: the test commands follow `unsupportedDeveloperTools`, which the files may not have been read for yet.
         config::load(&*host);
+        commands::add_debug("plan", autocraft::debug_plan);
+        commands::add_debug("plans", autocraft::debug_plans);
         commands::register(event);
         testworld::register_commands(event); // F15: `/ae2 compass`, `/ae2 setuptestworld`
         event.commands.push(commands_menu::command());
@@ -720,6 +724,7 @@ impl Hooks for Mod {
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        planner::forget_all();
         ticks::forget_all();
         net::forget_all();
         bus::forget_all();

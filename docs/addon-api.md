@@ -198,7 +198,7 @@ wraps.
 |---|---|
 | `is_craftable`, `craftables` | `autocraft::craftables(dim, pos).0` |
 | `is_requesting` | `autocraft::grid_waiting(dim, pos, key)` |
-| `request` | `autocraft::request_for_machine(host, pos, key, amount)`. Its `Err(String)` texts map to `ApiError`: "Network offline" → `Offline`, "not craftable" → `NotCraftable`, "already crafting" → `AlreadyCrafting`, "No CPU…" → `NoCpu`, "Missing ingredients" → `MissingIngredients`, and no grid → `NotOnGrid`. The link is recorded for its requester. |
+| `request` | `autocraft::request_for_machine(host, pos, key, amount)`. Its `Err(String)` texts map to `ApiError`: "Network offline" → `Offline`, "not craftable" → `NotCraftable`, "already crafting" → `AlreadyCrafting`, "No CPU…" → `NoCpu`, "Missing ingredients" → `MissingIngredients`, and no grid → `NotOnGrid`. The first call begins the calculation and answers `Err(Calculating)`; later calls with the same position and key answer it once it is planned and started, as AE2's `MultiCraftingTracker` polls its future. The link is recorded for its requester. |
 | `status` | Running from `autocraft::job_progress`; otherwise the module's ended table (`Done`/`Cancelled`); otherwise `Unknown`. |
 | `cancel` | `autocraft::cancel_job` |
 | `links_of`, `take_ended` | the module's own tables, filled by `request` and by the `job_ended` hook |

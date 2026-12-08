@@ -292,6 +292,8 @@ struct Sub {
     queue: Vec<(AeKey, i64)>,
     /// CraftConfirmMenu.planJob, run once the menu is installed (its plan is sent to its screen).
     plan_due: bool,
+    /// CraftConfirmMenu's calculation is in flight (the screen shows Calculating until its plan or error is sent).
+    calculating: bool,
     /// SetStockAmountMenu's config slot.
     slot: usize,
     /// CraftConfirmMenu.autoStart (Shift on CraftAmountScreen's Next): start the plan once it is made, if it can run.
@@ -315,6 +317,7 @@ impl Sub {
             amount: 0,
             queue: Vec::new(),
             plan_due: false,
+            calculating: false,
             slot: 0,
             auto_start: false,
             strategy: CalculationStrategy::ReportMissingItems,
@@ -356,6 +359,7 @@ pub(crate) fn forget_all() {
 
 pub(crate) fn logged_out(player: u128) {
     with(|m| m.remove(&player));
+    crate::autocraft::drop_plan(player);
 }
 
 /// Whether the player has a sub-menu open (or opening): its host is the one they had open.
@@ -546,17 +550,31 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
     }
 }
 
-/// CraftConfirmMenu.broadcastChanges: the plan made once the menu is open (planJob; started at once with autoStart
-/// when it can run), and the CPU list kept up to date with the selection's fields sent as they change (the cycler's
-/// detectAndSendChanges, @GuiSync).
+/// CraftConfirmMenu.broadcastChanges: the plan begun once the menu is open (planJob) and sent when its calculation is
+/// done (started at once with autoStart when it can run), and the CPU list kept up to date with the selection's fields
+/// sent as they change (the cycler's detectAndSendChanges, @GuiSync).
 fn confirm_tick(host: &mut dyn ServerHost, player: u128, s: &Sub) {
+    let mut calculating = s.calculating;
+    let mut reply = None;
     if s.plan_due
         && let Some(key) = s.key.clone()
     {
         update(player, |x| x.plan_due = false);
-        // planJob: the result before it is gone (a failed plan leaves none to start).
+        // planJob: an earlier job cancelled, its result gone (a failed plan leaves none to start).
         crate::autocraft::drop_plan(player);
-        let reply = crate::autocraft::plan_for(host, player, &key, s.amount, s.strategy).unwrap_or_else(|e| format!("#error other {e}"));
+        match crate::autocraft::begin_plan(host, player, &key, s.amount, s.strategy) {
+            Ok(()) => calculating = true,
+            Err(e) => reply = Some(format!("#error other {e}")),
+        }
+    }
+    if calculating
+        && let Some(result) = crate::autocraft::poll_plan(player)
+    {
+        calculating = false;
+        reply = Some(result.unwrap_or_else(|e| format!("#error other {e}")));
+    }
+    update(player, |x| x.calculating = calculating);
+    if let Some(reply) = reply {
         debug(&format!("submenu: plan x{}: {}", s.amount, reply.lines().next().unwrap_or("")));
         let refused = if s.auto_start && crate::autocraft::plan_state(player).is_some_and(|(simulation, _)| !simulation) {
             update(player, |x| x.auto_start = false);

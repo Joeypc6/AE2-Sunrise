@@ -20,6 +20,8 @@ pub(crate) struct AeConfig {
     pub(crate) tiny_tnt_block_damage: bool,
     pub(crate) formation_plane_entity_limit: i32,
     pub(crate) crafting_simulated_extraction: bool,
+    /// AEConfig.craftingCalculationTimePerTick: ms of planning a level tick, split among its calculations.
+    pub(crate) crafting_calculation_time_per_tick: i32,
     /// Not AE2's: this port's own (`craftingCPU.craftingCpuPullsFromMachines`).
     pub(crate) machine_pull: bool,
     pub(crate) disassembly_crafting: bool,
@@ -85,6 +87,7 @@ impl Default for AeConfig {
             tiny_tnt_block_damage: true,
             formation_plane_entity_limit: 128,
             crafting_simulated_extraction: false,
+            crafting_calculation_time_per_tick: 5,
             machine_pull: false,
             disassembly_crafting: true,
             growth_accelerator_speed: 10,
@@ -312,7 +315,7 @@ pub(crate) fn load(host: &dyn Host) {
     let debug_tools = common.boolean("general", "unsupportedDeveloperTools", false, "");
     let spatial_anchor_random_ticks = common.boolean("general", "spatialAnchorEnableRandomTicks", true, "Whether Spatial Anchors should force random chunk ticks and entity spawning.");
     common.boolean("facades", "allowBlockEntities", false, "Unsupported: Allows whitelisting block entities as facades. Could work, have render issues, or corrupt your world. USE AT YOUR OWN RISK.");
-    common.int("craftingCPU", "craftingCalculationTimePerTick", 5);
+    let crafting_calculation_time_per_tick = common.int("craftingCPU", "craftingCalculationTimePerTick", 5);
     for key in ["blockUpdateLog", "packetLog", "craftingLog", "debugLog", "gridLog"] {
         common.boolean("logging", key, false, "");
     }
@@ -346,6 +349,7 @@ pub(crate) fn load(host: &dyn Host) {
         matter_cannon_block_damage: common.boolean("general", "matterCannonBlockDamage", true, "Enables the ability of the Matter Cannon to break blocks."),
         tiny_tnt_block_damage: common.boolean("general", "tinyTntBlockDamage", true, "Enables the ability of Tiny TNT to break blocks."),
         formation_plane_entity_limit: common.int("automation", "formationPlaneEntityLimit", 128),
+        crafting_calculation_time_per_tick,
         crafting_simulated_extraction: common.boolean("craftingCPU", "craftingSimulatedExtraction", false, "When true: simulate extraction of all the network's contents when starting a crafting job calculation. When false: use the cached available content list (same as terminals). Enabling might work a bit better, but it will significantly reduce performance."),
         machine_pull: common.boolean("craftingCPU", "craftingCpuPullsFromMachines", false, "Not an AE2 option, this port's own. When true: crafting CPUs fetch what a pattern's machine made from that machine. When false, as in AE2: the output has to find its own way back."),
         disassembly_crafting: common.boolean("crafting", "disassemblyCrafting", true, "Enable shift-clicking with the crafting units in hand to disassemble them."),

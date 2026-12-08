@@ -4,13 +4,15 @@
 // network's storage (appeng.crafting.inv), ending in a plan (CraftingPlan): what to take from
 // storage, what to craft how many times, what is missing and how many bytes of crafting storage it
 // needs. Patterns are plain data here (appeng.api.crafting.IPatternDetails); the game side decodes
-// encoded pattern items into them. The calculation runs to the end in one call: AE2 spreads it over
-// ticks on a thread (handlePausing), which a caller may do by running it off the game thread. No
+// encoded pattern items into them. A calculation runs to the end in one call, or on a worker thread
+// whose Gate parks it at pause points until the server grants it a time slice (handlePausing). No
 // `//!` comments: module payloads can't hold inner attributes.
 
 use crate::core::{Actionable, AeKey, FuzzyMode, GenericStack, KeyCounter};
+use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// One input slot of a pattern (`IPatternDetails.IInput`).
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +152,10 @@ pub enum CraftError {
     /// A state AE2 reports as its own bug (`UnsupportedOperationException`,
     /// `IllegalStateException`).
     Bug(String),
+    /// The calculation was cancelled (its screen closed, its owner replaced it, the server stopped).
+    Cancelled,
+    /// More steps than the calculation may take.
+    TooBig,
 }
 
 impl fmt::Display for CraftError {
@@ -157,6 +163,8 @@ impl fmt::Display for CraftError {
         match self {
             Self::Branch { what, amount } => write!(f, "Failed: {what:?} x {amount}"),
             Self::Bug(message) => f.write_str(message),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::TooBig => f.write_str("That is too much to work out at once: ask for fewer."),
         }
     }
 }
@@ -411,32 +419,171 @@ pub(crate) fn extract_templates(inv: &mut SimulationStack, key: &AeKey, amount: 
     }
 }
 
-/// What a request carries down the tree.
-/// How far one calculation may go before it is refused. A client names the amount, and each step can be one craft: on the
-/// server thread a big one would stop the game. AE2 keeps this off the server thread and lets a screen cancel it.
+/// How far a calculation on the calling thread may go before it is refused (AE2 has no cap; the port keeps one).
 pub const SERVER_THREAD_STEPS: u64 = 20_000;
+/// How far a worker's calculation may go.
 pub const PLAN_THREAD_STEPS: u64 = 20_000_000;
+/// Steps between two looks at the gate (AE2's handlePausing looks every 100 calls).
+pub(crate) const PAUSE_EVERY: u64 = 128;
 
 thread_local! {
-    static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(SERVER_THREAD_STEPS) };
-    static STEPS_LEFT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    static STEPS: Cell<u64> = const { Cell::new(SERVER_THREAD_STEPS) };
+    static STEPS_LEFT: Cell<u64> = const { Cell::new(0) };
+    static SINCE_PAUSE: Cell<u64> = const { Cell::new(0) };
+    static GATE: RefCell<Option<Arc<Gate>>> = const { RefCell::new(None) };
 }
 
-/// The next calculations on this thread: how many steps each may take, and what stops them early.
-pub fn limit_calculation(steps: u64, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+/// The next calculations on this thread: how many steps each may take.
+pub fn limit_calculation(steps: u64) {
     STEPS.set(steps);
-    CANCEL.set(cancel);
 }
 
 pub(crate) fn calculation_step() -> Result<(), CraftError> {
     let left = STEPS_LEFT.get();
-    let stopped = left % 4096 == 0 && CANCEL.with_borrow(|c| c.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)));
-    if left == 0 || stopped {
-        return Err(CraftError::Bug("That is too much to work out at once: ask for fewer.".to_owned()));
+    if left == 0 {
+        return Err(CraftError::TooBig);
     }
     STEPS_LEFT.set(left - 1);
-    Ok(())
+    let since = SINCE_PAUSE.get() + 1;
+    if since < PAUSE_EVERY {
+        SINCE_PAUSE.set(since);
+        return Ok(());
+    }
+    SINCE_PAUSE.set(0);
+    match GATE.with_borrow(Clone::clone) {
+        Some(gate) => gate.pause_point(),
+        None => Ok(()),
+    }
+}
+
+/// What a running calculation may do now (AE2's CraftingCalculation monitor: handlePausing / simulateFor).
+pub struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatePhase {
+    /// Parked at a pause point (or not yet at its first), waiting for a slice.
+    Waiting,
+    /// Inside a slice.
+    Running,
+    /// `calculate_gated` returned (planned, failed, cancelled or panicked).
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slice {
+    /// Wall-clock time from the grant (the server's per-tick budget).
+    For(Duration),
+    /// This many pause points, PAUSE_EVERY steps each (tests, `/ae2debug plan`).
+    Steps(u64),
+    /// To the end (tests).
+    Unbounded,
+}
+
+struct GateState {
+    phase: GatePhase,
+    slice: Option<(Slice, Instant)>,
+    steps_left: u64,
+    fresh: bool,
+    cancelled: bool,
+    pauses: u64,
+}
+
+impl GateState {
+    fn allows(&mut self) -> bool {
+        match self.slice {
+            Some((Slice::Unbounded, _)) => true,
+            Some((Slice::Steps(_), _)) => {
+                let allowed = self.steps_left > 0;
+                self.steps_left = self.steps_left.saturating_sub(1);
+                allowed
+            }
+            // The first look after a grant always passes, so a slice of 1 µs still makes progress.
+            Some((Slice::For(limit), start)) => std::mem::take(&mut self.fresh) || start.elapsed() < limit,
+            None => false,
+        }
+    }
+}
+
+impl Gate {
+    pub fn new() -> Arc<Gate> {
+        Arc::new(Gate {
+            state: Mutex::new(GateState { phase: GatePhase::Waiting, slice: None, steps_left: 0, fresh: false, cancelled: false, pauses: 0 }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Server side, never blocks: a Waiting gate runs for `slice`; a Running one gets its slice replaced.
+    pub fn grant(&self, slice: Slice) {
+        let mut state = self.lock();
+        if state.phase == GatePhase::Done {
+            return;
+        }
+        state.slice = Some((slice, Instant::now()));
+        state.steps_left = if let Slice::Steps(n) = slice { n } else { 0 };
+        state.fresh = true;
+        state.phase = GatePhase::Running;
+        self.changed.notify_all();
+    }
+
+    /// Wakes a parked worker; its next pause point answers Err(Cancelled).
+    pub fn cancel(&self) {
+        self.lock().cancelled = true;
+        self.changed.notify_all();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.lock().cancelled
+    }
+
+    pub fn phase(&self) -> GatePhase {
+        self.lock().phase
+    }
+
+    /// Pause points passed (progress: about pauses * PAUSE_EVERY steps).
+    pub fn pauses(&self) -> u64 {
+        self.lock().pauses
+    }
+
+    /// Blocks until the worker is not Running (parked or done). Tests and shutdown only, never the server tick.
+    pub fn wait_settled(&self) -> GatePhase {
+        let mut state = self.lock();
+        while state.phase == GatePhase::Running {
+            state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        state.phase
+    }
+
+    /// Worker side: inside its slice the call returns; a used-up slice parks the worker until a grant or a cancel.
+    pub(crate) fn pause_point(&self) -> Result<(), CraftError> {
+        let mut state = self.lock();
+        loop {
+            if state.cancelled {
+                return Err(CraftError::Cancelled);
+            }
+            if state.phase == GatePhase::Running {
+                if state.allows() {
+                    state.pauses += 1;
+                    return Ok(());
+                }
+                state.phase = GatePhase::Waiting;
+                state.slice = None;
+                self.changed.notify_all();
+            }
+            state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn finish(&self) {
+        self.lock().phase = GatePhase::Done;
+        self.changed.notify_all();
+    }
 }
 
 /// Recipes inside recipes, at most. A stack overflow ends the process, whatever a client asked for.
@@ -740,7 +887,43 @@ pub fn calculate(
     amount: i64,
     strategy: CalculationStrategy,
 ) -> Result<CraftingPlan, CraftError> {
-    STEPS_LEFT.set(STEPS.get());
+    GATE.set(None);
+    run_calculation(service, storage, output, amount, strategy, STEPS.get())
+}
+
+/// `calculate` on a worker: parks at a first pause point for its first slice (AE2's run() calls handlePausing first).
+pub fn calculate_gated(
+    service: &dyn CraftingService,
+    storage: &KeyCounter,
+    output: &AeKey,
+    amount: i64,
+    strategy: CalculationStrategy,
+    gate: &Arc<Gate>,
+    max_steps: u64,
+) -> Result<CraftingPlan, CraftError> {
+    struct Finish<'a>(&'a Gate);
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            GATE.set(None);
+            self.0.finish();
+        }
+    }
+    let _finish = Finish(gate);
+    GATE.set(Some(gate.clone()));
+    gate.pause_point()?;
+    run_calculation(service, storage, output, amount, strategy, max_steps)
+}
+
+fn run_calculation(
+    service: &dyn CraftingService,
+    storage: &KeyCounter,
+    output: &AeKey,
+    amount: i64,
+    strategy: CalculationStrategy,
+    max_steps: u64,
+) -> Result<CraftingPlan, CraftError> {
+    STEPS_LEFT.set(max_steps);
+    SINCE_PAUSE.set(0);
     let mut calc = Calculation {
         service,
         network: SimulationStack::new(storage),
@@ -940,6 +1123,162 @@ mod tests {
         assert_eq!(times_of(&plan, "cake"), 2);
         assert_eq!(times_of(&plan, "milk"), 2);
         assert_eq!(plan.used_items.get(&item("minecraft:bucket")), 1);
+    }
+
+    fn tool_chain() -> PatternBook {
+        let mut book = PatternBook::new();
+        book.add(pattern("plate", &[("test:hammer", 1), ("test:ingot", 1)], &[("test:plate", 1), ("test:hammer", 1)]), 0);
+        book
+    }
+
+    fn tool_chain_storage(n: i64) -> KeyCounter {
+        storage(&[("test:hammer", 1), ("test:ingot", n)])
+    }
+
+    fn counts(c: &KeyCounter) -> Vec<(AeKey, i64)> {
+        let mut all: Vec<_> = c.iter().filter(|(_, n)| *n != 0).map(|(k, n)| (k.clone(), n)).collect();
+        all.sort();
+        all
+    }
+
+    fn same_plan(a: &CraftingPlan, b: &CraftingPlan) {
+        let mut a_times: Vec<_> = a.pattern_times.iter().map(|(p, t)| (p.definition.components().to_owned(), *t)).collect();
+        let mut b_times: Vec<_> = b.pattern_times.iter().map(|(p, t)| (p.definition.components().to_owned(), *t)).collect();
+        a_times.sort();
+        b_times.sort();
+        assert_eq!(a_times, b_times);
+        assert_eq!(counts(&a.used_items), counts(&b.used_items));
+        assert_eq!(counts(&a.missing_items), counts(&b.missing_items));
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.simulation, b.simulation);
+    }
+
+    fn gated(book: PatternBook, stock: KeyCounter, output: &str, amount: i64, max_steps: u64) -> (Arc<Gate>, std::thread::JoinHandle<Result<CraftingPlan, CraftError>>) {
+        let gate = Gate::new();
+        let worker_gate = gate.clone();
+        let output = item(output);
+        let worker = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || calculate_gated(&book, &stock, &output, amount, CalculationStrategy::ReportMissingItems, &worker_gate, max_steps))
+            .unwrap();
+        (gate, worker)
+    }
+
+    #[test]
+    fn gated_plan_equals_direct() {
+        let cake = {
+            let mut book = PatternBook::new();
+            let mut milk = PatternInput::of(item("minecraft:milk_bucket"), 1);
+            milk.remainders.push((item("minecraft:milk_bucket"), item("minecraft:bucket")));
+            book.add(Pattern {
+                definition: AeKey::item("ae2:crafting_pattern", "cake", 0, 0),
+                inputs: vec![milk, PatternInput::of(item("minecraft:sugar"), 1)],
+                outputs: vec![stack("minecraft:cake", 1)],
+            }, 0);
+            book.add(pattern("milk", &[("minecraft:bucket", 1)], &[("minecraft:milk_bucket", 1)]), 0);
+            book
+        };
+        let mut gold_iron = PatternBook::new();
+        gold_iron.add(pattern("from_gold", &[("minecraft:gold_ingot", 1)], &[("test:gear", 1)]), 10);
+        gold_iron.add(pattern("from_iron", &[("minecraft:iron_ingot", 1)], &[("test:gear", 1)]), 0);
+        let cases = [
+            (book(), storage(&[("minecraft:oak_log", 5)]), "minecraft:oak_planks", 8),
+            (book(), storage(&[("minecraft:oak_log", 1)]), "minecraft:stick", 40),
+            (cake, storage(&[("minecraft:bucket", 1), ("minecraft:sugar", 2)]), "minecraft:cake", 2),
+            (gold_iron, storage(&[("minecraft:gold_ingot", 1), ("minecraft:iron_ingot", 5)]), "test:gear", 3),
+        ];
+        for (book, stock, output, amount) in cases {
+            let direct = calculate(&book, &stock, &item(output), amount, CalculationStrategy::ReportMissingItems).unwrap();
+            let (gate, worker) = gated(book, stock, output, amount, PLAN_THREAD_STEPS);
+            gate.grant(Slice::Unbounded);
+            let plan = worker.join().unwrap().unwrap();
+            same_plan(&plan, &direct);
+            assert_eq!(gate.phase(), GatePhase::Done);
+        }
+    }
+
+    #[test]
+    fn pauses_and_resumes() {
+        let n = 50_000;
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(n), "test:plate", n, PLAN_THREAD_STEPS);
+        gate.grant(Slice::Steps(1));
+        assert_eq!(gate.wait_settled(), GatePhase::Waiting);
+        assert!(!worker.is_finished());
+        assert!(gate.pauses() >= 1);
+        let mut grants = 1;
+        while gate.phase() != GatePhase::Done {
+            gate.grant(Slice::Steps(64));
+            gate.wait_settled();
+            grants += 1;
+        }
+        assert!(grants > 1);
+        let plan = worker.join().unwrap().unwrap();
+        limit_calculation(PLAN_THREAD_STEPS);
+        let direct = calculate(&tool_chain(), &tool_chain_storage(n), &item("test:plate"), n, CalculationStrategy::ReportMissingItems).unwrap();
+        limit_calculation(SERVER_THREAD_STEPS);
+        same_plan(&plan, &direct);
+    }
+
+    #[test]
+    fn no_slice_no_progress() {
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(50_000), "test:plate", 50_000, PLAN_THREAD_STEPS);
+        assert_eq!(gate.wait_settled(), GatePhase::Waiting);
+        assert_eq!(gate.pauses(), 0);
+        gate.cancel();
+        assert_eq!(worker.join().unwrap().unwrap_err(), CraftError::Cancelled);
+    }
+
+    #[test]
+    fn cancel_mid_plan() {
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(50_000), "test:plate", 50_000, PLAN_THREAD_STEPS);
+        gate.grant(Slice::Steps(1));
+        gate.wait_settled();
+        gate.cancel();
+        assert!(gate.is_cancelled());
+        assert_eq!(worker.join().unwrap().unwrap_err(), CraftError::Cancelled);
+        assert_eq!(gate.phase(), GatePhase::Done);
+    }
+
+    #[test]
+    fn a_microsecond_slice_still_progresses() {
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(2_000), "test:plate", 2_000, PLAN_THREAD_STEPS);
+        while gate.phase() != GatePhase::Done {
+            gate.grant(Slice::For(Duration::from_micros(1)));
+            gate.wait_settled();
+        }
+        assert!(worker.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn too_big_keeps_its_text() {
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(500), "test:plate", 500, 10);
+        gate.grant(Slice::Unbounded);
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(error, CraftError::TooBig);
+        assert_eq!(error.to_string(), "That is too much to work out at once: ask for fewer.");
+    }
+
+    fn cap_covers(n: i64, old_cap: u64) {
+        limit_calculation(old_cap);
+        let direct = calculate(&tool_chain(), &tool_chain_storage(n), &item("test:plate"), n, CalculationStrategy::ReportMissingItems);
+        limit_calculation(SERVER_THREAD_STEPS);
+        assert_eq!(direct.unwrap_err(), CraftError::TooBig);
+        let (gate, worker) = gated(tool_chain(), tool_chain_storage(n), "test:plate", n, PLAN_THREAD_STEPS);
+        gate.grant(Slice::Unbounded);
+        let plan = worker.join().unwrap().unwrap();
+        assert_eq!(times_of(&plan, "plate"), n);
+        assert_eq!(plan.used_items.get(&item("test:ingot")), n);
+    }
+
+    #[test]
+    fn worker_cap_covers_old_machine_cap() {
+        cap_covers(120_000, 200_000);
+    }
+
+    #[test]
+    #[ignore = "release only: cargo test --release -- --ignored"]
+    fn worker_cap_covers_old_player_cap() {
+        cap_covers(600_000, 1_000_000);
     }
 
     #[test]
