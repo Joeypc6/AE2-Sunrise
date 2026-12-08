@@ -1,17 +1,17 @@
 # AdvancedAE for Sunrise: parity with Java AdvancedAE 1.3.6-1.20.1
 
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
-1.0.4), on `int/aae1` @ `ab6832a` (slice 1 wired).
+1.0.4), on `int/aae2` @ `4312638` (slice 2 wired).
 
-**Parity: 15%** (19 of 129 rows are Same).
+**Parity: 32%** (42 of 132 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 19 |
-| deliberate difference | 4 |
+| Same | 42 |
+| deliberate difference | 7 |
 | engine-blocked | 9 |
-| missing | 90 |
-| untested | 7 |
+| missing | 68 |
+| untested | 6 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -20,27 +20,30 @@ differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence;
 `cargo test` and `cargo build` alone don't count.
 
-Evidence: `tests/addons/advanced_ae/ingame.sh` on `ab6832a` with `advanced_ae` added to `RELEASED` locally, Sunrise Dev
-`814d486`, native Linux x86_64: `pass=138 fail=1 skip=9`. The failure is the render bug named in the In-world render
-row. The kit writes the log and screenshots to `docs/evidence/`; they are not committed. Block, item and fluid
-rows are matched id by id against upstream's `AAEBlocks`, `AAEItems`, `AAEFluids` and `AAEMenus`
+Evidence: `tests/addons/advanced_ae/ingame.sh` on `600bcac` (`int/aae2` @ `4312638` plus the slice 2 checks), Sunrise
+Dev `814d486`, native Linux x86_64: `pass=305 fail=2 skip=7`. Both failures are the bucket icon bug named in the
+Quantum Infusion Bucket row, before and after a restart. The Reaction Chamber's tank tooltip ("Quantum Infusion",
+`16 / 16 B`) was read from the screenshot. Texture animations were not checked. The kit writes the log and
+screenshots to `docs/evidence/`; they are not committed. Block, item and fluid rows are matched id by id against upstream's `AAEBlocks`, `AAEItems`, `AAEFluids` and `AAEMenus`
 (`common/definitions/*.java`). Recipe rows are matched against `src/generated/resources/data/advanced_ae/recipes/`
 (95 files).
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows
-say what differs or what is needed. Deliberate difference rows count as not Same. Of them, only Directional output has
-been checked in game.
+say what differs or what is needed. Deliberate difference rows count as not Same. Of them, only Directional output, the
+connected textures and the fluid textures have been checked in game.
 
 ## Block
 
 | Feature | Status | Notes |
 |---|---|---|
 | Reaction Chamber (`advanced_ae:reaction_chamber`) | Same | Slice 1; placed by hand facing the player, joins the grid, crafts, drops itself |
-| Quantum Alloy Block (`advanced_ae:quantum_alloy_block`) | missing | Slice 2 |
-| Quantum Alloy Stairs (`advanced_ae:quantum_alloy_stairs`) | missing | Slice 2 |
-| Quantum Alloy Wall (`advanced_ae:quantum_alloy_wall`) | missing | Slice 2 |
-| Quantum Alloy Slab (`advanced_ae:quantum_alloy_slab`) | missing | Slice 2 |
-| Quantum Infusion fluid block (`advanced_ae:quantum_infusion_block`) | missing | Slice 2 |
+| Quantum Alloy Block (`advanced_ae:quantum_alloy_block`) | Same | Slice 2; placed by hand, drawn, crafted from 9 alloy, drops itself to an iron pickaxe and nothing to a stone one, kept across a restart |
+| Quantum Alloy Stairs (`advanced_ae:quantum_alloy_stairs`) | Same | Slice 2; placed by hand, drawn, crafted and stonecut, drops itself to an iron pickaxe, kept across a restart; corner shapes not exercised |
+| Quantum Alloy Wall (`advanced_ae:quantum_alloy_wall`) | Same | Slice 2; placed by hand, drawn, crafted and stonecut, drops itself to an iron pickaxe, kept across a restart; connections not exercised |
+| Quantum Alloy Slab (`advanced_ae:quantum_alloy_slab`) | Same | Slice 2; placed by hand, drawn, crafted and stonecut, drops itself to an iron pickaxe, kept across a restart; the double slab not exercised |
+| Quantum Infusion fluid block (`advanced_ae:quantum_infusion_block`) | Same | Slice 2; placed by the bucket, drawn, picked up again, kept across a restart |
+| Quantum Infusion liquid block properties | deliberate difference | Slice 2; the game's generated liquid block. Upstream's `strength(20)`, `PushReaction.DESTROY` and `MapColor.COLOR_PURPLE` can't be set through `WorldFluid` |
+| Quantum alloy block connected textures | deliberate difference | Slice 2; the plain `cube_all` model, upstream's look without Athena (D-4). The plain look checked in game |
 | Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider`) | missing | Slice 3 |
 | Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider`) | missing | Slice 3 |
 | Quantum Crafting Unit (`advanced_ae:quantum_unit`) | missing | Slice 4 |
@@ -57,15 +60,15 @@ been checked in game.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Quantum Infusion Bucket (`advanced_ae:quantum_infusion_bucket`) | missing | Slice 2 |
-| Quantum Infused Dust (`advanced_ae:quantum_infused_dust`) | missing | Slice 2 |
-| Quantum Alloy (`advanced_ae:quantum_alloy`) | missing | Slice 2 |
-| Quantum Alloy Plate (`advanced_ae:quantum_alloy_plate`) | missing | Slice 2 (epic rarity) |
-| Shattered Singularity (`advanced_ae:shattered_singularity`) | missing | Slice 2 |
-| Inscriber Quantum Press (`advanced_ae:quantum_processor_press`) | missing | Slice 2 |
-| Printed Quantum Circuit (`advanced_ae:printed_quantum_processor`) | missing | Slice 2 |
-| Quantum Processor (`advanced_ae:quantum_processor`) | missing | Slice 2 |
-| Quantum Storage Component (`advanced_ae:quantum_storage_component`) | missing | Slice 2 |
+| Quantum Infusion Bucket (`advanced_ae:quantum_infusion_bucket`) | untested | Slice 2; placing, picking up, filling and draining the chamber work. Bug: the icon's fluid fills the whole slot behind the bucket, because the model names NeoForge's `neoforge:item/mask/*` textures, which Sunrise does not ship (`assets/advanced_ae/items/quantum_infusion_bucket.json`) |
+| Quantum Infused Dust (`advanced_ae:quantum_infused_dust`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
+| Quantum Alloy (`advanced_ae:quantum_alloy`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
+| Quantum Alloy Plate (`advanced_ae:quantum_alloy_plate`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart; its held name draws in epic purple |
+| Shattered Singularity (`advanced_ae:shattered_singularity`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
+| Inscriber Quantum Press (`advanced_ae:quantum_processor_press`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart; goes into the inscriber by hand |
+| Printed Quantum Circuit (`advanced_ae:printed_quantum_processor`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
+| Quantum Processor (`advanced_ae:quantum_processor`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
+| Quantum Storage Component (`advanced_ae:quantum_storage_component`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
 | Advanced Pattern Provider part (`advanced_ae:small_adv_pattern_provider_part`) | missing | Slice 3 (9 slots fits the cable-bus limit) |
 | Advanced Extended Pattern Provider part (`advanced_ae:adv_pattern_provider_part`) | engine-blocked | 36 slots; D-1: cable-bus parts are capped at 9 slots (`docs/addon-api.md` §6) |
 | Advanced Pattern Provider Upgrade (`advanced_ae:adv_pattern_provider_upgrade`) | missing | Slice 3 |
@@ -112,34 +115,35 @@ been checked in game.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Quantum Infusion source (`advanced_ae:quantum_infusion_source`) | missing | Slice 2 |
-| Quantum Infusion flowing (`advanced_ae:quantum_infusion_flowing`) | missing | Slice 2 |
+| Quantum Infusion source (`advanced_ae:quantum_infusion_source`) | Same | Slice 2; two sources don't make a third, tinted still sprite, held and named by the chamber's tank, kept across a restart |
+| Quantum Infusion flowing (`advanced_ae:quantum_infusion_flowing`) | Same | Slice 2; one block after 5 ticks, 7 blocks far, drains without its source, tinted flowing sprite on the sides |
+| Quantum Infusion textures | deliberate difference | Slice 2; vanilla's water sprites tinted `0xFF7362D3`, not AddonLib's water textures (D-2). Checked in game against water's own sprites |
 
 ## Recipe type
 
 | Feature | Status | Notes |
 |---|---|---|
-| `advanced_ae:reaction` recipe type and serializer (items with amounts, one fluid, energy, item or fluid output) | untested | Slice 1; items, fluid, energy and item output ran in game, but no slice 1 recipe has a fluid output |
+| `advanced_ae:reaction` recipe type and serializer (items with amounts, one fluid, energy, item or fluid output) | Same | Slices 1 and 2; items, fluid, energy, item output and fluid output ran in game |
 
 ## Reaction Chamber
 
 | Feature | Status | Notes |
 |---|---|---|
 | 9 item input slots (3×3), 1 output slot, 64 per slot | Same | Slice 1; slot places checked, 64 in one slot in and 64 out, 32 + 32 over two slots does not match |
-| Input fluid tank and output fluid tank, 16 000 mB each, fluids only | untested | Slice 1; both tanks and their gauges checked, the 16 000 mB limit and fluids-only rule not exercised |
+| Input fluid tank and output fluid tank, 16 000 mB each, fluids only | untested | Slice 1; both tanks and their gauges checked, and a recipe's fluid output stops at 16 000 mB; the input tank's limit and the fluids-only rule not exercised |
 | 4 upgrade slots taking up to 4 Speed Cards; 2/3/5/10/50 progress per tick of 200 | Same | Slice 1; 100, 67, 40, 20 and 4 ticks for 0 to 4 cards, one card a slot, other cards refused |
 | Recipe energy spread over the run (`floor(energy / ceil(200 / speed))` AE a tick), ×AE2's power usage multiplier | untested | Slice 1; a craft drew its 20 000 AE from the grid at the default multiplier of 1, no other multiplier tried |
 | 500 000 AE internal buffer filled through its FE face; draws from the buffer or the grid, whichever has more | untested | Slice 1; stored FE became AE at 2 per FE and the buffer paid for a craft (both set by command), nothing fed the FE face |
 | Partial progress and the Insufficient Power alert when power runs short | Same | Slice 1; a short grid gave 16 of 50 steps, the alert drew, and the craft finished once power returned |
 | Grid node on all six sides, no channel, no idle power | Same | Slice 1; an interface on each free face came online through it, no channel, idle draw unchanged |
 | `working` blockstate and the animated rod model while it works | untested | Slice 1; the blockstate and the changed model checked, the rod's animation not |
-| Auto-Export toggle (default on) pushing the output item and output fluid to adjacent blocks | Same | Slice 1; item into a chest and fluid into a sky stone tank, nothing moves with the toggle off |
+| Auto-Export toggle (default on) pushing the output item and output fluid to adjacent blocks | Same | Slice 1; item into a chest and fluid into a sky stone tank, nothing moves with the toggle off. Slice 2: a crafted Quantum Infusion went into the tank |
 | Directional output: choose which of the six relative sides auto-export may push to | deliberate difference | Slice 1; a panel inside the chamber's screen instead of a second screen (D-2). All six sides and clear checked in game |
 | Menu `advanced_ae:reaction_chamber`: progress bar, two fluid tank gauges with tooltips, flush-fluid buttons, toolbar, upgrade panel | Same | Slice 1; progress bar, both gauges, flush and bucket clicks checked, tank tooltip seen in the screenshot |
 | Input slots in the menu take only items some reaction recipe uses | Same | Slice 1; dirt stays on the cursor and is not shift-moved, printed silicon goes in |
 | Filled or empty bucket used on the block fills the input tank or empties the output tank | Same | Slice 1; water bucket into the input tank, empty bucket takes lava from the output tank |
 | Automation: items in to the input slots and out of the output slot, fluid in to the input tank and out of the output tank, from every side | untested | Slice 1; hopper in and out and an import bus taking output item and fluid checked, fluid insertion and the other faces not |
-| In-world render of the input fluid and input items (`ReactionChamberTESR`), switchable with the client option `enableEffects` | untested | Slice 1; fluid and `enableEffects` work. Bug: inputs a hopper inserts are not drawn until something else resyncs the block (`reaction/block.rs`, `tick`) |
+| In-world render of the input fluid and input items (`ReactionChamberTESR`), switchable with the client option `enableEffects` | Same | Slice 1; water and Quantum Infusion drawn, `enableEffects` switches them, and inputs a hopper inserts are drawn at once |
 | Breaking it drops the block, its items and its cards; fluid is lost | Same | Slice 1; block, inputs, output and 4 cards dropped, no fluid |
 | Settings, slots, tanks, cards and progress kept across save and reload | Same | Slice 1; unchanged over two restarts, then the craft resumed from its saved `processing_time` |
 | Memory card copies the allowed output sides | engine-blocked | Sunrise's memory card handles only `ae2:` ids (`src/wrench.rs`, finding F-2 of `eae1`) |
@@ -158,9 +162,9 @@ been checked in game.
 | `damagedbudding`, `chippedbudding`, `flawedbudding`: the budding quartz chain from quartz blocks | Same | Slice 1; all three ran in game |
 | `singularity`: 64 matter balls + 100 mB lava → 1 singularity | Same | Slice 1; ran in game |
 | `logic_`, `calculation_`, `engineering_processor_chamber`: 4 printed circuits + 4 printed silicon + 4 redstone dust + 100 mB water → 4 processors | Same | Slice 1; all three ran in game |
-| `shatteredsingularity`: singularity + ender dust + sky dust + 100 mB lava → 2 shattered singularity | missing | Slice 2 (its output is a slice 2 item) |
-| `quantum_infusion`: quantum infused dust + 4000 mB water → 1000 mB Quantum Infusion (fluid output) | missing | Slice 2 |
-| `quantum_alloy`, `quantum_alloy_plate`, `quantum_processor_chamber` | missing | Slice 2 |
+| `shatteredsingularity`: singularity + ender dust + sky dust + 100 mB lava → 2 shattered singularity | Same | Slice 2; ran in game |
+| `quantum_infusion`: quantum infused dust + 4000 mB water → 1000 mB Quantum Infusion (fluid output) | Same | Slice 2; ran in game, and waits while 1000 mB would not fit |
+| `quantum_alloy`, `quantum_alloy_plate`, `quantum_processor_chamber` | Same | Slice 2; all three ran in game, two of them taking Quantum Infusion |
 | `energy_processor_chamber`, `chargedredstone`, `redstonecrystal` (AppliedFlux) | engine-blocked | Conditional on AppliedFlux, which Sunrise doesn't have |
 | `accumulation_processor_chamber`, `skysteel` (MEGA Cells) | engine-blocked | Conditional on MEGA Cells, which Sunrise doesn't have |
 
@@ -168,9 +172,9 @@ been checked in game.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Inscriber recipes: quantum press (two), printed quantum circuit, quantum processor, quantum infused dust | missing | Slice 2 (`ae2:inscriber` type) |
-| Quantum alloy block, stairs, wall, slab (crafting and stonecutting) and alloy from block | missing | Slice 2 |
-| Quantum storage component | missing | Slice 2 |
+| Inscriber recipes: quantum press (two), printed quantum circuit, quantum processor, quantum infused dust | Same | Slice 2; all five ran in an inscriber, presses used or kept as upstream |
+| Quantum alloy block, stairs, wall, slab (crafting and stonecutting) and alloy from block | Same | Slice 2; the five crafting recipes ran in a crafter, the three stonecutting ones in a stonecutter |
+| Quantum storage component | Same | Slice 2; ran in a crafter |
 | Pattern provider recipes (`smalladvpatpro`, `smalladvpatpro2`, `smalladvpatpropart`, `advpatpro2`, `advpatpropart`), upgrades, encoder | missing | Slice 3 |
 | `eaeadvpatpro` (ExtendedAE) and `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 3 / 2; ExtendedAE is ported in this fork, so these can ship once `extendedae:circuit_cutter` exists |
 | Quantum computer recipes | missing | Slice 4 |
