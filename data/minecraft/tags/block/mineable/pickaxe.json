@@ -1053,6 +1053,8 @@
     "ae2:debug_chunk_loader",
     "ae2:debug_phantom_node",
     "ae2:debug_cube_gen",
-    "ae2:debug_energy_gen"
+    "ae2:debug_energy_gen",
+    "merequester:requester",
+    "merequester:requester_terminal"
   ]
 }
