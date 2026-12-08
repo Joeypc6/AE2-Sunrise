@@ -180,6 +180,10 @@ pub(crate) fn forget_all() {
     with_sessions(HashMap::clear);
 }
 
+pub(crate) fn client_forget() {
+    screen::client_forget();
+}
+
 /// The inventory index (`MenuContainer::Player`, a swap's button) of an `ItemPlace::PlayerSlot` number.
 fn inventory_index(slot: i32) -> Option<usize> {
     if slot == OFF_HAND_SLOT { Some(OFF_HAND_INDEX) } else { usize::try_from(slot).ok().filter(|s| *s < 36) }
