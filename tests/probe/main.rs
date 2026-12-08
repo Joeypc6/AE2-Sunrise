@@ -161,7 +161,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 1));
+    assert_eq!(api::API_VERSION, (1, 3));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -210,6 +210,9 @@ fn probe_seam_storage_keys_and_signatures() {
     let _en: fn(&dyn Host, Pos) -> Option<storage::Energy> = storage::energy;
     let _een: fn(&dyn Host, Pos, f64, Actionable) -> f64 = storage::extract_energy;
     let _ien: fn(&dyn Host, Pos, f64, Actionable) -> f64 = storage::inject_energy;
+    let _fe: fn() -> f64 = storage::ae_per_fe;
+    let _mult: fn() -> f64 = storage::power_usage_multiplier;
+    let _idle: fn(&dyn Host, Pos) -> Option<f64> = storage::idle_power;
     let _kos: fn(&dyn Host, &ItemStack) -> AeKey = storage::key_of_stack;
     let _sok: fn(&dyn Host, &AeKey, u32) -> Option<ItemStack> = storage::stack_of_key;
 }

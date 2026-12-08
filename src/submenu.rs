@@ -103,13 +103,17 @@ impl MenuHost {
     }
 
     /// Whether the host takes the sub-menu: CraftAmountMenu and CraftConfirmMenu need a terminal (MEStorageMenu with
-    /// a crafting service: not an ME chest's own), PriorityMenu an IPriorityHost, SetStockAmountMenu an interface.
+    /// a crafting service: not an ME chest's own), PriorityMenu an IPriorityHost, SetStockAmountMenu an interface or a bus
+    /// whose config cells keep amounts.
     pub(crate) fn takes(&self, menu: &str) -> bool {
         match (self, menu) {
             (MenuHost::Item { .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => true,
             (MenuHost::Block { block, chest_term, .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => !chest_term && crate::storage::is_terminal(block),
             (MenuHost::Block { block, chest_term: false, .. }, PRIORITY) => crate::priority::has_priority(block) || crate::autocraft::is_provider(block),
-            (MenuHost::Block { block, .. }, SET_STOCK) => matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface"),
+            (MenuHost::Block { block, .. }, SET_STOCK) => {
+                matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface")
+                    || crate::api::hosts::bus_logic(block).is_some_and(|l| l.config_amounts())
+            }
             _ => false,
         }
     }
@@ -693,7 +697,7 @@ pub(crate) fn open_message<'a>(host: &mut dyn ServerHost, player: u128, words: &
         }
         Some("stock") if h.takes(SET_STOCK) => {
             let MenuHost::Block { pos, block, .. } = &h else { return };
-            let n = crate::api::hosts::interface_slots(block);
+            let n = stock_cells(block);
             let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < n) else { return };
             let Some(nbt) = here(&*host).and_then(|l| crate::bus::nbt_at(&*host, l, *pos)) else { return };
             let Some((key, amount)) = crate::parts::ghosts(&nbt, n).into_iter().nth(slot).flatten() else { return };
@@ -830,12 +834,20 @@ fn set_priority(host: &mut dyn ServerHost, pos: Pos, block: &str, value: i64) {
     }
 }
 
+/// The config cells a SetStockAmountMenu slot may name: an interface's slots, a bus's cells.
+fn stock_cells(block: &str) -> usize {
+    match crate::parts::kind(block) {
+        Some(crate::parts::Kind::Interface) | None => crate::api::hosts::interface_slots(block),
+        Some(_) => crate::parts::config_cells(block, &crate::util::Fields::default()).0,
+    }
+}
+
 /// SetStockAmountMenu.confirm: only while the slot still holds that key (the config may have changed), at most what
 /// the slot holds, emptied at 0.
 fn set_stock(host: &mut dyn ServerHost, pos: Pos, block: &str, slot: usize, key: &AeKey, amount: i64) {
     let Some(level) = here(&*host) else { return };
     let Some(mut nbt) = crate::bus::nbt_at(&*host, level, pos) else { return };
-    let count = crate::api::hosts::interface_slots(block);
+    let count = stock_cells(block);
     let amount = amount.min(stock_max(&*host, key));
     if !apply_stock_edit(&mut nbt, count, slot, key, amount) {
         return;
@@ -1217,8 +1229,40 @@ mod tests {
         assert!(iface.takes(PRIORITY) && iface.takes(SET_STOCK) && !iface.takes(CRAFT_AMOUNT));
         let provider = MenuHost::Block { pos: [0, 0, 0], block: "ae2:pattern_provider".to_owned(), chest_term: false };
         assert!(provider.takes(PRIORITY) && !provider.takes(SET_STOCK));
+        let storage = MenuHost::Block { pos: hosted([0, 0, 0], 1), block: "ae2:storage_bus".to_owned(), chest_term: false };
+        assert!(!storage.takes(SET_STOCK));
         let wireless = MenuHost::Item { slot: 3, item: "ae2:wireless_terminal".to_owned() };
         assert!(wireless.takes(CRAFT_AMOUNT) && !wireless.takes(PRIORITY) && !wireless.takes(SET_STOCK));
+    }
+
+    #[test]
+    fn amount_buses_take_the_set_stock_menu() {
+        struct Amounts(bool);
+        impl crate::api::hosts::BusLogic for Amounts {
+            fn config_amounts(&self) -> bool {
+                self.0
+            }
+        }
+        static WITH: Amounts = Amounts(true);
+        static WITHOUT: Amounts = Amounts(false);
+        for (id, logic) in [("tsub:amount_bus", &WITH), ("tsub:plain_bus", &WITHOUT)] {
+            let spec = crate::api::hosts::HostSpec::new(id, crate::api::hosts::HostKind::StorageBus);
+            assert!(crate::api::hosts::record_host(spec).is_ok());
+            assert_eq!(crate::api::hosts::register_bus_logic(id, logic), Ok(()));
+        }
+        let host = |block: &str| MenuHost::Block { pos: hosted([0, 0, 0], 1), block: block.to_owned(), chest_term: false };
+        assert!(host("tsub:amount_bus").takes(SET_STOCK));
+        assert!(!host("tsub:plain_bus").takes(SET_STOCK));
+        assert!(!host("ae2:storage_bus").takes(SET_STOCK));
+        assert_eq!(stock_cells("tsub:amount_bus"), 63);
+        assert_eq!(stock_cells("ae2:cable_interface"), crate::api::hosts::interface_slots("ae2:cable_interface"));
+        let mut nbt = Compound::new();
+        let cobble = item("minecraft:cobblestone");
+        let mut cells = vec![None; 63];
+        cells[40] = Some((cobble.clone(), 5));
+        crate::parts::set_ghosts(&mut nbt, &cells);
+        assert!(apply_stock_edit(&mut nbt, stock_cells("tsub:amount_bus"), 40, &cobble, 12));
+        assert_eq!(crate::parts::ghosts(&nbt, 63)[40], Some((cobble, 12)));
     }
 
     #[test]

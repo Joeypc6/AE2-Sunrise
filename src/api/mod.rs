@@ -188,6 +188,8 @@ pub mod keys;
 pub mod hosts;
 /// Menu and screen helpers: AE-style slots, amounts, keys and widgets, and opening AE2's own screens.
 pub mod menu;
+/// World fluid models (RegisterFluidModelsEvent).
+pub mod fluids;
 
 pub use crate::core::{Actionable, AeKey, AmountFormat, FuzzyMode, GenericStack, KeyType};
 
@@ -196,7 +198,7 @@ pub type Pos = [i32; 3];
 
 /// The addon API's version: major, minor. A minor bump only adds; a major bump may change or remove. An addon
 /// checks it with `api_version()` when it needs something added in a later minor.
-pub const API_VERSION: (u16, u16) = (1, 1);
+pub const API_VERSION: (u16, u16) = (1, 3);
 
 /// `API_VERSION`, as a function an optional dependency can call through `mod_api::if_installed!`.
 pub fn api_version() -> (u16, u16) {

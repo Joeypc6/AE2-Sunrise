@@ -908,6 +908,17 @@
     "extendedae:ex_interface",
     "extendedae:ex_pattern_provider",
     "merequester:requester",
-    "merequester:requester_terminal"
+    "merequester:requester_terminal",
+    "advanced_ae:reaction_chamber",
+    "extendedae:ex_pattern_access_part",
+    "extendedae:tag_storage_bus",
+    "extendedae:tag_export_bus",
+    "extendedae:threshold_level_emitter",
+    "extendedae:mod_storage_bus",
+    "extendedae:mod_export_bus",
+    "extendedae:active_formation_plane",
+    "extendedae:precise_export_bus",
+    "extendedae:precise_storage_bus",
+    "extendedae:threshold_export_bus"
   ]
 }

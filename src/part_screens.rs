@@ -42,6 +42,7 @@ pub(crate) struct PartClient {
     target: String,
     queued: Vec<i32>,
     outgoing: Vec<String>,
+    settings: std::collections::HashMap<String, String>,
 }
 
 static CLIENT: Mutex<Option<PartClient>> = Mutex::new(None);
@@ -59,9 +60,23 @@ pub(crate) fn client_ghost(i: usize) -> Option<(AeKey, i64)> {
     with_client(|c| c.ghosts.get(i).cloned().flatten().map(|(k, n, _)| (k, n)))
 }
 
+/// A declared setting of the open part as last streamed (`s <key> <value>`).
+pub(crate) fn client_setting(key: &str) -> Option<String> {
+    with_client(|c| c.settings.get(key).cloned())
+}
+
+/// Queues a validated `set <key>\n<value>` message for the server on the next client tick.
+pub(crate) fn send_setting(message: String) {
+    with_client(|c| c.outgoing.push(message));
+}
+
 // ---- Layouts
 
 pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
+    // An addon's own PartScreen lays itself out (craft_screens::screen), so AE2's base layout must not shadow it.
+    if crate::api::menu::part_screen(block).is_some() {
+        return None;
+    }
     let base = |width: f32, height: f32, slots: Vec<Option<[f32; 2]>>, inventory_y: f32| MenuScreenLayout {
         width,
         height,
@@ -417,6 +432,9 @@ fn set_level_text(c: &mut PartClient, text: String) {
 }
 
 pub(crate) fn screen_click(_host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], right: bool) -> Option<Option<i32>> {
+    if crate::api::menu::part_screen(block).is_some() {
+        return None;
+    }
     let k = kind(block)?;
     if k == Kind::P2p {
         return None;
@@ -477,6 +495,9 @@ pub(crate) fn screen_click(_host: &dyn ClientHost, block: &str, data: &[i32], at
 }
 
 pub(crate) fn screen_tooltip(host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], lines: &mut Vec<String>) -> bool {
+    if crate::api::menu::part_screen(block).is_some() {
+        return false;
+    }
     let Some(k) = kind(block) else { return false };
     if k == Kind::P2p {
         return false;
@@ -560,17 +581,25 @@ pub(crate) fn closing() {
     with_client(|c| {
         c.level_focus = false;
         c.ghosts.clear();
+        c.settings.clear();
         c.block.clear();
         c.target.clear();
     });
 }
 
+/// Every queued message in order; a screen closing queues two settings at once.
+fn send_all(messages: &[String], mut send: impl FnMut(&[u8])) {
+    for m in messages {
+        send(m.as_bytes());
+    }
+}
+
 /// The client's tick: menu buttons queued by hooks that can't send them, and the level typed.
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     let (queued, outgoing) = with_client(|c| (std::mem::take(&mut c.queued), std::mem::take(&mut c.outgoing)));
-    if let Some(last) = outgoing.last() {
-        let _ = crate::util::send_to_server(host, NET_PART, last.as_bytes());
-    }
+    send_all(&outgoing, |bytes| {
+        let _ = crate::util::send_to_server(host, NET_PART, bytes);
+    });
     if queued.is_empty() {
         return;
     }
@@ -590,6 +619,7 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
     crate::iface_fluids::client_message(&text);
     with_client(|c| {
         c.ghosts.clear();
+        c.settings.clear();
         for l in text.lines() {
             if let Some(b) = l.strip_prefix("#part ") {
                 c.block = b.to_owned();
@@ -612,6 +642,8 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
                 }
             } else if let Some(t) = l.strip_prefix("target ") {
                 c.target = t.to_owned();
+            } else if let Some((k, v)) = l.strip_prefix("s ").and_then(|r| r.split_once(' ')) {
+                c.settings.insert(k.to_owned(), v.to_owned());
             }
         }
     });
@@ -622,8 +654,11 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn client_ghost_reads_streamed_cells() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         client_forget();
         assert_eq!(client_ghost(0), None);
         let key = AeKey::item("minecraft:stick", "", 0, 0);
@@ -633,5 +668,49 @@ mod tests {
         assert_eq!(client_ghost(19), None);
         assert_eq!(client_ghost(99), None);
         client_forget();
+    }
+
+    #[test]
+    fn streamed_settings_read_back_and_old_streams_parse() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        client_forget();
+        assert_eq!(client_setting("oreExp"), None);
+        assert!(from_server(NET_PART, b"#part x:tag_export
+level 0
+s oreExp #c:ingots
+s oreExp2 a b"));
+        assert_eq!(client_setting("oreExp").as_deref(), Some("#c:ingots"));
+        assert_eq!(client_setting("oreExp2").as_deref(), Some("a b"));
+        assert!(from_server(NET_PART, b"#part x:tag_export
+level 0"));
+        assert_eq!(client_setting("oreExp"), None);
+        client_forget();
+    }
+
+    #[test]
+    fn outgoing_drains_every_queued_message() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        client_forget();
+        send_setting("set oreExp\n#c:ingots".to_owned());
+        send_setting("set oreExp2\n#c:ores".to_owned());
+        let taken = with_client(|c| std::mem::take(&mut c.outgoing));
+        let mut sent = Vec::new();
+        send_all(&taken, |b| sent.push(String::from_utf8_lossy(b).into_owned()));
+        assert_eq!(sent, ["set oreExp\n#c:ingots", "set oreExp2\n#c:ores"]);
+        assert!(with_client(|c| c.outgoing.is_empty()));
+        client_forget();
+    }
+
+    #[test]
+    fn addon_part_screens_are_not_shadowed_by_ae2_layouts() {
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        let layout = || MenuScreenLayout { width: 200.0, height: 100.0, ..MenuScreenLayout::default() };
+        let part = crate::api::menu::PartScreen { layout, draw: |_, _, _| {}, click: |_, _, _| None, tooltip: |_, _, _| false };
+        let spec = HostSpec::new("test_ext:part_screen_bus", HostKind::StorageBus).with_menu("test_ext:part_screen_bus");
+        record_host(spec).expect("record test host");
+        crate::api::menu::register_part_screen("test_ext:part_screen_bus", part);
+        assert!(screen("test_ext:part_screen_bus").is_none());
+        assert_eq!(crate::craft_screens::screen("test_ext:part_screen_bus").map(|l| l.width), Some(200.0));
+        assert!(screen("ae2:storage_bus").is_some());
     }
 }

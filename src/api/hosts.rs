@@ -21,7 +21,7 @@
 
 use super::{Actionable, AeKey, ApiError, Pos};
 use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
-use mod_api::{Direction, Host, ItemStack, Registrar, ServerHost};
+use mod_api::{BlockClick, Direction, Host, ItemStack, Registrar, ServerHost};
 use std::sync::Mutex;
 
 static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
@@ -30,6 +30,7 @@ static CPU_BLOCKS: Mutex<Vec<(&'static str, CpuRole)>> = Mutex::new(Vec::new());
 static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new());
 static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
 static PATTERN_EXTS: Mutex<Vec<&'static dyn PatternExtension>> = Mutex::new(Vec::new());
+static BUS_LOGICS: Mutex<Vec<(&'static str, &'static dyn BusLogic)>> = Mutex::new(Vec::new());
 
 const BUILTIN_CELLS: &[&str] = &[
     "ae2:item_storage_cell_1k",
@@ -74,7 +75,10 @@ impl HostKind {
             Self::InterfacePart { .. } => "ae2:cable_interface",
             Self::ImportBus => "ae2:import_bus",
             Self::ExportBus => "ae2:export_bus",
-            Self::TerminalPart => "ae2:pattern_access_terminal",
+            Self::TerminalPart | Self::PatternAccessTerminal => "ae2:pattern_access_terminal",
+            Self::StorageBus => "ae2:storage_bus",
+            Self::LevelEmitter => "ae2:level_emitter",
+            Self::FormationPlane => "ae2:formation_plane",
         }
     }
 
@@ -84,20 +88,28 @@ impl HostKind {
             Self::Interface { .. } | Self::InterfacePart { .. } => "ae2:interface",
             Self::ImportBus => "ae2:import_bus",
             Self::ExportBus => "ae2:export_bus",
-            Self::TerminalPart => "ae2:pattern_access_terminal",
+            Self::TerminalPart | Self::PatternAccessTerminal => "ae2:pattern_access_terminal",
+            Self::StorageBus | Self::FormationPlane => "ae2:storage_bus",
+            Self::LevelEmitter => "ae2:level_emitter",
         }
     }
 
     fn is_part(self) -> bool {
         matches!(
             self,
-            Self::PatternProviderPart { .. } | Self::InterfacePart { .. } | Self::ImportBus | Self::ExportBus | Self::TerminalPart
+            Self::PatternProviderPart { .. } | Self::InterfacePart { .. } | Self::ImportBus
+                | Self::ExportBus
+                | Self::TerminalPart
+                | Self::PatternAccessTerminal
+                | Self::StorageBus
+                | Self::LevelEmitter
+                | Self::FormationPlane
         )
     }
 
     /// Whether it stands as a block of its own: a block variant, or a terminal part's flat form.
     fn has_block(self) -> bool {
-        !self.is_part() || self == Self::TerminalPart
+        !self.is_part() || matches!(self, Self::TerminalPart | Self::PatternAccessTerminal)
     }
 
     fn slots(self) -> Option<usize> {
@@ -106,7 +118,13 @@ impl HostKind {
             | Self::PatternProviderPart { slots }
             | Self::Interface { slots }
             | Self::InterfacePart { slots } => Some(slots),
-            Self::ImportBus | Self::ExportBus | Self::TerminalPart => None,
+            Self::ImportBus
+            | Self::ExportBus
+            | Self::TerminalPart
+            | Self::PatternAccessTerminal
+            | Self::StorageBus
+            | Self::LevelEmitter
+            | Self::FormationPlane => None,
         }
     }
 }
@@ -140,10 +158,15 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
                 return Err(ApiError::Invalid(format!("host {} with {slots} slots requires a custom menu", spec.id)));
             }
         }
-        HostKind::ImportBus | HostKind::ExportBus => {}
+        HostKind::ImportBus | HostKind::ExportBus | HostKind::StorageBus | HostKind::LevelEmitter | HostKind::FormationPlane => {}
         HostKind::TerminalPart => {
             if spec.menu.is_some() {
                 return Err(ApiError::Invalid(format!("terminal part {} opens its own menu through register_part_use", spec.id)));
+            }
+        }
+        HostKind::PatternAccessTerminal => {
+            if spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("pattern access terminal {} requires a custom menu", spec.id)));
             }
         }
     }
@@ -255,6 +278,15 @@ pub enum HostKind {
     ExportBus,
     /// A display part (`ae2:pattern_access_terminal`'s node) with no AE2 menu: it opens through `register_part_use`.
     TerminalPart,
+    /// A pattern access terminal part (`ae2:pattern_access_terminal`) with a menu of its own; AE2's server side
+    /// serves it (its flat block form and cable bus placement, as `TerminalPart`).
+    PatternAccessTerminal,
+    /// A storage bus part (`ae2:storage_bus`): AE2's mount, container cache, priority and menu data.
+    StorageBus,
+    /// A storage level emitter part (`ae2:level_emitter`).
+    LevelEmitter,
+    /// A formation plane part (`ae2:formation_plane`); with a `BusLogic` it works from its own tick, not as storage.
+    FormationPlane,
 }
 
 /// An addon block or part item and what it is.
@@ -313,7 +345,8 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
     }
     if spec.kind.is_part() {
         crate::devices::register_part_items(r, &[spec.id]);
-    } else {
+    }
+    if !spec.kind.is_part() || spec.kind == HostKind::PatternAccessTerminal {
         crate::declare_storage_for(r, spec.id);
     }
     if let Some(menu) = spec.menu {
@@ -354,6 +387,130 @@ pub fn register_part_use(id: &'static str, f: PartUseFn) -> Result<(), ApiError>
     Ok(())
 }
 
+// ---- Specialized buses (API 1.3; docs/addon-api.md §11)
+
+/// A part's state as its tick sees it, read only.
+pub struct PartView<'a> {
+    pub(crate) block: &'a str,
+    pub(crate) fields: &'a crate::util::Fields,
+}
+
+impl PartView<'_> {
+    pub fn block(&self) -> &str {
+        self.block
+    }
+
+    /// A declared setting (`BusLogic::settings`) as last written; None when never set.
+    pub fn setting(&self, key: &str) -> Option<String> {
+        match self.fields.nbt.get(&crate::util::java(&format!("x:{key}"))) {
+            Some(mod_api::Tag::String(s)) => Some(s.to_string_lossy()),
+            _ => None,
+        }
+    }
+
+    /// The open config cells (capacity cards counted): key and amount.
+    pub fn config(&self) -> Vec<Option<(AeKey, i64)>> {
+        let (cells, open) = crate::parts::config_cells(self.block, self.fields);
+        crate::parts::ghosts(&self.fields.nbt, cells).into_iter().take(open).collect()
+    }
+
+    /// The cards of `card` that count: installed, up to what the part takes.
+    pub fn cards(&self, card: &str) -> usize {
+        let (from, n) = crate::parts::upgrade_slots(self.block);
+        let have: usize =
+            self.fields.items.iter().skip(from).take(n).flatten().filter(|s| crate::cells::sid(s) == card).map(|s| s.count() as usize).sum();
+        have.min(crate::parts::card_limit(self.block, card))
+    }
+
+    /// An AE2 part setting by its NBT name ("redstone", "schedule", "fuzzy", "access", "below", "drop_items", ...); 0 when unset.
+    pub fn flag(&self, key: &str) -> i64 {
+        crate::util::nbt_i64(&self.fields.nbt, key)
+    }
+}
+
+/// One step of a specialized export run (ExportBusPart.doBusWork), taken in order until the run's operations are spent.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ExportStep {
+    /// AE2's move of `key`: up to the run's remaining operations of `amount_per_operation` units each, no fuzzy.
+    Key(AeKey),
+    /// PartPreciseExportBus: whole multiples of `batch` only, one batch or with `many` as many as the run, network and
+    /// target allow; with a Crafting Card, a batch that did not move is requested.
+    Batch { key: AeKey, batch: i64, many: bool },
+}
+
+/// A storage bus's compiled filter (IPartitionList and PreciseInventory), rebuilt from its settings each tick.
+pub trait KeyRule: Send + Sync {
+    /// IPartitionList.isEmpty: an empty rule passes every key, as AE2's empty config does.
+    fn is_empty(&self) -> bool;
+    /// IPartitionList.isListed; AE2's code applies the inverter card, not the rule.
+    fn allows(&self, host: &dyn Host, key: &AeKey) -> bool;
+    /// MEInventoryHandler.isPreferredStorageFor.
+    fn prefers(&self, _host: &dyn Host, _key: &AeKey) -> bool {
+        false
+    }
+    /// PreciseInventory.insert: the most of `key` it takes while the container holds `stored`.
+    fn insert_cap(&self, _key: &AeKey, _stored: i64) -> i64 {
+        i64::MAX
+    }
+    /// PreciseInventory.extract and getAvailableStacks: whether `key` is extractable and listed while `stored` is held.
+    fn shows(&self, _key: &AeKey, _stored: i64) -> bool {
+        true
+    }
+}
+
+/// What a specialized part does differently from its AE2 base; every default is AE2's behaviour.
+pub trait BusLogic: Send + Sync {
+    /// The setting names `menu::send_part_setting` may write.
+    fn settings(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// The (total, open) config cells for `capacity` capacity cards; None: AE2's.
+    fn config_cells(&self, _capacity: usize) -> Option<(usize, usize)> {
+        None
+    }
+    /// Whether config cells keep amounts as an interface's do.
+    fn config_amounts(&self) -> bool {
+        false
+    }
+    /// Storage bus: the rule replacing AE2's config filter; the inverter, void card, access and filter-on-extract still apply.
+    fn storage_rule(&self, _host: &dyn Host, _part: &PartView<'_>) -> Option<std::sync::Arc<dyn KeyRule>> {
+        None
+    }
+    /// Whether `export_steps` needs the network's contents, built only then.
+    fn wants_network(&self) -> bool {
+        false
+    }
+    /// Export bus and active formation plane: the run's steps from the part and the network's contents; None: AE2's run.
+    fn export_steps(&self, _host: &dyn Host, _part: &PartView<'_>, _network: &[(AeKey, i64)]) -> Option<Vec<ExportStep>> {
+        None
+    }
+    /// Level emitter: whether it emits, from what the network holds and whether it emitted last; None: AE2's level rule.
+    fn emits(&self, _part: &PartView<'_>, _held: i64, _was_on: bool) -> Option<bool> {
+        None
+    }
+}
+
+/// Gives a registered host of kind StorageBus, ExportBus, LevelEmitter or FormationPlane its logic. Refused for any
+/// other id or kind, and for a second, different logic; the same logic again is Ok.
+pub fn register_bus_logic(id: &'static str, logic: &'static dyn BusLogic) -> Result<(), ApiError> {
+    let kind = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == id).map(|h| h.kind);
+    match kind {
+        Some(HostKind::StorageBus | HostKind::ExportBus | HostKind::LevelEmitter | HostKind::FormationPlane) => {}
+        Some(_) => return Err(ApiError::Invalid(format!("host {id} is not a storage bus, export bus, level emitter or formation plane"))),
+        None => return Err(ApiError::Invalid(format!("{id} is not a registered host"))),
+    }
+    let mut logics = BUS_LOGICS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = logics.iter().find(|(i, _)| *i == id) {
+        if std::ptr::addr_eq(*existing, logic) {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(id.to_owned()));
+    }
+    logics.push((id, logic));
+    Ok(())
+}
+
 // ---- Storage cells (ICellHandler)
 
 /// How full a cell is, for a drive's light (CellState).
@@ -378,6 +535,10 @@ pub trait CellInventory: Send {
     fn idle_drain(&self) -> f64;
     /// Writes its changes into its item (StorageCell.persist); whether the stack changed.
     fn persist(&mut self, stack: &mut ItemStack) -> bool;
+    /// MEStorage.isPreferredStorageFor: whether the network fills this cell before the others for `key`.
+    fn is_preferred_for(&self, _key: &AeKey) -> bool {
+        false
+    }
 }
 
 /// A kind of cell item AE2 doesn't make (ICellHandler).
@@ -390,6 +551,11 @@ pub trait CellHandler: Send + Sync {
     fn status(&self, stack: &ItemStack) -> CellStatus;
     /// Its idle drain read from its item alone.
     fn idle_drain(&self, stack: &ItemStack) -> f64;
+    /// StorageCellModels.registerModel: the block-atlas sprite drawn for this cell in a drive or ME chest slot (a
+    /// 16×16 texture in AE2's drive-cell layout). Default None: AE2's `default_cell`.
+    fn drive_sprite(&self, _stack: &ItemStack) -> Option<&'static str> {
+        None
+    }
 }
 
 /// A basic storage cell of any key type, saved on its item as AE2's own cells are (BasicCellInventory over a
@@ -423,6 +589,58 @@ pub fn register_cell_handler(handler: &'static dyn CellHandler) -> Result<(), Ap
     }
     handlers.push(handler);
     Ok(())
+}
+
+// ---- Upgrading a host in place (ItemUpgrade.useOn)
+
+/// Replaces the AE2 host (or registered variant) at `pos` with `to`, keeping its data: the block, or with `side` the
+/// cable bus part on that side (0 down, 1 up, 2 north, 3 south, 4 west, 5 east). The block entity data, item slots,
+/// block-state properties `to` also has, part nbt and part slots, network node and owner stay. Refused (false, world
+/// untouched) unless `to` is registered with `register_host`, `base_of(current) == base_of(to)`, and `current != to`.
+/// Drops nothing and updates no neighbour beyond the swap.
+pub fn upgrade_host(host: &mut dyn ServerHost, pos: Pos, side: Option<usize>, to: &'static str) -> bool {
+    let Some(level) = crate::util::here(&*host) else { return false };
+    let current = match side {
+        Some(s) if s < 6 => crate::bus::part_at(&*host, level, crate::util::hosted(pos, s)),
+        Some(_) => None,
+        None => level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)),
+    };
+    let Some(current) = current else { return false };
+    if !upgrade_allowed(&current, to, side) {
+        return false;
+    }
+    match side {
+        Some(s) => crate::bus::swap_part(host, level, pos, s, to),
+        None => crate::devices::swap_block(host, level, pos, to),
+    }
+}
+
+fn upgrade_allowed(current: &str, to: &str, side: Option<usize>) -> bool {
+    if current == to || base_of(current) != base_of(to) {
+        return false;
+    }
+    let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(target) = hosts.iter().find(|h| h.id == to) else { return false };
+    let form_ok = match side {
+        Some(_) => target.kind.is_part(),
+        None => target.kind.has_block(),
+    };
+    if !form_ok {
+        return false;
+    }
+    let cur_is_term = hosts.iter().any(|h| h.id == current && h.kind == HostKind::TerminalPart);
+    let dst_is_term = target.kind == HostKind::TerminalPart;
+    cur_is_term == dst_is_term
+}
+
+/// IPartHost.selectPartLocal: the cable bus side and id of the part a click is on, else None and the clicked block's id.
+pub fn aimed_host(host: &dyn Host, click: &BlockClick<'_>) -> Option<(Option<usize>, String)> {
+    let level = crate::util::here(host)?;
+    if let Some(node) = crate::bus::aimed_node(host, level, click) {
+        return Some((Some(crate::util::host_cell(node).1), crate::bus::part_at(host, level, node)?));
+    }
+    let block = level.block(host, click.pos)?.id(host)?;
+    Some((None, block.to_owned()))
 }
 
 // ---- Crafting CPU blocks
@@ -534,6 +752,11 @@ pub(crate) fn menu_base_of(menu: &str) -> Option<(&'static str, usize)> {
         .map(|h| (h.kind.base_menu(), h.kind.slots().unwrap_or(0)))
 }
 
+/// The block a registered host's own menu opens for, so its variant's card limits apply; None for any other menu.
+pub(crate) fn block_for_menu(menu_id: &str) -> Option<&'static str> {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.menu == Some(menu_id)).map(|h| h.id)
+}
+
 /// A registered terminal part's use (bus and devices' uses and predictions); None: AE2's answer stands.
 pub(crate) fn part_use(id: &str) -> Option<PartUseFn> {
     PART_USES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, f)| *f)
@@ -624,6 +847,13 @@ pub(crate) fn cell_item_state(stack: &ItemStack) -> Option<(CellStatus, f64)> {
     handlers.iter().find(|h| h.is_cell(item)).map(|h| (h.status(stack), h.idle_drain(stack)))
 }
 
+/// A registered handler's drive sprite for `stack` (cells::cell_look); None with nothing registered.
+pub(crate) fn drive_sprite_of(stack: &ItemStack) -> Option<&'static str> {
+    let item = crate::cells::sid(stack);
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().find(|h| h.is_cell(item)).and_then(|h| h.drive_sprite(stack))
+}
+
 /// What a registered CPU block is (net::is_crafting, autocraft's storage bytes and accelerator count).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn cpu_role(block: &str) -> Option<CpuRole> {
@@ -651,6 +881,23 @@ pub(crate) fn input_face(definition: &AeKey, input: usize, key: &AeKey, default:
     exts.iter()
         .find(|e| e.item() == definition.id())
         .map_or(default, |e| e.input_face(definition, input, key, default))
+}
+
+/// A registered part's logic; None for AE2's own parts.
+#[allow(dead_code)] // Called once the core bus lanes land.
+pub(crate) fn bus_logic(block: &str) -> Option<&'static dyn BusLogic> {
+    BUS_LOGICS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == block).map(|(_, l)| *l)
+}
+
+#[allow(dead_code)] // Called once the core bus lanes land.
+pub(crate) fn part_view<'a>(block: &'a str, fields: &'a crate::util::Fields) -> PartView<'a> {
+    PartView { block, fields }
+}
+
+/// Whether `block`'s logic declares setting `key` (the server's check before it writes a setting).
+#[allow(dead_code)] // Called once the core bus lanes land.
+pub(crate) fn setting_declared(block: &str, key: &str) -> bool {
+    bus_logic(block).is_some_and(|l| l.settings().contains(&key))
 }
 
 #[cfg(test)]
@@ -702,6 +949,53 @@ mod tests {
         assert_eq!(menu_of("thost:terminal"), None);
         assert!(crate::net::is_part("thost:terminal"));
         assert!(!crate::devices::has_screen("thost:terminal"));
+    }
+
+    #[test]
+    fn pattern_access_terminal_needs_a_menu_and_has_a_flat_block() {
+        let spec = HostSpec::new("thost:ex_terminal", HostKind::PatternAccessTerminal);
+        assert!(matches!(validate_host_spec(&spec), Err(ApiError::Invalid(_))));
+        let spec = spec.with_menu("thost:ex_terminal_menu");
+        assert!(validate_host_spec(&spec).is_ok());
+        assert_eq!(record_host(spec), Ok(true));
+        assert_eq!(base_of("thost:ex_terminal"), "ae2:pattern_access_terminal");
+        assert_eq!(menu_of("thost:ex_terminal"), Some("thost:ex_terminal_menu"));
+        assert_eq!(menu_base_of("thost:ex_terminal_menu"), Some(("ae2:pattern_access_terminal", 0)));
+        assert!(spec.kind.is_part() && spec.kind.has_block());
+        assert_eq!(host_slots("thost:ex_terminal"), None);
+        assert!(matches!(register_part_use("thost:ex_terminal", |_, _, _, _| true), Err(ApiError::Invalid(_))));
+    }
+
+    #[test]
+    fn upgrades_are_refused_unless_a_registered_variant_of_the_same_base() {
+        assert_eq!(record_host(HostSpec::new("thost:up_provider", HostKind::PatternProvider { slots: 9 })), Ok(true));
+        assert_eq!(record_host(HostSpec::new("thost:up_interface", HostKind::Interface { slots: 9 })), Ok(true));
+        assert_eq!(record_host(HostSpec::new("thost:up_bus", HostKind::ImportBus)), Ok(true));
+        assert_eq!(record_host(HostSpec::new("thost:up_req_term", HostKind::TerminalPart)), Ok(true));
+        assert_eq!(
+            record_host(HostSpec::new("thost:up_pat_term", HostKind::PatternAccessTerminal).with_menu("thost:up_pat_menu")),
+            Ok(true)
+        );
+        assert!(upgrade_allowed("ae2:pattern_provider", "thost:up_provider", None));
+        assert!(upgrade_allowed("ae2:import_bus", "thost:up_bus", Some(4)));
+        assert!(upgrade_allowed("ae2:pattern_access_terminal", "thost:up_pat_term", None));
+        assert!(upgrade_allowed("ae2:pattern_access_terminal", "thost:up_pat_term", Some(1)));
+        // Form mismatch (block host on a cable-bus side, or part-only host on a block).
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:up_provider", Some(1)));
+        assert!(!upgrade_allowed("ae2:import_bus", "thost:up_bus", None));
+        // TerminalPart and PatternAccessTerminal share base_id but must not cross-upgrade.
+        assert!(!upgrade_allowed("thost:up_req_term", "thost:up_pat_term", Some(1)));
+        assert!(!upgrade_allowed("thost:up_req_term", "thost:up_pat_term", None));
+        assert!(!upgrade_allowed("ae2:pattern_access_terminal", "thost:up_req_term", Some(1)));
+        // `to` not registered.
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:unregistered", None));
+        assert!(!upgrade_allowed("ae2:pattern_provider", "ae2:pattern_provider", None));
+        // A different base.
+        assert!(!upgrade_allowed("ae2:interface", "thost:up_provider", None));
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:up_interface", None));
+        assert!(!upgrade_allowed("ae2:export_bus", "thost:up_bus", Some(4)));
+        // Already `to`.
+        assert!(!upgrade_allowed("thost:up_provider", "thost:up_provider", None));
     }
 
     #[test]
@@ -915,5 +1209,116 @@ mod tests {
         let ing = AeKey::item("minecraft:iron_ingot", "", 0, 0);
         assert_eq!(input_face(&def, 0, &ing, Direction::Up), Direction::North);
         assert_eq!(input_face(&def, 1, &ing, Direction::Up), Direction::Up);
+    }
+
+    struct TestLogic(&'static [&'static str]);
+    impl BusLogic for TestLogic {
+        fn settings(&self) -> &'static [&'static str] {
+            self.0
+        }
+    }
+
+    #[test]
+    fn empty_registry_has_no_bus_logic() {
+        assert!(bus_logic("ae2:storage_bus").is_none());
+        assert!(bus_logic("unreg:bus").is_none());
+        assert!(!setting_declared("ae2:storage_bus", "oreExp"));
+        assert!(!setting_declared("unreg:bus", "oreExp"));
+    }
+
+    #[test]
+    fn bus_kinds_stand_in_for_their_ae2_parts() {
+        let cases = [
+            (HostKind::StorageBus, "ae2:storage_bus", "ae2:storage_bus"),
+            (HostKind::LevelEmitter, "ae2:level_emitter", "ae2:level_emitter"),
+            (HostKind::FormationPlane, "ae2:formation_plane", "ae2:storage_bus"),
+        ];
+        for (i, (kind, base, menu_base)) in cases.into_iter().enumerate() {
+            let id: &'static str = ["thost:kind_storage", "thost:kind_emitter", "thost:kind_plane"][i];
+            let menu: &'static str = ["thost:kind_storage_menu", "thost:kind_emitter_menu", "thost:kind_plane_menu"][i];
+            assert!(kind.is_part() && !kind.has_block());
+            assert_eq!(kind.slots(), None);
+            let spec = HostSpec::new(id, kind).with_menu(menu);
+            assert!(validate_host_spec(&spec).is_ok());
+            assert_eq!(record_host(spec), Ok(true));
+            assert_eq!(base_of(id), base);
+            assert_eq!(menu_of(id), Some(menu));
+            assert_eq!(menu_base_of(menu), Some((menu_base, 0)));
+            assert_eq!(host_slots(id), None);
+            assert_eq!(bus_per_run(id, 32), 32);
+        }
+        assert_eq!(crate::parts::kind("thost:kind_storage"), Some(crate::parts::Kind::StorageBus));
+        assert_eq!(crate::parts::kind("thost:kind_emitter"), Some(crate::parts::Kind::LevelEmitter));
+        assert_eq!(crate::parts::kind("thost:kind_plane"), Some(crate::parts::Kind::StorageBus));
+    }
+
+    #[test]
+    fn register_bus_logic_refuses_what_it_cannot_serve() {
+        static LOGIC: TestLogic = TestLogic(&["oreExp"]);
+        static OTHER: TestLogic = TestLogic(&["modid"]);
+        assert!(matches!(register_bus_logic("thost:logic_unregistered", &LOGIC), Err(ApiError::Invalid(_))));
+        assert!(record_host(HostSpec::new("thost:logic_import", HostKind::ImportBus)).is_ok());
+        assert!(matches!(register_bus_logic("thost:logic_import", &LOGIC), Err(ApiError::Invalid(_))));
+        assert!(matches!(register_bus_logic("ae2:storage_bus", &LOGIC), Err(ApiError::Invalid(_))));
+
+        assert!(record_host(HostSpec::new("thost:logic_bus", HostKind::StorageBus)).is_ok());
+        assert_eq!(register_bus_logic("thost:logic_bus", &LOGIC), Ok(()));
+        assert_eq!(register_bus_logic("thost:logic_bus", &LOGIC), Ok(()));
+        assert!(matches!(register_bus_logic("thost:logic_bus", &OTHER), Err(ApiError::AlreadyRegistered(_))));
+        assert!(bus_logic("thost:logic_bus").is_some_and(|l| std::ptr::addr_eq(l, &LOGIC)));
+        assert!(setting_declared("thost:logic_bus", "oreExp"));
+        assert!(!setting_declared("thost:logic_bus", "modid"));
+        assert!(!setting_declared("thost:logic_import", "oreExp"));
+    }
+
+    #[test]
+    fn bus_logic_defaults_are_ae2s_answers() {
+        let logic = TestLogic(&[]);
+        let fields = crate::util::Fields::default();
+        let view = part_view("ae2:storage_bus", &fields);
+        assert!(logic.settings().is_empty());
+        assert_eq!(logic.config_cells(2), None);
+        assert!(!logic.config_amounts());
+        assert!(!logic.wants_network());
+        assert!(logic.emits(&view, 5, false).is_none());
+        struct Rule;
+        impl KeyRule for Rule {
+            fn is_empty(&self) -> bool {
+                true
+            }
+            fn allows(&self, _: &dyn Host, _: &AeKey) -> bool {
+                true
+            }
+        }
+        let key = AeKey::item("minecraft:stick", "", 0, 0);
+        assert_eq!(Rule.insert_cap(&key, 7), i64::MAX);
+        assert!(Rule.shows(&key, 7));
+    }
+
+    #[test]
+    fn part_view_reads_settings_ghosts_and_flags() {
+        use crate::util::{java, set_nbt_i64};
+        let mut fields = crate::util::Fields::default();
+        let iron = AeKey::item("minecraft:iron_ingot", "", 0, 0);
+        let mut cells = vec![None; 63];
+        cells[1] = Some((iron.clone(), 10));
+        crate::parts::set_ghosts(&mut fields.nbt, &cells);
+        fields.nbt.insert(java("x:oreExp"), mod_api::Tag::String(java("c:ingots")));
+        fields.nbt.insert(java("x:wrongType"), mod_api::Tag::Long(3));
+        set_nbt_i64(&mut fields.nbt, "schedule", 2);
+
+        let view = part_view("ae2:storage_bus", &fields);
+        assert_eq!(view.block(), "ae2:storage_bus");
+        assert_eq!(view.setting("oreExp").as_deref(), Some("c:ingots"));
+        assert_eq!(view.setting("oreExp2"), None);
+        assert_eq!(view.setting("wrongType"), None);
+        assert_eq!(view.flag("schedule"), 2);
+        assert_eq!(view.flag("fuzzy"), 0);
+        let config = view.config();
+        assert_eq!(config.len(), 18);
+        assert_eq!(config[1], Some((iron, 10)));
+        assert_eq!(config[0], None);
+        assert_eq!(view.cards("ae2:capacity_card"), 0);
+        assert_eq!(part_view("ae2:import_bus", &fields).config().len(), 1);
     }
 }

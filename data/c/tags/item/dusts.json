@@ -12,6 +12,7 @@
     {
       "id": "#c:dusts/redstone",
       "required": false
-    }
+    },
+    "advanced_ae:quantum_infused_dust"
   ]
 }

@@ -3,8 +3,15 @@
 use mod_api::{Registrar, RegistrationContext};
 
 pub(crate) mod bus;
+pub(crate) mod export_bus;
+pub(crate) mod filter;
+pub(crate) mod infinity;
 pub(crate) mod interface;
+pub(crate) mod pattern_access;
 pub(crate) mod provider;
+pub(crate) mod storage_bus;
+pub(crate) mod threshold;
+pub(crate) mod upgrades;
 
 /// Manifest namespace for ExtendedAE blocks, items, menus, and assets.
 pub const NS: &str = "extendedae";
@@ -27,12 +34,56 @@ pub const INFINITY_CELL: &str = "extendedae:infinity_cell";
 /// Part item id for the Extended Pattern Access Terminal (slice 2).
 pub const EX_PATTERN_ACCESS_PART: &str = "extendedae:ex_pattern_access_part";
 
+/// Part item id for the Tag Storage Bus (slice 3a).
+pub const TAG_STORAGE_BUS: &str = "extendedae:tag_storage_bus";
+
+/// Part item id for the Mod Storage Bus (slice 3a).
+pub const MOD_STORAGE_BUS: &str = "extendedae:mod_storage_bus";
+
+/// Part item id for the Precise Storage Bus (slice 3a).
+pub const PRECISE_STORAGE_BUS: &str = "extendedae:precise_storage_bus";
+
+/// Part item id for the Tag Export Bus (slice 3a).
+pub const TAG_EXPORT_BUS: &str = "extendedae:tag_export_bus";
+
+/// Part item id for the Mod Export Bus (slice 3a).
+pub const MOD_EXPORT_BUS: &str = "extendedae:mod_export_bus";
+
+/// Part item id for the Precise Export Bus (slice 3a).
+pub const PRECISE_EXPORT_BUS: &str = "extendedae:precise_export_bus";
+
+/// Part item id for the Threshold Export Bus (slice 3a).
+pub const THRESHOLD_EXPORT_BUS: &str = "extendedae:threshold_export_bus";
+
+/// Part item id for the Threshold Level Emitter (slice 3a).
+pub const THRESHOLD_LEVEL_EMITTER: &str = "extendedae:threshold_level_emitter";
+
+/// Part item id for the Active Formation Plane (slice 3a).
+pub const ACTIVE_FORMATION_PLANE: &str = "extendedae:active_formation_plane";
+
 /// Every canonical id the port plans to register, grouped by slice.
 #[cfg(test)]
 const SLICE_IDS: [&[&str]; 3] = [
     &[EX_PATTERN_PROVIDER_BLOCK, EX_INTERFACE_BLOCK, EX_IMPORT_BUS_PART, EX_EXPORT_BUS_PART],
-    &[INFINITY_CELL, EX_PATTERN_ACCESS_PART],
-    &[],
+    &[
+        INFINITY_CELL,
+        EX_PATTERN_ACCESS_PART,
+        upgrades::PATTERN_PROVIDER_UPGRADE,
+        upgrades::INTERFACE_UPGRADE,
+        upgrades::IO_BUS_UPGRADE,
+        upgrades::PATTERN_TERMINAL_UPGRADE,
+    ],
+    &[
+        TAG_STORAGE_BUS,
+        MOD_STORAGE_BUS,
+        PRECISE_STORAGE_BUS,
+        TAG_EXPORT_BUS,
+        MOD_EXPORT_BUS,
+        PRECISE_EXPORT_BUS,
+        THRESHOLD_EXPORT_BUS,
+        THRESHOLD_LEVEL_EMITTER,
+        ACTIVE_FORMATION_PLANE,
+    ],
 ];
 
 /// Format a namespaced identifier under `extendedae`.
@@ -53,9 +104,27 @@ fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
     bus::register(r, cx);
 }
 
-fn register_slice2(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    infinity::register(r, cx);
+    pattern_access::register(r, cx);
+    upgrades::register(r, cx);
+}
 
-fn register_slice3(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+pub(crate) fn client_forget() {
+    pattern_access::client_forget();
+    filter::forget();
+}
+
+/// Drops the server-side caches that depend on the loaded world and tags.
+pub(crate) fn forget_all() {
+    filter::forget();
+}
+
+fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    storage_bus::register(r, cx);
+    export_bus::register(r, cx);
+    threshold::register(r, cx);
+}
 
 #[cfg(test)]
 mod tests {
@@ -70,6 +139,19 @@ mod tests {
         assert_eq!(id("ex_export_bus_part"), EX_EXPORT_BUS_PART);
         assert_eq!(id("infinity_cell"), INFINITY_CELL);
         assert_eq!(id("ex_pattern_access_part"), EX_PATTERN_ACCESS_PART);
+        assert_eq!(id("pattern_provider_upgrade"), upgrades::PATTERN_PROVIDER_UPGRADE);
+        assert_eq!(id("interface_upgrade"), upgrades::INTERFACE_UPGRADE);
+        assert_eq!(id("io_bus_upgrade"), upgrades::IO_BUS_UPGRADE);
+        assert_eq!(id("pattern_terminal_upgrade"), upgrades::PATTERN_TERMINAL_UPGRADE);
+        assert_eq!(id("tag_storage_bus"), TAG_STORAGE_BUS);
+        assert_eq!(id("mod_storage_bus"), MOD_STORAGE_BUS);
+        assert_eq!(id("precise_storage_bus"), PRECISE_STORAGE_BUS);
+        assert_eq!(id("tag_export_bus"), TAG_EXPORT_BUS);
+        assert_eq!(id("mod_export_bus"), MOD_EXPORT_BUS);
+        assert_eq!(id("precise_export_bus"), PRECISE_EXPORT_BUS);
+        assert_eq!(id("threshold_export_bus"), THRESHOLD_EXPORT_BUS);
+        assert_eq!(id("threshold_level_emitter"), THRESHOLD_LEVEL_EMITTER);
+        assert_eq!(id("active_formation_plane"), ACTIVE_FORMATION_PLANE);
         assert!(crate::api::api_version().0 >= 1);
     }
 

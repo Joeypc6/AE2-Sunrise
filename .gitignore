@@ -1,2 +1,4 @@
 /target
 /.sunrise*
+/docs/evidence/
+/docs/addons/*/evidence/

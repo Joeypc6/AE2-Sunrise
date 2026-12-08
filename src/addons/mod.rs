@@ -18,7 +18,7 @@ const ADDONS: &[(&str, Register)] = &[
 ];
 
 /// The addons this release registers; each addon's ship commit adds its id.
-pub const RELEASED: &[&str] = &["merequester", "extendedae"];
+pub const RELEASED: &[&str] = &["merequester", "extendedae", "advanced_ae"];
 
 /// Called last in AE2's `register` hook; an addon not in `RELEASED` registers nothing.
 pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -31,10 +31,19 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
 
 pub(crate) fn forget_all() {
     merequester::forget_all();
+    extendedae::forget_all();
+    advanced_ae::forget_all();
+}
+
+/// Loaded tags changed (`/reload`): drops the addon caches that read them.
+pub(crate) fn tags_reloaded() {
+    extendedae::filter::forget();
 }
 
 pub(crate) fn client_forget() {
     merequester::client_forget();
+    extendedae::client_forget();
+    advanced_ae::client_forget();
 }
 
 #[cfg(test)]

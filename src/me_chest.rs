@@ -148,7 +148,7 @@ pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     let Some(Tag::List(cells)) = event.entity.nbt().get(&java("cells")) else { return };
     let Some(Tag::String(look)) = cells.first() else { return };
     let look = look.to_string_lossy();
-    let Some((model, state)) = look.split_once(':') else { return };
+    let Some((sprite, state)) = crate::cells::look_sprite(&look) else { return };
     let Some(level) = host.level(host.dimension()) else { return };
     let facing = level.block_property(host, event.pos, "facing").map(str::to_owned).unwrap_or_else(|| "north".to_owned());
     let spin: f32 = level.block_property(host, event.pos, "spin").map(str::to_owned).and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -166,10 +166,9 @@ pub(crate) fn chest_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitE
     draw.rotate_about([0.0, 0.0, 1.0], -90.0 * spin, c);
     // The front's cell opening, 5.5 to 10.5 across and 4 to 6 up, a plate a fifth of a texel before the face.
     let (x0, y0) = (5.5_f32, 4.0_f32);
-    let sprite = format!("ae2:block/drive/cells/{model}");
     let face = |uv: [f32; 4]| Some(CubeFace::new(sprite.as_str()).with_uv(uv));
     draw.cube([x0, y0, -0.2], [x0 + 5.0, y0 + 2.0, 0.0], [face([0.0, 4.0, 5.0, 6.0]), face([0.0, 0.0, 5.0, 2.0]), face([0.0, 2.0, 5.0, 4.0]), None, None, None], 0xFFFF_FFFF);
-    let light = crate::cells::STATUS_COLORS[state.parse::<usize>().unwrap_or(0).min(4)];
+    let light = crate::cells::STATUS_COLORS[state.min(4)];
     if light != 0 {
         draw.cube([x0 + 4.0, y0 + 0.5, -0.3], [x0 + 5.0, y0 + 1.5, -0.2], [None, None, face([5.0, 2.0, 6.0, 3.0]), None, None, None], 0xFF00_0000 | light);
     }

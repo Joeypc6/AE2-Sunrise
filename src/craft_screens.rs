@@ -266,6 +266,9 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
         own_background: true,
         ..MenuScreenLayout::default()
     };
+    if let Some(part) = crate::api::menu::part_screen(block) {
+        return Some((part.layout)());
+    }
     if is_provider(block) {
         // pattern_provider.json: patterns in a row at 8, 45; the return inventory at 8, 97; the inventory at 131.
         let slots = (0..9).map(|i| Some([8.0 + 18.0 * i as f32, 45.0])).chain((0..9).map(|i| Some([8.0 + 18.0 * i as f32, 97.0]))).collect();
@@ -295,6 +298,11 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
 }
 
 pub(crate) fn screen_draw(host: &dyn ClientHost, block: &str, data: &[i32], d: &mut dyn DrawContext, o: [f32; 2]) -> bool {
+    if let Some(part) = crate::api::menu::part_screen(block) {
+        store_screen_data(data);
+        (part.draw)(host, d, o);
+        return true;
+    }
     if is_provider(block) {
         spr(d, "ae2:gui/pattern_provider", o, [0.0, 0.0], [0.0, 0.0, 176.0, 213.0]);
         d.text(&tr(host, "gui.ae2.PatternProvider", "ME Pattern Provider"), [o[0] + 8.0, o[1] + 6.0], TEXT, false);
@@ -344,7 +352,11 @@ pub(crate) fn screen_draw(host: &dyn ClientHost, block: &str, data: &[i32], d: &
     false
 }
 
-pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, _data: &[i32], at: [f32; 2], _right: bool) -> Option<Option<i32>> {
+pub(crate) fn screen_click(host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], _right: bool) -> Option<Option<i32>> {
+    if let Some(part) = crate::api::menu::part_screen(block) {
+        store_screen_data(data);
+        return (part.click)(host, at, _right);
+    }
     if is_provider(block) {
         if inside(at, [PP_TOOLBAR[0][0], PP_TOOLBAR[0][1], 16.0, 16.0]) {
             return Some(Some(PP_BLOCKING));
@@ -389,6 +401,9 @@ fn mode_lines(host: &dyn ClientHost, mode: u8) -> Vec<String> {
 }
 
 pub(crate) fn screen_tooltip(host: &dyn ClientHost, block: &str, at: [f32; 2], lines: &mut Vec<String>) -> bool {
+    if let Some(part) = crate::api::menu::part_screen(block) {
+        return (part.tooltip)(host, at, lines);
+    }
     if is_provider(block) && inside(at, [PP_TOOLBAR[0][0], PP_TOOLBAR[0][1], 16.0, 16.0]) {
         lines.push(tr(host, "gui.tooltips.ae2.InterfaceBlockingMode", "Blocking Mode"));
         lines.push("§7Do not push new inputs while a machine still holds a pattern's input".to_owned());
@@ -564,6 +579,12 @@ pub(crate) fn pressed(host: &mut dyn ClientHost, screen: &ScreenView<'_>, button
             return true;
         }
         return false;
+    }
+    if button == 2
+        && let Some(id) = crate::api::menu::dispatch_screen_middle(host, screen)
+    {
+        crate::screens::queue_button(id);
+        return true;
     }
     // The amount dialog takes every press, including when it covers the menu.
     if let Some((rect, _)) = crate::encoder::dialog_frame(screen, crate::screens::gui()) {
@@ -1183,6 +1204,19 @@ pub(crate) fn closing() {
     });
 }
 
+static SCREEN_DATA: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// The open part screen's menu data slots as last drawn.
+pub(crate) fn screen_data() -> Vec<i32> {
+    SCREEN_DATA.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn store_screen_data(data: &[i32]) {
+    let mut g = SCREEN_DATA.lock().unwrap_or_else(|e| e.into_inner());
+    g.clear();
+    g.extend_from_slice(data);
+}
+
 /// A message for the server on the next client tick (`ae2:craft`).
 pub(crate) fn send(message: String) {
     with(|c| c.outgoing.push(message));
@@ -1568,6 +1602,14 @@ pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_data_is_the_last_draws_slots() {
+        store_screen_data(&[1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(screen_data(), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        store_screen_data(&[7, 0, 0, 0, 1]);
+        assert_eq!(screen_data(), [7, 0, 0, 0, 1]);
+    }
 
     #[test]
     fn entry_texts() {

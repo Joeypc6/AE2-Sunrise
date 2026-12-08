@@ -111,7 +111,7 @@ use mod_api::*;
 pub(crate) struct Mod;
 
 /// Every payload registrar's version: bump it when any payload grammar, menu `extra` or `ModMenuOpen.data` changes.
-pub const PROTOCOL: &str = "ae2-mr2-1";
+pub const PROTOCOL: &str = "ae2-eae2-1";
 
 /// The item tint source of the storage cells' status light (BasicStorageCell's item colour, index 1).
 const CELL_TINT: &str = "ae2:cell_status";
@@ -304,7 +304,7 @@ impl Mod {
                 menu: Some("ae2:molecular_assembler".to_owned()),
             });
         }
-        if block == "ae2:pattern_access_terminal" {
+        if autocraft::is_access_terminal(block) {
             return Some(ModContainer {
                 slots: 1,
                 faces: std::array::from_fn(|_| Vec::new()),
@@ -313,7 +313,7 @@ impl Mod {
                 inputs: (0..1).collect(),
                 outputs: (0..1).collect(),
                 insert_rules: Vec::new(),
-                menu: Some("ae2:pattern_access_terminal".to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:pattern_access_terminal").to_owned()),
             });
         }
         if net::is_crafting(block) {
@@ -580,6 +580,7 @@ impl Hooks for Mod {
     /// A `/reload`: the meteorites' biome table is built again on the overworld's next tick.
     fn tags_updated(&self, _context: &dyn ReloadContext, event: &mut TagsUpdatedEvent) {
         tool_cells::STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+        addons::tags_reloaded();
         if matches!(event.cause, TagsUpdateCause::ServerDataLoad { reload: true }) {
             meteor::tags_reloaded();
         }
@@ -655,6 +656,7 @@ impl Hooks for Mod {
             bus::draw_placement_preview(host, event.draw);
             // [blocks] The spatial anchors' overlay.
             anchor::draw_overlay(host, event.draw);
+            api::menu::dispatch_world_overlays(host, event.draw);
         }
         // After the span: the timing's own log line isn't AE2's frame.
         crate::perf::frame();
@@ -765,6 +767,7 @@ impl Hooks for Mod {
         bus::forget_all();
         storage::forget_all();
         parts::forget_all();
+        planes::forget_all();
         autocraft::forget_all();
         world::forget_all();
         generators::forget_all();
@@ -984,7 +987,11 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if access_term::dragged(host, event.screen) || screens::dragged(event.screen) { Flow::Cancel } else { Flow::Continue }
+        if access_term::dragged(host, event.screen) || screens::dragged(event.screen) || api::menu::dispatch_screen_drag(host, event.screen) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
     fn screen_mouse_button_released_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseButtonReleasedPreEvent<'_>) -> Flow {
@@ -994,6 +1001,7 @@ impl Hooks for Mod {
         screens::released();
         access_term::released();
         encoder::released();
+        api::menu::dispatch_screen_release();
         Flow::Continue
     }
 
@@ -1074,6 +1082,13 @@ impl Hooks for Mod {
         term_ui::closing();
         part_screens::closing();
         screens::panels_clear();
+    }
+
+    /// The addons' world fluid models (api::fluids).
+    fn register_fluid_models(&self, _context: &RegistrationContext, event: &mut RegisterFluidModelsEvent<'_>) {
+        for model in crate::api::fluids::fluid_models() {
+            event.register(model);
+        }
     }
 
     /// CellState.getStateColor on the cell's light (StorageCellItem's colour handler).

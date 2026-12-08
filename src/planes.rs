@@ -36,7 +36,8 @@ pub(crate) fn placed(host: &mut dyn ServerHost, event: &EntityPlaceEvent) {
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     let block = crate::net::block_id(&*host, level, pos);
     // The spatial IO port keeps its placer too: the plots it fills name it as their owner (SpatialStoragePlot.owner).
-    if block != "ae2:annihilation_plane" && block != "ae2:formation_plane" && block != "ae2:spatial_io_port" {
+    let base = crate::api::hosts::base_of(&block);
+    if base != "ae2:annihilation_plane" && base != "ae2:formation_plane" && base != "ae2:spatial_io_port" {
         return;
     }
     let owner = placer.uuid(host);
@@ -238,6 +239,75 @@ fn unbreakable(host: &dyn Host, block: &str) -> bool {
     }
     // (`ae2:blacklisted/annihilation_plane` is empty in AE2; the fork's Host has no block tag test by name.)
     let _ = host;
+    false
+}
+
+/// The rate (ticks between runs) and due tick of each active formation plane.
+type PlaneRates = std::collections::HashMap<(&'static str, Pos), (u64, u64)>;
+static PLANE_RATES: std::sync::LazyLock<std::sync::Mutex<PlaneRates>> = std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn forget_all() {
+    PLANE_RATES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// An active formation plane's tick: its rate runs 5 to 60 ticks as an export bus's (2 faster after a run that placed
+/// something, 1 slower otherwise, the slowest while inactive). The ticks to wait before its next call, None when it
+/// has no work (inactive).
+#[allow(dead_code)] // Called by parts::tick once the bus lane lands.
+pub(crate) fn active_plane_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields, active: bool) -> Option<u32> {
+    let (fastest, slowest) = (5u64, 60u64);
+    let dim = host.dimension();
+    let now = crate::net::with_net(dim, |n| n.tick);
+    if !active {
+        PLANE_RATES.lock().unwrap_or_else(|e| e.into_inner()).insert((dim, pos), (slowest, now + slowest));
+        return None;
+    }
+    let (rate, due) = *PLANE_RATES.lock().unwrap_or_else(|e| e.into_inner()).entry((dim, pos)).or_insert(((fastest + slowest) / 2, now));
+    if now < due {
+        return Some((due - now - 1) as u32);
+    }
+    let slower = (rate + 1).min(slowest);
+    let placed = place_from_network(host, pos, block, fields);
+    let next = if placed { rate.saturating_sub(2).max(fastest) } else { slower };
+    PLANE_RATES.lock().unwrap_or_else(|e| e.into_inner()).insert((dim, pos), (next, now + next));
+    Some((next - 1) as u32)
+}
+
+/// What an active plane takes from the network for `key`: one unit in place mode, else a run's operations at its speed.
+fn run_amount(key: &crate::core::AeKey, drop_items: bool, speed: usize) -> i64 {
+    if drop_items { [1i64, 8, 32, 64, 96][speed.min(4)] * key.key_type().amount_per_operation().max(1) } else { key.key_type().amount_per_unit().max(1) }
+}
+
+/// One run of an active plane: the first of its logic's steps the network can give and the block in front takes.
+fn place_from_network(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &Fields) -> bool {
+    let Some(logic) = crate::api::hosts::bus_logic(block) else { return false };
+    let Some(level) = here(&*host) else { return false };
+    let dim = host.dimension();
+    let Some(mut f) = formation_at(&*host, level, dim, pos) else { return false };
+    // Place Block on: only into air, as `Formation::open`.
+    if !f.drop_items && !f.open {
+        return false;
+    }
+    let scope = Scope::Grid(pos);
+    let net = if logic.wants_network() { crate::storage::contents(host, scope, None) } else { Vec::new() };
+    let view = crate::api::hosts::part_view(block, fields);
+    let Some(steps) = logic.export_steps(&*host, &view, &net) else { return false };
+    let speed = view.cards("ae2:speed_card").min(4);
+    for step in steps {
+        let crate::api::hosts::ExportStep::Key(key) = step else { continue };
+        let got = crate::storage::extract(host, scope, None, &key, run_amount(&key, f.drop_items, speed));
+        if got <= 0 {
+            continue;
+        }
+        let taken = f.insert(&key, got, Actionable::Modulate);
+        if got > taken {
+            crate::storage::insert(host, scope, None, &key, got - taken);
+        }
+        if taken > 0 {
+            close_formation(host, f);
+            return true;
+        }
+    }
     false
 }
 
@@ -446,27 +516,29 @@ impl MeStorage for Formation {
 /// The grid's active formation planes, as storages (with their priority).
 pub(crate) fn open_formations(host: &mut dyn ServerHost, dim: &'static str, devices: &[(Pos, String)]) -> Vec<(i32, Formation)> {
     let Some(level) = here(&*host) else { return Vec::new() };
-    let mut out = Vec::new();
-    for (pos, block) in devices {
-        if block != "ae2:formation_plane" || !crate::net::device_state(dim, *pos).2 {
-            continue;
-        }
-        let (filter, priority) = crate::parts::filter_of(dim, *pos).unwrap_or_default();
-        let f = facing_dir(crate::bus::prop(&*host, level, *pos, "facing").as_deref());
-        let target = add(real(*pos), f);
-        let open = level.block_state(&*host, target).and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
-        // countEntitesAround: every entity in the block's box grown by 8.
-        let lo = [f64::from(target[0]) - 8.0, f64::from(target[1]) - 8.0, f64::from(target[2]) - 8.0];
-        let around = level.entities_in_owned(&*host, lo, [lo[0] + 17.0, lo[1] + 17.0, lo[2] + 17.0]).unwrap_or_default().len();
-        let can_throw = (around as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
-        let refused = refused_at(&*host, level, dim, *pos, target);
-        let nbt = crate::bus::nbt_at(&*host, level, *pos);
-        let drop_items = nbt.as_ref().is_some_and(|n| nbt_i64(n, "drop_items") != 0);
-        let owner = owner_of(nbt.as_ref());
-        let pending = is_pending(dim, *pos);
-        out.push((priority, Formation { pos: *pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new(), owner, pending }));
+    // Raw id on purpose: an active formation plane is no storage (upstream's has no IStorageProvider), so only AE2's own plane is mounted.
+    devices.iter().filter(|(_, block)| block == "ae2:formation_plane").filter_map(|(pos, _)| Some((crate::parts::filter_of(dim, *pos).unwrap_or_default().1, formation_at(&*host, level, dim, *pos)?))).collect()
+}
+
+/// The formation plane at `pos` as a storage; None while it is off.
+fn formation_at(host: &dyn Host, level: LevelRef, dim: &'static str, pos: Pos) -> Option<Formation> {
+    if !crate::net::device_state(dim, pos).2 {
+        return None;
     }
-    out
+    let filter = crate::parts::filter_of(dim, pos).unwrap_or_default().0;
+    let f = facing_dir(crate::bus::prop(host, level, pos, "facing").as_deref());
+    let target = add(real(pos), f);
+    let open = level.block_state(host, target).and_then(|st| host.block_states().replaceable(st)).unwrap_or(false);
+    // countEntitesAround: every entity in the block's box grown by 8.
+    let lo = [f64::from(target[0]) - 8.0, f64::from(target[1]) - 8.0, f64::from(target[2]) - 8.0];
+    let around = level.entities_in_owned(host, lo, [lo[0] + 17.0, lo[1] + 17.0, lo[2] + 17.0]).unwrap_or_default().len();
+    let can_throw = (around as i64) < i64::from(crate::config::config().formation_plane_entity_limit);
+    let refused = refused_at(host, level, dim, pos, target);
+    let nbt = crate::bus::nbt_at(host, level, pos);
+    let drop_items = nbt.as_ref().is_some_and(|n| nbt_i64(n, "drop_items") != 0);
+    let owner = owner_of(nbt.as_ref());
+    let pending = is_pending(dim, pos);
+    Some(Formation { pos, target, open, refused, filter, can_throw, drop_items, placed: None, used: None, thrown: Vec::new(), owner, pending })
 }
 
 /// The items each plane's use refused, with the block state in front they were refused at.
@@ -1030,6 +1102,32 @@ mod tests {
         let mut f = formation(pos);
         f.pending = true;
         assert_eq!(net(f).insert(&seeds(), 8, Actionable::Simulate), 0);
+    }
+
+    /// An active plane in place mode takes one unit of a step's key and places one block, leaving nothing to put back;
+    /// with Place Block off it takes a run's operations at its speed.
+    #[test]
+    fn an_active_plane_places_one_block_and_returns_none() {
+        let cobble = AeKey::item("minecraft:cobblestone", "", 0, 0);
+        assert_eq!(run_amount(&cobble, false, 4), 1);
+        let got = run_amount(&cobble, false, 0);
+        let mut f = formation([0, 64, 0]);
+        let taken = f.insert(&cobble, got, Actionable::Modulate);
+        assert_eq!((taken, got - taken), (1, 0));
+        assert_eq!(f.used, Some(cobble.clone()));
+        assert_eq!(run_amount(&cobble, true, 0), 1);
+        assert_eq!(run_amount(&cobble, true, 3), 64);
+        assert_eq!(run_amount(&AeKey::fluid("minecraft:water", ""), false, 2), 1000);
+    }
+
+    /// An active plane whose block in front can't be replaced takes nothing.
+    #[test]
+    fn a_blocked_active_plane_takes_nothing() {
+        let cobble = AeKey::item("minecraft:cobblestone", "", 0, 0);
+        let mut f = formation([0, 64, 0]);
+        f.open = false;
+        assert_eq!(f.insert(&cobble, 1, Actionable::Modulate), 0);
+        assert_eq!(f.used, None);
     }
 
     /// A plane with a use waiting is pending until its level's tick takes it.
