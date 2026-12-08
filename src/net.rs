@@ -707,6 +707,26 @@ pub(crate) fn grid_power(dim: &'static str, pos: Pos) -> Option<(f64, f64)> {
     Some((e + re, cap + rcap))
 }
 
+/// IEnergyService.getIdlePowerUsage: the AE a tick the grid at `pos` draws idle (its nodes' and channels'), with its
+/// power group's other grids and its parts in other levels. None off a grid.
+pub(crate) fn grid_idle(dim: &'static str, pos: Pos) -> Option<f64> {
+    let (own, links) = with_net(dim, |n| {
+        let g = n.grids.get(*n.grid_of.get(&pos)?)?;
+        let members = group(&n.grids, g);
+        let own: f64 = members.iter().map(|m| m.idle + m.channel_drain).sum();
+        Some((own, members.iter().flat_map(|m| m.xlinks.iter().copied()).collect::<Vec<_>>()))
+    })?;
+    let remote: f64 = remote_roots(&links)
+        .iter()
+        .map(|(d, root)| {
+            with_net(d, |n| {
+                n.grids.iter().find(|g| g.power_root() == Some(*root)).map_or(0.0, |g| group(&n.grids, g).iter().map(|m| m.idle + m.channel_drain).sum::<f64>())
+            })
+        })
+        .sum();
+    Some(own + remote)
+}
+
 /// AE a generator or acceptor at `pos` adds to its grid, as far as there is room: how much went in.
 pub(crate) fn inject_power(dim: &'static str, pos: Pos, ae: f64) -> f64 {
     let (went, links) = with_net(dim, |n| {
@@ -1933,5 +1953,47 @@ mod cell_look_tests {
         assert_eq!(cell_reading(false, Some((0.0, 200_000.0)), Some((200_000.0, 200_000.0))), Some((200_000.0, 200_000.0)));
         assert_eq!(storage_level(Some(1.0)), 4);
         assert_eq!(storage_level(None), 0);
+    }
+}
+
+#[cfg(test)]
+mod grid_idle_tests {
+    use super::*;
+
+    fn grid(nodes: &[Pos], idle: f64, channel_drain: f64) -> GridInfo {
+        GridInfo { nodes: nodes.iter().copied().collect(), idle, channel_drain, ..Default::default() }
+    }
+
+    #[test]
+    fn idle_is_the_grids_draw_and_none_off_a_grid() {
+        const DIM: &str = "aae1:idle_single";
+        let (a, b, off) = ([0, 64, 0], [1, 64, 0], [9, 64, 9]);
+        with_net(DIM, |n| {
+            *n = LevelNet::default();
+            n.grid_of = [(a, 0), (b, 0)].into_iter().collect();
+            n.grids = vec![grid(&[a, b], 1.0 + 2.0, 0.0)];
+        });
+        assert_eq!(grid_idle(DIM, a), Some(3.0));
+        assert_eq!(grid_idle(DIM, b), Some(3.0));
+        assert_eq!(grid_idle(DIM, off), None);
+        with_net(DIM, |n| n.grids[0].channel_drain = 0.25);
+        assert_eq!(grid_idle(DIM, a), Some(3.25), "channel draw counts, as EnergyService.getIdlePowerUsage");
+        with_net(DIM, |n| *n = LevelNet::default());
+    }
+
+    #[test]
+    fn idle_adds_the_power_groups_other_grids() {
+        const DIM: &str = "aae1:idle_group";
+        let (a, b) = ([0, 64, 0], [5, 64, 0]);
+        with_net(DIM, |n| {
+            *n = LevelNet::default();
+            n.grid_of = [(a, 0), (b, 1)].into_iter().collect();
+            let mut second = grid(&[b], 2.0, 0.0);
+            second.power_group = Some(a);
+            n.grids = vec![grid(&[a], 1.0, 0.0), second];
+        });
+        assert_eq!(grid_idle(DIM, a), Some(3.0));
+        assert_eq!(grid_idle(DIM, b), Some(3.0));
+        with_net(DIM, |n| *n = LevelNet::default());
     }
 }

@@ -333,3 +333,20 @@ With nothing registered AE2 behaves as before.
 - `PROTOCOL` is `ae2-mr2-1`.
 - In-fork only (`pub(crate)`): `device::custom_name_of`, the block entity NBT's anvil name
   (`appeng.blockentity.AEBaseBlockEntity.hasCustomName`).
+
+## 10. Amendment aae1 (API 1.2)
+
+Additions for AdvancedAE's Reaction Chamber (`docs/addons/advanced_ae/slices/aae1.md` §2.1). `API_VERSION` is
+`(1, 2)`. With nothing registered AE2 behaves as before.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `storage` | `ae_per_fe` | `appeng.core.AEConfig.getPowerRatios` (one FE's worth in AE) |
+| `storage` | `power_usage_multiplier` | `appeng.api.config.PowerMultiplier.CONFIG` (`AEConfig` `PowerRatios.UsageMultiplier`) |
+| `storage` | `idle_power` | `appeng.api.networking.energy.IEnergyService.getIdlePowerUsage` |
+
+- `ae_per_fe` is `PowerRatios.TechReborn`, the ratio Sunrise's FE faces use. Its default is 2.0.
+- `power_usage_multiplier` multiplies every AE a machine asks for. Its default is 1.0.
+- `idle_power` is the AE a tick the grid at the position draws idle (its nodes and its channels), its power group's
+  other grids and its parts in other levels included, as of the last rebuild. It is raw (the multiplier is not
+  applied), as AE2's is. None off a grid.
