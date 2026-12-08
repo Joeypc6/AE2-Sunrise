@@ -291,7 +291,7 @@ impl Mod {
                 menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:pattern_provider").to_owned()),
             });
         }
-        if block == "ae2:molecular_assembler" {
+        if crate::api::hosts::base_of(block) == "ae2:molecular_assembler" {
             // The pattern slot, five acceleration cards, the grid and the output (shown only: crafts are worked out).
             return Some(ModContainer {
                 slots: 16,
@@ -339,8 +339,9 @@ impl Mod {
                 menu: Some("ae2:spatial_io_port".to_owned()),
             });
         }
-        let slots = match block {
-            "ae2:drive" => 10,
+        let drive = crate::api::hosts::base_of(block) == "ae2:drive";
+        let slots = match crate::api::hosts::base_of(block) {
+            "ae2:drive" => crate::api::hosts::drive_slots(block) as usize,
             "ae2:chest" => 1,
             "ae2:terminal" => 1 + storage::VIEW_CELLS,
             "ae2:crafting_terminal" => 11 + storage::VIEW_CELLS,
@@ -352,7 +353,7 @@ impl Mod {
             // The drive's cells face every side, as Java's AEBaseInvBlockEntity.getExposedInventoryForSide gives its
             // whole internal inventory (DriveBlockEntity's CellValidInventoryFilter: cells only, `can_place_item`).
             // The ME chest's sides are its own ITEMS provider (`me_chest`); terminals show no inventory.
-            faces: std::array::from_fn(|_| if block == "ae2:drive" { (0..slots).collect() } else { Vec::new() }),
+            faces: std::array::from_fn(|_| if drive { (0..slots).collect() } else { Vec::new() }),
             // Main's Container.canPlaceItem / canTakeItem read these: the menu's clicks need every slot; with no
             // faces, hoppers and pipes still reach none.
             inputs: (0..slots).collect(),

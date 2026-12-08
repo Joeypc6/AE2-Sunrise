@@ -59,11 +59,11 @@ pub(crate) fn is_terminal(block: &str) -> bool {
 }
 
 pub(crate) fn is_holder(block: &str) -> bool {
-    matches!(block, "ae2:drive" | "ae2:chest")
+    matches!(crate::api::hosts::base_of(block), "ae2:drive" | "ae2:chest")
 }
 
 pub(crate) fn holder_slots(block: &str) -> u32 {
-    if block == "ae2:drive" { 10 } else { 1 }
+    if crate::api::hosts::base_of(block) == "ae2:drive" { crate::api::hosts::drive_slots(block) } else { 1 }
 }
 
 // ---- A mounted cell
@@ -1780,7 +1780,7 @@ pub(crate) fn view_cell_range(block: &str) -> Option<std::ops::Range<usize>> {
 /// Which cell kinds an item slot takes (`menu_slot_rules`, no host there: the ids are mapped once by then).
 pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: &mut bool, max_stack: &mut u32) {
     let id = sid(stack);
-    match menu {
+    match crate::api::hosts::menu_base_of(menu).map_or(menu, |(base, _)| base) {
         "ae2:drive" | "ae2:chest" => {
             *may_place = is_cell_item(id);
             *max_stack = 1;

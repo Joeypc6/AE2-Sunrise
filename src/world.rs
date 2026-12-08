@@ -170,7 +170,7 @@ pub(crate) fn ingredient_ids(host: &dyn Host, v: &mod_api::serde_json::Value) ->
 }
 
 /// ChargerRecipes: what the charger makes of an item (data `ae2:charger` recipes, upstream's three as a fallback).
-fn charger_result(host: &dyn Host, item: &str) -> Option<String> {
+pub(crate) fn charger_result(host: &dyn Host, item: &str) -> Option<String> {
     for r in host.recipes_of_type("ae2:charger").iter() {
         let Some(ing) = r.json.get("ingredient") else { continue };
         let fits = ingredient_ids(host, ing).contains(item);
