@@ -377,12 +377,15 @@ before.
 | `hosts` | `pattern_tooltip`, `register_pattern_look` | `appeng.crafting.pattern.EncodedPatternItem.appendHoverText`, `EncodedPatternBakedModel` |
 | `hosts` | `PatternExtension::reencode` (defaulted) | `appeng.menu.me.items.PatternEncodingTermMenu.encodeProcessingPattern` |
 | `menu` | `PROVIDER_FILTERED_IMPORT` | AdvancedAE `AAESettings.FILTERED_IMPORT` |
+| `menu` | `client_screen_data` | `AbstractContainerMenu.dataSlots` as the screen reads them (`MenuScreens`, client side) |
 
 - Only a provider registered `with_advanced_logic` asks `PatternExtension::input_face`. AE2's providers and other
   variants push an extension's pattern as a plain processing pattern. This replaces §3.5's "every provider asks".
 - An advanced provider tries the pattern's faces first and, if an input is refused there, puts all inputs into the
   touching face of the same machine. Leftovers keep their face; a face with no handler gets the touching face.
 - A saved send-list line is `<n> <key>`, followed by the face's name only when it is not the touching face.
+- `menu::client_screen_data() -> Vec<i32>` returns the open part or host screen's menu data slots as last drawn (a
+  provider's Filtered Import is slot 4). Client side; it keeps the last draw's slots after the screen closes.
 - Filtered Import covers item returns. Fluid return tanks are not filtered: the SDK has no tank admission hook.
 - AE2 adds its pattern tooltip lines to its own patterns only. An extension's item draws its own, with
   `pattern_tooltip` for AE2's lines.

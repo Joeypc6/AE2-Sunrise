@@ -71,35 +71,21 @@ pub(crate) fn send_tanks(host: &mut dyn mod_api::ServerHost, player: u128, input
 
 // ---- Slice 3 (the allows go once the aae3 lanes use these)
 
-#[allow(dead_code)]
 pub(crate) const SMALL_PROVIDER: &str = super::ADV_PATTERN_PROVIDER_BLOCK;
-#[allow(dead_code)]
 pub(crate) const PROVIDER: &str = super::ADV_EX_PATTERN_PROVIDER_BLOCK;
-#[allow(dead_code)]
 pub(crate) const SMALL_PROVIDER_PART: &str = super::ADV_PATTERN_PROVIDER_PART;
-#[allow(dead_code)]
 pub(crate) const PROVIDER_UPGRADE: &str = super::ADV_PATTERN_PROVIDER_UPGRADE;
-#[allow(dead_code)]
 pub(crate) const CAPACITY_UPGRADE: &str = super::ADV_PATTERN_PROVIDER_CAPACITY_UPGRADE;
-#[allow(dead_code)]
 pub(crate) const ADV_PATTERN: &str = super::ADV_PROCESSING_PATTERN;
-#[allow(dead_code)]
 pub(crate) const ENCODER: &str = super::ADV_PATTERN_ENCODER;
-#[allow(dead_code)]
 pub(crate) const SMALL_PROVIDER_MENU: &str = "advanced_ae:small_adv_pattern_provider";
-#[allow(dead_code)]
 pub(crate) const PROVIDER_MENU: &str = "advanced_ae:adv_pattern_provider";
-#[allow(dead_code)]
 pub(crate) const PART_MENU: &str = "advanced_ae:small_adv_pattern_provider_part";
-#[allow(dead_code)]
 pub(crate) const ENCODER_MENU: &str = "advanced_ae:adv_pattern_encoder";
 /// Provider menus' Filtered Import data slot.
-#[allow(dead_code)]
 pub(crate) const D_FILTERED: usize = 4;
 /// Encoder menu slots.
-#[allow(dead_code)]
 pub(crate) const ENC_IN: usize = 0;
-#[allow(dead_code)]
 pub(crate) const ENC_OUT: usize = 1;
 
 /// The encoder's button columns, in upstream's order: no face, N, E, S, W, U, D.
@@ -116,12 +102,10 @@ pub(crate) const ENC_COLS: [Option<Direction>; 7] = [
 const ENC_ROWS: usize = 81;
 
 /// The encoder button of `row` and `col` (an index of `ENC_COLS`).
-#[allow(dead_code)]
 pub(crate) fn enc_button(row: usize, col: usize) -> i32 {
     (row * ENC_COLS.len() + col) as i32
 }
 
-#[allow(dead_code)]
 pub(crate) fn enc_decode(id: i32) -> Option<(usize, usize)> {
     let id = usize::try_from(id).ok().filter(|id| *id < ENC_ROWS * ENC_COLS.len())?;
     Some((id / ENC_COLS.len(), id % ENC_COLS.len()))
@@ -168,12 +152,10 @@ fn put_dirs(data: &mut Compound, dirs: &[(AeKey, Option<Direction>)]) {
     data.insert(JavaString::from(DIRS_KEY), Tag::List(list));
 }
 
-#[allow(dead_code)]
 pub(crate) fn read_dirs(stack: &ItemStack) -> Faces {
     stack.components().and_then(|c| compound_of(c.as_nbt(), CUSTOM_DATA)).map(dirs_in).unwrap_or_default()
 }
 
-#[allow(dead_code)]
 pub(crate) fn write_dirs(stack: &mut ItemStack, dirs: &[(AeKey, Option<Direction>)]) {
     let mut patch = stack.components().map(|c| c.as_nbt().clone()).unwrap_or_default();
     let mut data = compound_of(&patch, CUSTOM_DATA).cloned().unwrap_or_default();
@@ -191,7 +173,6 @@ fn dirs_in_components(components: &str) -> Faces {
 }
 
 /// `read_dirs` of a pattern's key, for the push, which has no Host; cached by the components string.
-#[allow(dead_code)]
 pub(crate) fn dirs_of_key(definition: &AeKey) -> Arc<Faces> {
     static CACHE: LazyLock<Mutex<HashMap<String, Arc<Faces>>>> = LazyLock::new(Default::default);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,7 +185,6 @@ pub(crate) fn dirs_of_key(definition: &AeKey) -> Arc<Faces> {
 }
 
 /// The encoder's rows: the pattern's distinct input keys in order, each with its face.
-#[allow(dead_code)]
 pub(crate) fn rows(stack: &ItemStack) -> Faces {
     let Some((inputs, _)) = crate::api::hosts::pattern_lists(stack) else { return Vec::new() };
     let dirs = read_dirs(stack);

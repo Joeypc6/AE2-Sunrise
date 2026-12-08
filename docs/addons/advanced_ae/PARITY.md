@@ -1,17 +1,17 @@
 # AdvancedAE for Sunrise: parity with Java AdvancedAE 1.3.6-1.20.1
 
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
-1.0.4), on `int/aae2` @ `4312638` (slice 2 wired).
+1.0.4), on `int/aae2` @ `4312638` (slice 2 wired); the Slice 3 rows were added on `int/aae3` and stay untested until `aae3-ingame`.
 
-**Parity: 32%** (42 of 132 rows are Same).
+**Parity: 29%** (42 of 146 rows are Same).
 
 | Status | Rows |
 |---|---:|
 | Same | 42 |
-| deliberate difference | 7 |
-| engine-blocked | 9 |
-| missing | 68 |
-| untested | 6 |
+| deliberate difference | 11 |
+| engine-blocked | 13 |
+| missing | 58 |
+| untested | 22 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -44,8 +44,8 @@ connected textures and the fluid textures have been checked in game.
 | Quantum Infusion fluid block (`advanced_ae:quantum_infusion_block`) | Same | Slice 2; placed by the bucket, drawn, picked up again, kept across a restart |
 | Quantum Infusion liquid block properties | deliberate difference | Slice 2; the game's generated liquid block. Upstream's `strength(20)`, `PushReaction.DESTROY` and `MapColor.COLOR_PURPLE` can't be set through `WorldFluid` |
 | Quantum alloy block connected textures | deliberate difference | Slice 2; the plain `cube_all` model, upstream's look without Athena (D-4). The plain look checked in game |
-| Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider`) | missing | Slice 3 |
-| Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider`) | missing | Slice 3 |
+| Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider`) | untested | Slice 3; built, wired and unit-tested, no in-game run yet |
+| Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider`) | untested | Slice 3; built, wired and unit-tested, no in-game run yet |
 | Quantum Crafting Unit (`advanced_ae:quantum_unit`) | missing | Slice 4 |
 | Quantum Computer Core (`advanced_ae:quantum_core`) | missing | Slice 4 |
 | 128M Quantum Computer Storage (`advanced_ae:quantum_storage_128`) | missing | Slice 4 |
@@ -69,12 +69,12 @@ connected textures and the fluid textures have been checked in game.
 | Printed Quantum Circuit (`advanced_ae:printed_quantum_processor`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
 | Quantum Processor (`advanced_ae:quantum_processor`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
 | Quantum Storage Component (`advanced_ae:quantum_storage_component`) | Same | Slice 2; made by its recipe, named, icon drawn, kept across a restart |
-| Advanced Pattern Provider part (`advanced_ae:small_adv_pattern_provider_part`) | missing | Slice 3 (9 slots fits the cable-bus limit) |
+| Advanced Pattern Provider part (`advanced_ae:small_adv_pattern_provider_part`) | untested | Slice 3; 9 slots fits the cable-bus limit; no in-game run yet |
 | Advanced Extended Pattern Provider part (`advanced_ae:adv_pattern_provider_part`) | engine-blocked | 36 slots; D-1: cable-bus parts are capped at 9 slots (`docs/addon-api.md` §6) |
-| Advanced Pattern Provider Upgrade (`advanced_ae:adv_pattern_provider_upgrade`) | missing | Slice 3 |
-| Advanced Pattern Provider Capacity Upgrade (`advanced_ae:adv_pattern_provider_capacity_upgrade`) | missing | Slice 3 |
-| Advanced Processing Pattern (`advanced_ae:adv_processing_pattern`) | missing | Slice 3 |
-| Advanced Pattern Encoder (`advanced_ae:adv_pattern_encoder`) | missing | Slice 3 |
+| Advanced Pattern Provider Upgrade (`advanced_ae:adv_pattern_provider_upgrade`) | untested | Slice 3; no in-game run yet |
+| Advanced Pattern Provider Capacity Upgrade (`advanced_ae:adv_pattern_provider_capacity_upgrade`) | untested | Slice 3; no in-game run yet |
+| Advanced Processing Pattern (`advanced_ae:adv_processing_pattern`) | untested | Slice 3; no in-game run yet |
+| Advanced Pattern Encoder (`advanced_ae:adv_pattern_encoder`) | untested | Slice 3; no in-game run yet |
 | Quantum Helmet (`advanced_ae:quantum_helmet`) | missing | Slice 5 |
 | Quantum Chestplate (`advanced_ae:quantum_chestplate`) | missing | Slice 5 |
 | Quantum Leggings (`advanced_ae:quantum_leggings`) | missing | Slice 5 |
@@ -175,8 +175,10 @@ connected textures and the fluid textures have been checked in game.
 | Inscriber recipes: quantum press (two), printed quantum circuit, quantum processor, quantum infused dust | Same | Slice 2; all five ran in an inscriber, presses used or kept as upstream |
 | Quantum alloy block, stairs, wall, slab (crafting and stonecutting) and alloy from block | Same | Slice 2; the five crafting recipes ran in a crafter, the three stonecutting ones in a stonecutter |
 | Quantum storage component | Same | Slice 2; ran in a crafter |
-| Pattern provider recipes (`smalladvpatpro`, `smalladvpatpro2`, `smalladvpatpropart`, `advpatpro2`, `advpatpropart`), upgrades, encoder | missing | Slice 3 |
-| `eaeadvpatpro` (ExtendedAE) and `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 3 / 2; ExtendedAE is ported in this fork, so these can ship once `extendedae:circuit_cutter` exists |
+| `smalladvpatpro`, `smalladvpatpro2`, `smalladvpatpropart` (provider and part), `smallappupgrade`, `largeappupgrade` (upgrades), `advpartenc` (encoder) | untested | Slice 3; each parses and names only registered ids (unit test), none crafted in game yet |
+| `advpatpro2`, `advpatpropart` (36-slot part) | engine-blocked | D-1: cable-bus parts are capped at 9 slots (`docs/addon-api.md` §6) |
+| `eaeadvpatpro` (ExtendedAE Pattern Provider → Advanced Extended Pattern Provider) | untested | Slice 3; shipped as a plain shaped recipe on `extendedae:ex_pattern_provider`, none crafted in game yet |
+| `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 2; ExtendedAE is ported in this fork, so this can ship once `extendedae:circuit_cutter` exists |
 | Quantum computer recipes | missing | Slice 4 |
 | Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | missing | Slice 5 |
 | `quantum_infused_dust_crushed` (Mekanism crushing) | engine-blocked | Mekanism is not ported here (workstream decision) |
@@ -186,10 +188,22 @@ connected textures and the fluid textures have been checked in game.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Advanced Pattern Provider: 9 slots, directional pushes per input | missing | Slice 3 (`hosts::register_pattern_extension`) |
-| Advanced Extended Pattern Provider block: 36 slots | missing | Slice 3 |
-| Advanced Pattern Encoder: assigns an input face per ingredient | missing | Slice 3 |
-| Provider upgrades turn an AE2/ExtendedAE provider in place | missing | Slice 3 |
+| Advanced Pattern Provider: 9 slots, directional pushes per input | untested | Slice 3 (`hosts::register_pattern_extension`); no in-game run yet |
+| Advanced Extended Pattern Provider block: 36 slots | untested | Slice 3; no in-game run yet |
+| Advanced Pattern Encoder: assigns an input face per ingredient | untested | Slice 3; no in-game run yet |
+| Provider upgrades turn an AE2/ExtendedAE provider in place | untested | Slice 3; no in-game run yet |
+| Directional push, fallback to the touching face, send list faces | untested | Slice 3; unit-tested only |
+| Re-encoding in AE2's encoding terminal keeps the faces | untested | Slice 3; `PatternExtension::reencode`, unit-tested only |
+| Filtered Import for item returns | untested | Slice 3; through `can_place_item`, no in-game run yet |
+| Faces saved with the send list across a reload | deliberate difference | Upstream's `readFromNBT` reads a different key than it writes (aae3 §0.3.7), so its faces are lost; here they are kept |
+| Pattern data format (`ae2:pattern` plus `advanced_ae:dirs` with key strings) | deliberate difference | Sunrise AE2 patterns are not Java NBT either |
+| More than 9 distinct inputs in one advanced pattern | deliberate difference | No cap (D-4 a); upstream's encoder writes such patterns but cannot decode them |
+| `connection_state` block property | deliberate difference | Not declared; no model or rule reads it |
+| Filtered Import for fluid returns | engine-blocked | The SDK has no tank admission hook |
+| Advanced Extended Pattern Provider part, `advpatpro2`, `advpatpropart` | engine-blocked | D-1: 36-slot cable-bus parts (see Item) |
+| Wrench on the advanced providers | engine-blocked | Same as the Reaction Chamber (F-2 of `eae1`) |
+| Lock reason widget on the provider screens | missing | Sunrise's AE2 provider screen has none |
+| Encoder hotkey | missing | Slice 3 ships the item only |
 
 ## Quantum Computer
 
@@ -212,7 +226,7 @@ connected textures and the fluid textures have been checked in game.
 | Feature | Status | Notes |
 |---|---|---|
 | Ids under the `advanced_ae` namespace, paths as upstream's | deliberate difference | Matches upstream's own mod id; listed so the namespace is checked as ported (`sunrise-mod.toml` `namespaces`) |
-| Creative tab "Advanced AE" | deliberate difference | Upstream's icon is the Advanced Extended Pattern Provider; until slice 3 the tab's icon is the Reaction Chamber |
+| Creative tab "Advanced AE" | deliberate difference | The icon is upstream's, the Advanced Extended Pattern Provider; the tab lists only the items ported so far |
 | Menu screens drawn from AE2's helpers instead of AE2's JSON screen styles (`assets/ae2/screens/*.json`) | deliberate difference | Sunrise has no screen-style loader; positions are upstream's |
 | Recipe viewer category "Reaction Chamber" (EMI and JEI) | missing | Needs a recipe viewer seam for addon recipe types |
 | Jade tooltip for the Reaction Chamber and providers | missing | Needs a Jade seam for addon blocks |
