@@ -1,0 +1,213 @@
+== ae2-screens-visuals in game: commit 1253eb6, 2026-12-08T04:53Z, Linux x86_64, Sunrise 814d486, world AE2TestScreens
+== suite tests/ae2/screens_visuals.sh
+== fixture: ME network with a fluid cell, an item cell, a pattern provider, a crafting CPU, a terminal and an encoder
+PASS the network is online
+PASS the terminal part is on the cable
+PASS the pattern encoding terminal part is on the cable
+PASS the terminal is on the network
+PASS the provider is on the network
+PASS the crafting storage is on the network
+PASS the terminal starts at the small style
+== sub-screen: priority (drive, interface, storage bus)
+PASS the drive screen opens
+  screenshot ae2-screens-visuals-1253eb6-drive-screen-with-priority-tab.png
+PASS the priority tab opens the Priority sub-screen
+  screenshot ae2-screens-visuals-1253eb6-priority-sub-screen.png
+  screenshot ae2-screens-visuals-1253eb6-priority-42-typed.png
+PASS typing 42 saves it on the drive
+PASS the +10 button steps it to 52
+PASS the -10 button steps it back to 42
+PASS the -100 button steps it to -58 (negative priorities work)
+PASS the +100 button steps it back to 42
+PASS Enter returns to the drive's own screen
+  screenshot ae2-screens-visuals-1253eb6-priority-back-on-drive.png
+PASS the priority tab opens again on the saved value
+  screenshot ae2-screens-visuals-1253eb6-priority-reopened-keeps-42.png
+PASS the drive keeps priority 42 after returning
+PASS the screen closes cleanly
+PASS the interface screen opens
+PASS the interface's priority tab opens the Priority sub-screen
+PASS typing 7 saves it on the interface
+  screenshot ae2-screens-visuals-1253eb6-priority-sub-screen-interface.png
+PASS Enter returns to the interface's screen
+PASS the storage bus is on the cable's west side
+PASS the storage bus screen opens
+  screenshot ae2-screens-visuals-1253eb6-storage-bus-screen-with-priority-tab.png
+PASS the storage bus's priority tab opens the Priority sub-screen
+  screenshot ae2-screens-visuals-1253eb6-priority-sub-screen-storage-bus.png
+PASS Enter returns to the storage bus's screen
+  storage bus priority in the cable's data (info, the part's key is not read back as a pass/fail): 
+== sub-screen: terminal settings (client screen over the terminal)
+PASS the terminal opens
+  terminal window at 169,66 with 3 rows
+PASS the small style shows 3 rows
+  screenshot ae2-screens-visuals-1253eb6-terminal-list.png
+  screenshot ae2-screens-visuals-1253eb6-terminal-settings-screen.png
+PASS the pin box is on by default in client.json
+PASS unticking Pin auto-crafted items saves terminals.pinAutoCraftedItems false in client.json
+  screenshot ae2-screens-visuals-1253eb6-terminal-settings-pin-off.png
+PASS ticking it again saves true
+PASS the back tab returns to the terminal's menu
+  screenshot ae2-screens-visuals-1253eb6-terminal-after-settings.png
+== sub-screens: craft amount and craft confirm (a craftable item and a craftable fluid)
+PASS a click on the craftable planks opens the Select Amount sub-screen
+  screenshot ae2-screens-visuals-1253eb6-craft-amount-planks.png
+  screenshot ae2-screens-visuals-1253eb6-craft-amount-planks-plus10.png
+PASS the back tab returns to the terminal
+PASS Next opens the Crafting Plan sub-screen
+  screenshot ae2-screens-visuals-1253eb6-craft-confirm-planks.png
+PASS Cancel on the plan returns to the Select Amount sub-screen it came from
+PASS and its back tab returns to the terminal
+PASS a click on the craftable lava (a fluid) opens the Select Amount sub-screen
+  screenshot ae2-screens-visuals-1253eb6-craft-amount-lava.png
+PASS Next opens the Crafting Plan sub-screen for lava
+  screenshot ae2-screens-visuals-1253eb6-craft-confirm-lava.png
+PASS Start returns to the terminal
+PASS the job pushed the magma block into the chest beside the provider
+== crafting status: the running job, coloured and plain
+  screenshot ae2-screens-visuals-1253eb6-crafting-status-coloured.png
+  screenshot ae2-screens-visuals-1253eb6-crafting-status-plain.png
+  screenshot ae2-screens-visuals-1253eb6-crafting-status-coloured-again.png
+  pixels that differ in the first job row, coloured against plain: 10723
+PASS useColoredCraftingStatus false turns the job row's colour off (10723 pixels)
+PASS and true brings it back (0 pixels differ from the first frame)
+== fluids drawn in screens: terminal, craft amount, craft confirm, crafting status, encoder, interface
+  frames: the terminal list, the craft amount, plan and status screens above; the encoder and interface below
+  terminal grid: lava: colours=3 magenta=0 grey=32 of 1200
+PASS terminal grid: lava is drawn (no missing-texture pixels, 3 colours)
+  terminal grid: water: colours=3 magenta=0 grey=18 of 1200
+PASS terminal grid: water is drawn (no missing-texture pixels, 3 colours)
+  craft amount: lava: colours=1 magenta=0 grey=0 of 1156
+PASS craft amount: lava is drawn (no missing-texture pixels, 1 colours)
+  craft confirm: lava to craft: colours=1 magenta=0 grey=0 of 900
+PASS craft confirm: lava to craft is drawn (no missing-texture pixels, 1 colours)
+  crafting status: lava: colours=1 magenta=0 grey=0 of 900
+PASS crafting status: lava is drawn (no missing-texture pixels, 1 colours)
+PASS the pattern encoding terminal opens
+  screenshot ae2-screens-visuals-1253eb6-encoder-processing-pattern-fluid-output.png
+  pattern encoding terminal: processing output lava: colours=1 magenta=0 grey=0 of 1024
+PASS pattern encoding terminal: processing output lava is drawn (no missing-texture pixels, 1 colours)
+PASS a water bucket on the config cell sets 1000 mB of water as the stock
+PASS the interface's tank fills with the 1000 mB of water from the network
+  screenshot ae2-screens-visuals-1253eb6-interface-fluid-tank.png
+  interface: the stored water tank: colours=7 magenta=0 grey=9 of 900
+PASS interface: the stored water tank is drawn (no missing-texture pixels, 7 colours)
+PASS interface: the stored water tank is textured (7 colours)
+FAIL terminal grid: lava is textured, not a flat swatch: colours=3 magenta=0 grey=32 of 1200
+FAIL terminal grid: water is textured, not a flat swatch: colours=3 magenta=0 grey=18 of 1200
+FAIL craft amount: lava is textured, not a flat swatch: colours=1 magenta=0 grey=0 of 1156
+FAIL craft confirm: lava to craft is textured, not a flat swatch: colours=1 magenta=0 grey=0 of 900
+FAIL crafting status: lava is textured, not a flat swatch: colours=1 magenta=0 grey=0 of 900
+FAIL pattern encoding terminal: processing output lava is textured, not a flat swatch: colours=1 magenta=0 grey=0 of 1024
+== terminal client options: style, margin, large font (client.json)
+PASS the style starts at small (3 rows)
+PASS client.json starts at small
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-small-margin-25.png
+PASS at the default margin 25 the full style is saved (client.json)
+  rows at margin 25: small 3, full 3 (the 300 px GUI leaves no room for more)
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-full-margin-25.png
+PASS a fourth click is back at small (the style cycles)
+PASS terminalMargin 0, small style: 3 rows
+PASS terminalMargin 0: a click saves medium in client.json
+PASS reopened, the medium style shows 5 rows
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-medium-margin-0-reopened.png
+PASS terminalMargin 0: a click saves tall in client.json
+PASS reopened, the tall style shows 7 rows
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-tall-margin-0-reopened.png
+PASS terminalMargin 0: a click saves full in client.json
+PASS reopened, the full style shows 10 rows
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-full-margin-0-reopened.png
+  full style at margin 10: 9 rows
+PASS terminalMargin 10 leaves the full style between 3 and 10 rows (9)
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-full-margin-10.png
+PASS terminalMargin 80 shrinks the full style to 3 rows
+  screenshot ae2-screens-visuals-1253eb6-terminal-style-full-margin-80.png
+  screenshot ae2-screens-visuals-1253eb6-terminal-large-font-off.png
+  screenshot ae2-screens-visuals-1253eb6-terminal-large-font-on.png
+  pixels that differ in the grid, large font against small: 1462
+PASS useTerminalUseLargeFont true redraws the amounts and the Craft labels (1462 pixels)
+PASS the style button cycles back to small and saves it
+== part and facade placement preview (showPlacementPreview)
+  screenshot ae2-screens-visuals-1253eb6-preview-terminal-on-cable-on.png
+  screenshot ae2-screens-visuals-1253eb6-preview-terminal-on-cable-off.png
+  screenshot ae2-screens-visuals-1253eb6-preview-terminal-on-cable-on-again.png
+  pixels that differ, terminal on the cable, preview on against off: 2138
+PASS a terminal in hand aimed at the cable draws its preview (on differs from off by 2138 pixels)
+PASS two frames with the preview on are the same (0 pixels differ: the diff is not noise)
+  screenshot ae2-screens-visuals-1253eb6-preview-facade-on-cable-on.png
+  screenshot ae2-screens-visuals-1253eb6-preview-facade-on-cable-off.png
+  pixels that differ, facade on the cable, preview on against off: 0
+FAIL a facade in hand aimed at the cable draws its preview: 0 pixels differ
+  screenshot ae2-screens-visuals-1253eb6-preview-import-bus-beside-cable-on.png
+  screenshot ae2-screens-visuals-1253eb6-preview-import-bus-beside-cable-off.png
+  pixels that differ, import bus aimed at the floor beside the cable, on against off: 5122
+PASS an import bus aimed at the floor beside the cable draws its preview where its block would stand (5122 pixels)
+  screenshot ae2-screens-visuals-1253eb6-preview-facade-beside-cable-on.png
+  screenshot ae2-screens-visuals-1253eb6-preview-facade-beside-cable-off.png
+PASS a facade aimed at the floor (no cable bus) draws no preview (0 pixels)
+  screenshot ae2-screens-visuals-1253eb6-preview-stone-on-cable-on.png
+  screenshot ae2-screens-visuals-1253eb6-preview-stone-on-cable-off.png
+PASS a block in hand aimed at the cable draws no preview (0 pixels from the plain frame)
+== sky stone chests: container and lid
+  screenshot ae2-screens-visuals-1253eb6-chest-closed.png
+PASS the sky stone chest opens its screen
+PASS its block entity is marked open while the screen is open
+  screenshot ae2-screens-visuals-1253eb6-chest-screen.png
+PASS a stack clicked into the chest's first slot is stored (36 slots)
+  screenshot ae2-screens-visuals-1253eb6-chest-open-lid.png
+PASS the lid state is closed again after the screen closes
+  screenshot ae2-screens-visuals-1253eb6-chest-closed-again.png
+  pixels that differ left of the window, chest closed against screen open: 110245
+PASS the lid is drawn open while the screen is open (110245 pixels differ from the closed chest)
+PASS and closed again afterwards (0 pixels from the first closed frame)
+PASS the 10 cobblestone come back out of the chest
+PASS the chest is empty afterwards
+PASS the stack is in the chest's second slot (kept for the restart)
+  screenshot ae2-screens-visuals-1253eb6-smooth-chest-closed.png
+PASS the smooth sky stone chest opens its screen
+PASS its block entity is marked open
+  screenshot ae2-screens-visuals-1253eb6-smooth-chest-open-lid.png
+  pixels that differ left of the window, smooth chest closed against screen open: 108953
+PASS the smooth chest's lid is drawn open while the screen is open (108953 pixels)
+PASS the smooth chest closes again
+== sky stone tank: buckets fill and empty it, the fluid is drawn inside
+PASS a water bucket fills the tank with 1000 mB
+PASS the tank holds water
+PASS the bucket in hand is empty (survival)
+  screenshot ae2-screens-visuals-1253eb6-tank-1-bucket.png
+PASS an empty bucket takes 1000 mB out of the tank
+PASS and comes back as a water bucket
+PASS the tank's fluid is empty again
+  screenshot ae2-screens-visuals-1253eb6-tank-emptied.png
+PASS eight buckets fill it to 8000 mB
+  screenshot ae2-screens-visuals-1253eb6-tank-8-buckets.png
+PASS sixteen buckets fill it to its 16000 mB capacity
+  screenshot ae2-screens-visuals-1253eb6-tank-full.png
+  blue pixels in the tank's frame: 0 full, 0 empty
+FAIL the fluid is drawn inside the full tank: 0 blue pixels full against 0 empty
+PASS a seventeenth bucket does not fit: the tank stays at 16000 mB
+PASS and the bucket stays full (all or nothing)
+PASS an empty bucket takes exactly one bucket out of the full tank
+== after a restart: the saved options, priority, chest and tank
+PASS the style button saves full before the restart
+PASS after the restart the network is online
+PASS client.json still has the pin box off (terminals.pinAutoCraftedItems)
+PASS client.json still has style full
+PASS client.json still has margin 0
+PASS client.json still has the large font on
+PASS client.json still has the coloured status off
+PASS the drive keeps priority 42
+PASS the interface keeps priority 7
+  storage bus priority after the restart (info): 
+PASS the restarted terminal shows the saved full style at margin 0 (10 rows)
+  screenshot ae2-screens-visuals-1253eb6-terminal-after-restart-full-margin-0-large-font.png
+  screenshot ae2-screens-visuals-1253eb6-terminal-settings-after-restart.png
+  mean brightness inside the pin box: 43.9 after the restart, 43.9 unticked, 116.0 ticked
+PASS the terminal settings screen after the restart still shows the pin box unticked
+PASS the sky stone chest kept its stack
+PASS the tank kept 15000 mB
+  screenshot ae2-screens-visuals-1253eb6-tank-after-restart.png
+PASS the style is back at small for the next run
+RESULT pass=112 fail=8 skip=0
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.
