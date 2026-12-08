@@ -15,7 +15,7 @@ Jm3, ramidzkh / Applied Energistics) are listed in [`LICENSE`](LICENSE), [`NOTIC
 1 untested). It is still a large mod on a young modding API — expect rough edges, and report what you find in this
 repository's issues.
 
-- **Mod id** `ae2`, **version** 15.4.16 (also owns addon namespaces `merequester`, `extendedae`, `advanced_ae`, `appmek`).
+- **Mod id** `ae2`, **version** 15.4.17 (also owns addon namespaces `merequester`, `extendedae`, `advanced_ae`, `appmek`).
 - **Game build:** pinned to Sunrise Dev 2026-12-02, game commit `814d486a73389a36d02a4e5b1e04e43edd13a439`,
   Minecraft 26.3. The launcher compiles the mod from this source against that build; a newer build needs a repinned
   release.
