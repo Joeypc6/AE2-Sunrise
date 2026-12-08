@@ -1065,6 +1065,9 @@
     "advanced_ae:quantum_alloy_block",
     "advanced_ae:quantum_alloy_stairs",
     "advanced_ae:quantum_alloy_wall",
-    "advanced_ae:quantum_alloy_slab"
+    "advanced_ae:quantum_alloy_slab",
+    "advanced_ae:small_adv_pattern_provider",
+    "advanced_ae:adv_pattern_provider",
+    "advanced_ae:small_adv_pattern_provider_part"
   ]
 }
