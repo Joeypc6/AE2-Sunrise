@@ -145,7 +145,7 @@ fn machines(host: &mut dyn ServerHost, level: LevelRef, at: Pos, block: &str) ->
             }
             continue;
         }
-        if raw == "ae2:molecular_assembler" || (!raw.is_empty() && level.capability(host, &ITEMS, q, Some(f)).is_some()) {
+        if crate::api::hosts::base_of(&raw) == "ae2:molecular_assembler" || (!raw.is_empty() && level.capability(host, &ITEMS, q, Some(f)).is_some()) {
             out.push(raw);
         }
     }

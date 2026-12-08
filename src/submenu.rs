@@ -829,7 +829,7 @@ fn set_priority(host: &mut dyn ServerHost, pos: Pos, block: &str, value: i64) {
         debug(&format!("submenu: priority of {block} at {pos:?} not written"));
         return;
     }
-    if matches!(block, "ae2:drive" | "ae2:chest") {
+    if matches!(crate::api::hosts::base_of(block), "ae2:drive" | "ae2:chest") {
         crate::storage::remount(host.dimension());
     }
 }

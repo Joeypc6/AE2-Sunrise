@@ -716,7 +716,7 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
         if crate::net::is_crafting(block) {
             { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, block, fields); }
         }
-        if block == "ae2:molecular_assembler" {
+        if crate::api::hosts::base_of(block) == "ae2:molecular_assembler" {
             { let _s = crate::perf::sub("autocraft::assembler_tick"); crate::autocraft::assembler_tick(host, pos, fields); }
         }
         if block == "ae2:charger" {
@@ -1029,7 +1029,7 @@ impl BlockEntityPart for Device {
         if crate::effects::submit(host, event) {
             return;
         }
-        if event.block == "ae2:drive" {
+        if crate::api::hosts::base_of(event.block) == "ae2:drive" {
             drive_submit(host, event);
         }
         // [tools] Paint splotches.
@@ -1063,7 +1063,7 @@ impl BlockEntityPart for Device {
     /// DriveBlockEntity's CellValidInventoryFilter: hoppers, pipes and shift-clicks put only storage cells into a
     /// drive's slots.
     fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
-        (event.entity.id() == "ae2:drive").then(|| crate::cells::is_cell_item(crate::cells::sid(event.stack)))
+        (crate::api::hosts::base_of(event.entity.id()) == "ae2:drive").then(|| crate::cells::is_cell_item(crate::cells::sid(event.stack)))
     }
 
     fn menu_quick_move(&self, event: &mut MenuQuickMoveEvent<'_>) -> Flow {
@@ -1158,8 +1158,8 @@ fn block_quick_move(host: &mut dyn ServerHost, pos: Pos, container_slots: usize,
     // first slot that takes it), when this hook is asked (a LAN guest's click on main), one cell per slot.
     if slot >= container_slots && crate::cells::is_cell_item(crate::cells::sid(&stack)) {
         let block = here(&*host).map(|l| crate::net::block_id(&*host, l, pos)).unwrap_or_default();
-        let cell_slots = match block.as_str() {
-            "ae2:drive" => 10,
+        let cell_slots = match crate::api::hosts::base_of(&block) {
+            "ae2:drive" => crate::api::hosts::drive_slots(&block) as usize,
             "ae2:chest" if !entity.items.is_empty() => 1,
             _ => 0,
         };

@@ -161,7 +161,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 3));
+    assert_eq!(api::API_VERSION, (1, 4));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);

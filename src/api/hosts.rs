@@ -31,6 +31,13 @@ static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new
 static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
 static PATTERN_EXTS: Mutex<Vec<&'static dyn PatternExtension>> = Mutex::new(Vec::new());
 static BUS_LOGICS: Mutex<Vec<(&'static str, &'static dyn BusLogic)>> = Mutex::new(Vec::new());
+static CRAFTING_MACHINES: Mutex<Vec<(&'static str, &'static dyn CraftingMachine)>> = Mutex::new(Vec::new());
+static CRANK_TARGETS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+
+/// AE2's IO port items a tick by acceleration cards installed, 0..=5.
+const AE2_IO_BUDGET: [i64; 6] = [256, 512, 1024, 2048, 2048, 2048];
+const AE2_IO_CARD_SLOTS: usize = 3;
+const AE2_DRIVE_SLOTS: usize = 10;
 
 const BUILTIN_CELLS: &[&str] = &[
     "ae2:item_storage_cell_1k",
@@ -79,6 +86,9 @@ impl HostKind {
             Self::StorageBus => "ae2:storage_bus",
             Self::LevelEmitter => "ae2:level_emitter",
             Self::FormationPlane => "ae2:formation_plane",
+            Self::Drive { .. } => "ae2:drive",
+            Self::IoPort { .. } => "ae2:io_port",
+            Self::MolecularAssembler { .. } => "ae2:molecular_assembler",
         }
     }
 
@@ -91,6 +101,9 @@ impl HostKind {
             Self::TerminalPart | Self::PatternAccessTerminal => "ae2:pattern_access_terminal",
             Self::StorageBus | Self::FormationPlane => "ae2:storage_bus",
             Self::LevelEmitter => "ae2:level_emitter",
+            Self::Drive { .. } => "ae2:drive",
+            Self::IoPort { .. } => "ae2:io_port",
+            Self::MolecularAssembler { .. } => "ae2:molecular_assembler",
         }
     }
 
@@ -117,14 +130,17 @@ impl HostKind {
             Self::PatternProvider { slots }
             | Self::PatternProviderPart { slots }
             | Self::Interface { slots }
-            | Self::InterfacePart { slots } => Some(slots),
+            | Self::InterfacePart { slots }
+            | Self::Drive { slots } => Some(slots),
             Self::ImportBus
             | Self::ExportBus
             | Self::TerminalPart
             | Self::PatternAccessTerminal
             | Self::StorageBus
             | Self::LevelEmitter
-            | Self::FormationPlane => None,
+            | Self::FormationPlane
+            | Self::IoPort { .. }
+            | Self::MolecularAssembler { .. } => None,
         }
     }
 }
@@ -167,6 +183,33 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
         HostKind::PatternAccessTerminal => {
             if spec.menu.is_none() {
                 return Err(ApiError::Invalid(format!("pattern access terminal {} requires a custom menu", spec.id)));
+            }
+        }
+        HostKind::Drive { slots } => {
+            if slots % 10 != 0 || !(AE2_DRIVE_SLOTS..=20).contains(&slots) {
+                return Err(ApiError::Invalid(format!("drive host {} slots must be 10 or 20", spec.id)));
+            }
+            if slots != AE2_DRIVE_SLOTS && spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("host {} with {slots} slots requires a custom menu", spec.id)));
+            }
+        }
+        HostKind::IoPort { card_slots, budget } => {
+            if !(1..=5).contains(&card_slots) {
+                return Err(ApiError::Invalid(format!("io port host {} card_slots must be in 1..=5", spec.id)));
+            }
+            if budget[0] <= 0 || budget.windows(2).any(|w| w[1] < w[0]) {
+                return Err(ApiError::Invalid(format!("io port host {} budget must be positive and non-decreasing", spec.id)));
+            }
+            if (card_slots != AE2_IO_CARD_SLOTS || budget != AE2_IO_BUDGET) && spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("host {} with other than AE2's cards and budget requires a custom menu", spec.id)));
+            }
+        }
+        HostKind::MolecularAssembler { threads, speed } => {
+            if !(1..=8).contains(&threads) || speed == 0 {
+                return Err(ApiError::Invalid(format!("assembler host {} threads must be in 1..=8 and speed at least 1", spec.id)));
+            }
+            if (threads != 1 || speed != 1) && spec.menu.is_none() {
+                return Err(ApiError::Invalid(format!("host {} with other than AE2's threads and speed requires a custom menu", spec.id)));
             }
         }
     }
@@ -287,6 +330,12 @@ pub enum HostKind {
     LevelEmitter,
     /// A formation plane part (`ae2:formation_plane`); with a `BusLogic` it works from its own tick, not as storage.
     FormationPlane,
+    /// An ME drive block (`ae2:drive`) with `slots` cell slots (10 in AE2; a multiple of 10, at most 20).
+    Drive { slots: usize },
+    /// An ME IO port block (`ae2:io_port`): `card_slots` card slots (3 in AE2), `budget` items a tick by speed cards.
+    IoPort { card_slots: usize, budget: [i64; 6] },
+    /// A molecular assembler block (`ae2:molecular_assembler`): `threads` jobs at once, each at `speed` times AE2's pace.
+    MolecularAssembler { threads: usize, speed: u32 },
 }
 
 /// An addon block or part item and what it is.
@@ -358,7 +407,7 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
 /// The pattern slots of a provider (AE2's or a variant's), the config slots of an interface; None for anything else.
 pub fn host_slots(block: &str) -> Option<usize> {
     if let Some(spec) = HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == block) {
-        return spec.kind.slots();
+        return spec.kind.slots().filter(|_| !matches!(spec.kind, HostKind::Drive { .. }));
     }
     match block {
         "ae2:pattern_provider" | "ae2:cable_pattern_provider" | "ae2:interface" | "ae2:cable_interface" => Some(9),
@@ -720,6 +769,61 @@ pub fn register_pattern_extension(ext: &'static dyn PatternExtension) -> Result<
     Ok(())
 }
 
+// ---- Crafting machines and cranks (API 1.4; docs/addon-api.md §12)
+
+/// A processing pattern as a provider pushes it (`IPatternDetails` with the pushed `KeyCounter[]`).
+pub struct PushedPattern<'a> {
+    /// The encoded pattern item.
+    pub definition: &'a AeKey,
+    /// Per input slot, the alternatives as pushed: key and amount.
+    pub inputs: &'a [Vec<(AeKey, i64)>],
+    /// What the pattern makes, the primary output first.
+    pub outputs: &'a [(AeKey, i64)],
+}
+
+/// AE2's `ICraftingMachine`: a block a provider pushes a whole processing pattern into, not capability inserts.
+pub trait CraftingMachine: Send + Sync {
+    /// `acceptsPlans()` and free now: `push` would not refuse for being busy.
+    fn accepts(&self, host: &dyn Host, pos: Pos) -> bool;
+    /// `pushPattern`: takes the whole pattern or nothing; `from` is the side facing the provider.
+    fn push(&self, host: &mut dyn ServerHost, pos: Pos, pattern: &PushedPattern<'_>, from: Direction) -> bool;
+}
+
+/// Makes `block` a crafting machine; refused for an `ae2:` or empty id and a second, different machine.
+pub fn register_crafting_machine(block: &'static str, m: &'static dyn CraftingMachine) -> Result<(), ApiError> {
+    if block.is_empty() || block.starts_with("ae2:") {
+        return Err(ApiError::Invalid(format!("{block} is not an addon block")));
+    }
+    let mut machines = CRAFTING_MACHINES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = machines.iter().find(|(b, _)| *b == block) {
+        if std::ptr::addr_eq(*existing, m) {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    machines.push((block, m));
+    Ok(())
+}
+
+/// `ICrankable`: a crank fills `block`'s `internalCurrentPower` up to `max`; refused for an `ae2:` id or a bad or second `max`.
+pub fn register_crank_target(block: &'static str, max: f64) -> Result<(), ApiError> {
+    if block.is_empty() || block.starts_with("ae2:") {
+        return Err(ApiError::Invalid(format!("{block} is not an addon block")));
+    }
+    if !max.is_finite() || max <= 0.0 {
+        return Err(ApiError::Invalid(format!("crank target {block} max must be finite and positive")));
+    }
+    let mut targets = CRANK_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = targets.iter().find(|(b, _)| *b == block) {
+        if *existing == max {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    targets.push((block, max));
+    Ok(())
+}
+
 // ---- Hooks: AE2's own code calls these (s0-seam-hooks puts the calls in). With nothing registered each answers
 // exactly what AE2's code answers today.
 
@@ -805,6 +909,61 @@ pub(crate) fn bus_per_run(block: &str, base: i64) -> i64 {
             _ => None,
         })
         .unwrap_or(base)
+}
+
+/// A drive's cell slots: a registered `Drive` variant's, else AE2's 10.
+pub(crate) fn drive_slots(block: &str) -> u32 {
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::Drive { slots } => Some(slots),
+            _ => None,
+        })
+        .unwrap_or(AE2_DRIVE_SLOTS) as u32
+}
+
+/// An IO port's card slots and its items a tick by speed cards installed (AE2's own by default).
+#[allow(dead_code)] // Called once eae3b-core-io-port lands.
+pub(crate) fn io_port_spec(block: &str) -> (usize, [i64; 6]) {
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::IoPort { card_slots, budget } => Some((card_slots, budget)),
+            _ => None,
+        })
+        .unwrap_or((AE2_IO_CARD_SLOTS, AE2_IO_BUDGET))
+}
+
+/// A molecular assembler's threads and speed (AE2's: 1 and 1).
+#[allow(dead_code)] // Called once eae3b-core-assembler lands.
+pub(crate) fn assembler_spec(block: &str) -> (usize, u32) {
+    HOSTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|h| h.id == block)
+        .and_then(|h| match h.kind {
+            HostKind::MolecularAssembler { threads, speed } => Some((threads, speed)),
+            _ => None,
+        })
+        .unwrap_or((1, 1))
+}
+
+/// A registered crafting machine's push (autocraft's processing pushes); None: capability inserts as AE2's.
+#[allow(dead_code)] // Called once eae3b-core-assembler lands.
+pub(crate) fn crafting_machine(block: &str) -> Option<&'static dyn CraftingMachine> {
+    CRAFTING_MACHINES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, m)| *m)
+}
+
+/// The buffer a crank fills on a registered crank target; None: not one (AE2's own crankables keep `CRANK_MAX`).
+pub(crate) fn crank_max(block: &str) -> Option<f64> {
+    CRANK_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, m)| *m)
 }
 
 /// A registered host's limit for `card` beyond AE2's (parts::card_limit); None: AE2's answer stands.
@@ -935,6 +1094,153 @@ mod tests {
         assert_eq!(host_slots("ae2:drive"), None);
         assert!(part_use("ae2:pattern_access_terminal").is_none());
         assert!(part_use("unreg:terminal").is_none());
+    }
+
+    #[test]
+    fn empty_registry_keeps_ae2_machine_answers() {
+        assert_eq!(drive_slots("ae2:drive"), 10);
+        assert_eq!(io_port_spec("ae2:io_port"), (3, [256, 512, 1024, 2048, 2048, 2048]));
+        assert_eq!(assembler_spec("ae2:molecular_assembler"), (1, 1));
+        assert!(crafting_machine("ae2:molecular_assembler").is_none());
+        assert_eq!(crank_max("ae2:charger"), None);
+        assert_eq!(crank_max("ae2:inscriber"), None);
+        assert!(!crate::misc_blocks::takes_crank("unreg:block", None, [0, 0, 1]));
+        assert!(crate::misc_blocks::takes_crank("ae2:charger", None, [0, 0, 1]));
+        assert!(!crate::misc_blocks::takes_crank("ae2:charger", Some([0, 0, 1]), [0, 0, 1]));
+    }
+
+    #[test]
+    fn machine_variants_validate_their_limits() {
+        let ex_budget = [2048, 4096, 16384, 65536, 262144, 1048576];
+        for slots in [0, 5, 15, 30] {
+            assert!(matches!(validate_host_spec(&HostSpec::new("t:d", HostKind::Drive { slots }).with_menu("t:m")), Err(ApiError::Invalid(_))), "{slots}");
+        }
+        assert!(matches!(validate_host_spec(&HostSpec::new("t:d", HostKind::Drive { slots: 20 })), Err(ApiError::Invalid(_))));
+        assert!(validate_host_spec(&HostSpec::new("t:d", HostKind::Drive { slots: 20 }).with_menu("t:m")).is_ok());
+        assert!(validate_host_spec(&HostSpec::new("t:d", HostKind::Drive { slots: 10 })).is_ok());
+
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 0, budget: ex_budget }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 6, budget: ex_budget }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 5, budget: [2048, 1024, 4096, 4096, 4096, 4096] }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 5, budget: [0, 1, 2, 3, 4, 5] }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 5, budget: ex_budget })),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 5, budget: ex_budget }).with_menu("t:m")).is_ok());
+        assert!(validate_host_spec(&HostSpec::new("t:io", HostKind::IoPort { card_slots: 3, budget: AE2_IO_BUDGET })).is_ok());
+
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:asm", HostKind::MolecularAssembler { threads: 9, speed: 2 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:asm", HostKind::MolecularAssembler { threads: 0, speed: 2 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:asm", HostKind::MolecularAssembler { threads: 8, speed: 0 }).with_menu("t:m")),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(matches!(
+            validate_host_spec(&HostSpec::new("t:asm", HostKind::MolecularAssembler { threads: 8, speed: 2 })),
+            Err(ApiError::Invalid(_))
+        ));
+        assert!(validate_host_spec(&HostSpec::new("t:asm", HostKind::MolecularAssembler { threads: 8, speed: 2 }).with_menu("t:m")).is_ok());
+    }
+
+    #[test]
+    fn drive_io_port_and_assembler_variants_are_hosts_of_their_ae2_base() {
+        let ex_budget = [2048, 4096, 16384, 65536, 262144, 1048576];
+        assert_eq!(record_host(HostSpec::new("thost:ex_drive", HostKind::Drive { slots: 20 }).with_menu("thost:ex_drive_menu")), Ok(true));
+        assert_eq!(
+            record_host(HostSpec::new("thost:ex_io", HostKind::IoPort { card_slots: 5, budget: ex_budget }).with_menu("thost:ex_io_menu")),
+            Ok(true)
+        );
+        assert_eq!(
+            record_host(HostSpec::new("thost:ex_asm", HostKind::MolecularAssembler { threads: 8, speed: 2 }).with_menu("thost:ex_asm_menu")),
+            Ok(true)
+        );
+        assert_eq!(base_of("thost:ex_drive"), "ae2:drive");
+        assert_eq!(base_of("thost:ex_io"), "ae2:io_port");
+        assert_eq!(base_of("thost:ex_asm"), "ae2:molecular_assembler");
+        assert_eq!(menu_base_of("thost:ex_drive_menu"), Some(("ae2:drive", 20)));
+        assert_eq!(menu_base_of("thost:ex_io_menu"), Some(("ae2:io_port", 0)));
+        assert_eq!(menu_base_of("thost:ex_asm_menu"), Some(("ae2:molecular_assembler", 0)));
+        assert_eq!(drive_slots("thost:ex_drive"), 20);
+        assert_eq!(io_port_spec("thost:ex_io"), (5, ex_budget));
+        assert_eq!(assembler_spec("thost:ex_asm"), (8, 2));
+        assert_eq!(host_slots("thost:ex_drive"), None);
+        assert!(HostKind::Drive { slots: 20 }.has_block() && !HostKind::IoPort { card_slots: 5, budget: ex_budget }.is_part());
+        assert_eq!(drive_slots("thost:ex_io"), 10);
+        assert_eq!(io_port_spec("thost:ex_drive"), (3, AE2_IO_BUDGET));
+        assert_eq!(assembler_spec("thost:ex_drive"), (1, 1));
+        assert!(crate::storage::is_holder("thost:ex_drive"));
+        assert_eq!(crate::storage::holder_slots("thost:ex_drive"), 20);
+        assert_eq!(crate::storage::holder_slots("ae2:drive"), 10);
+        assert_eq!(crate::storage::holder_slots("ae2:chest"), 1);
+        assert_eq!(crate::comparator::slots_of("thost:ex_drive").map(|(s, n)| (s.len(), n)), Some((20, 20)));
+        assert_eq!(crate::comparator::slots_of("ae2:drive").map(|(s, n)| (s.len(), n)), Some((10, 10)));
+        assert_eq!(crate::wrench::card_slots("thost:ex_io"), Some((12, 5)));
+        assert_eq!(crate::wrench::card_slots("ae2:io_port"), Some((12, 3)));
+        assert_eq!(crate::wrench::card_max("thost:ex_io", "ae2:speed_card"), 5);
+        assert_eq!(crate::wrench::card_max("ae2:io_port", "ae2:speed_card"), 3);
+        assert_eq!(crate::wrench::card_max("thost:ex_asm", "ae2:speed_card"), 5);
+        assert!(crate::effects::client_ticks("thost:ex_asm"));
+        assert!(upgrade_allowed("ae2:drive", "thost:ex_drive", None));
+        assert!(!upgrade_allowed("ae2:drive", "thost:ex_drive", Some(1)));
+        assert!(!upgrade_allowed("ae2:io_port", "thost:ex_drive", None));
+        let conflict = HostSpec::new("thost:ex_drive", HostKind::Drive { slots: 10 });
+        assert!(matches!(record_host(conflict), Err(ApiError::AlreadyRegistered(_))));
+    }
+
+    struct TestMachine(#[allow(dead_code)] u8);
+    impl CraftingMachine for TestMachine {
+        fn accepts(&self, _: &dyn Host, _: Pos) -> bool {
+            true
+        }
+        fn push(&self, _: &mut dyn ServerHost, _: Pos, _: &PushedPattern<'_>, _: Direction) -> bool {
+            true
+        }
+    }
+    static MACHINE_A: TestMachine = TestMachine(1);
+    static MACHINE_B: TestMachine = TestMachine(2);
+
+    #[test]
+    fn crafting_machine_registration_refuses_ae2_ids_and_a_second_machine() {
+        assert!(matches!(register_crafting_machine("ae2:molecular_assembler", &MACHINE_A), Err(ApiError::Invalid(_))));
+        assert!(matches!(register_crafting_machine("", &MACHINE_A), Err(ApiError::Invalid(_))));
+        assert!(crafting_machine("thost:caner").is_none());
+        assert_eq!(register_crafting_machine("thost:caner", &MACHINE_A), Ok(()));
+        assert_eq!(register_crafting_machine("thost:caner", &MACHINE_A), Ok(()));
+        assert!(matches!(register_crafting_machine("thost:caner", &MACHINE_B), Err(ApiError::AlreadyRegistered(_))));
+        assert!(crafting_machine("thost:caner").is_some_and(|m| std::ptr::addr_eq(m, &MACHINE_A as &dyn CraftingMachine)));
+        assert_eq!(CRAFTING_MACHINES.lock().unwrap().iter().filter(|(b, _)| *b == "thost:caner").count(), 1);
+    }
+
+    #[test]
+    fn crank_target_registration_refuses_ae2_ids_and_a_second_max() {
+        assert!(matches!(register_crank_target("ae2:charger", 3200.0), Err(ApiError::Invalid(_))));
+        assert!(matches!(register_crank_target("thost:crank_bad", 0.0), Err(ApiError::Invalid(_))));
+        assert!(matches!(register_crank_target("thost:crank_bad", f64::NAN), Err(ApiError::Invalid(_))));
+        assert_eq!(crank_max("thost:ex_charger"), None);
+        assert_eq!(register_crank_target("thost:ex_charger", 3200.0), Ok(()));
+        assert_eq!(register_crank_target("thost:ex_charger", 3200.0), Ok(()));
+        assert!(matches!(register_crank_target("thost:ex_charger", 1600.0), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(crank_max("thost:ex_charger"), Some(3200.0));
+        assert_eq!(crank_max("ae2:charger"), None);
     }
 
     #[test]

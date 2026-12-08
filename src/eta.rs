@@ -291,7 +291,7 @@ fn pattern_machines(host: &mut dyn ServerHost, patterns: &PatternList, paces: &H
         let block = crate::net::block_id(&*host, level, at);
         if !is_processing(pattern) {
             for (q, _) in targets(&*host, level, at, &block) {
-                if !used.contains(&(d, q)) && crate::net::block_id(&*host, level, q) == "ae2:molecular_assembler" {
+                if !used.contains(&(d, q)) && crate::api::hosts::base_of(&crate::net::block_id(&*host, level, q)) == "ae2:molecular_assembler" {
                     let ticks = ASM_TICKS[speed_cards(&*host, level, q).min(5)] as f64;
                     rate += 1.0 / ticks;
                     latency = latency.max(ticks);

@@ -48,6 +48,11 @@ pub const PART_EMIT_MODE: i32 = crate::parts::BTN_EMIT_MODE;
 pub const PART_PLACE: i32 = crate::parts::BTN_PLACE;
 pub const PART_BACK: i32 = crate::parts::BACK;
 
+/// An IO port's menu buttons; its menu data is `[active, mode, full, redstone]` (`client_screen_data`).
+pub const IO_PORT_DIRECTION: i32 = crate::io_port::BTN_DIRECTION;
+pub const IO_PORT_FULLNESS: i32 = crate::io_port::BTN_FULLNESS;
+pub const IO_PORT_REDSTONE: i32 = crate::io_port::BTN_REDSTONE;
+
 /// An interface's fuzzy-mode toggle (the left toolbar's button with a Fuzzy Card installed).
 pub const INTERFACE_FUZZY: i32 = crate::parts::BTN_FUZZY;
 
@@ -73,6 +78,22 @@ fn setting_message(key: &str, value: &str) -> Option<String> {
 /// The open part screen's setting `key` as the server last streamed it; None before the first stream. Client side.
 pub fn client_part_setting(key: &str) -> Option<String> {
     crate::part_screens::client_setting(key)
+}
+
+/// One assembler thread's job as the open variant's screen sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssemblerJobView {
+    /// The encoded pattern item being crafted.
+    pub pattern: AeKey,
+    /// The grid's filled cells: index 0..9 (rows top to bottom) and what each holds.
+    pub grid: Vec<(usize, AeKey)>,
+    /// Progress in percent, 0..=100.
+    pub progress: i32,
+}
+
+/// The open assembler variant's threads as last streamed, by index; None for an idle thread. Client side.
+pub fn client_assembler_jobs() -> Vec<Option<AssemblerJobView>> {
+    crate::craft_screens::assembler_jobs()
 }
 
 /// The open part screen's menu data slots as last drawn (a storage or I/O bus's nine, an emitter's five). Client side.
