@@ -1543,6 +1543,19 @@ pub(crate) fn gives(held: &Stock, key: &AeKey, amount: u32) -> i64 {
     }
 }
 
+/// An oversize interface broken: its stock drops beside the block's own item, whole stacks of at most their limit.
+pub(crate) fn block_drops(pos: Pos, block: &str, data: Option<&Compound>, drops: &mut PreparedBlockDrops<'_>) {
+    let Some(nbt) = data.filter(|_| is_oversize(block)) else { return };
+    let at = [f64::from(pos[0]) + 0.5, f64::from(pos[1]) + 0.5, f64::from(pos[2]) + 0.5];
+    let max_of = |key: &AeKey| u32::try_from(max_stack_of(key)).unwrap_or(u32::MAX);
+    for (key, count) in oversize_drops(nbt, crate::api::hosts::interface_slots(block), &max_of) {
+        let Some(stack) = known_stack_of(&key, count) else { continue };
+        if drops.push(ItemDrop::new(stack, at, [0.0; 3], 10)).is_err() {
+            crate::util::debug(&format!("parts: oversize drop of {} not kept", key.id()));
+        }
+    }
+}
+
 /// A broken oversize interface's items as whole stacks of at most `max_of(key)` (fluids drop nothing, as AE2's).
 pub(crate) fn oversize_drops(nbt: &Compound, n: usize, max_of: &dyn Fn(&AeKey) -> u32) -> Vec<(AeKey, u32)> {
     let mut out = Vec::new();
@@ -2801,6 +2814,9 @@ fn set_setting(host: &mut dyn ServerHost, player: u128, rest: &[u8]) {
     let Some((key, value)) = parse_set(rest) else { return };
     let Some((pos, block, _)) = storage::viewer_for_button(&*host, player) else { return };
     if !crate::api::hosts::setting_declared(&block, key) {
+        return;
+    }
+    if crate::storage::remote_setting(player, key, value) {
         return;
     }
     let dim = host.dimension();

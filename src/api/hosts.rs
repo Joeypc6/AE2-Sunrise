@@ -431,6 +431,11 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
     }
     if let Some(menu) = spec.menu {
         crate::devices::register_menu(r, menu);
+        if spec.kind == HostKind::CraftingTerminal {
+            if let Err(e) = r.register_menu_screen(menu, std::sync::Arc::new(crate::devices::menu_screen)) {
+                crate::util::debug(&format!("hosts: {menu} screen: {e}"));
+            }
+        }
     }
     Ok(())
 }
@@ -1091,13 +1096,11 @@ pub(crate) fn terminal_modes(block: &str) -> Option<&'static dyn TerminalModes> 
 }
 
 /// A registered wireless terminal item; None for AE2's items and everything else.
-#[allow(dead_code)] // Called once the eae3d core lanes land.
 pub(crate) fn item_host(item: &str) -> Option<ItemHostSpec> {
     ITEM_HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|i| i.id == item).copied()
 }
 
 /// An interface's storage slot capacity, times AE2's (1 for AE2's and every other host).
-#[allow(dead_code)] // Called once the eae3d core lanes land.
 pub(crate) fn stack_multiplier(block: &str) -> u32 {
     HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == block).map_or(1, |h| h.stack_multiplier)
 }
@@ -1333,18 +1336,15 @@ pub(crate) fn input_face(definition: &AeKey, input: usize, key: &AeKey, default:
 }
 
 /// A registered part's logic; None for AE2's own parts.
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn bus_logic(block: &str) -> Option<&'static dyn BusLogic> {
     BUS_LOGICS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == block).map(|(_, l)| *l)
 }
 
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn part_view<'a>(block: &'a str, fields: &'a crate::util::Fields) -> PartView<'a> {
     PartView { block, fields }
 }
 
 /// Whether `block`'s logic or terminal modes declare setting `key` (the server's check before it writes a setting).
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn setting_declared(block: &str, key: &str) -> bool {
     bus_logic(block).is_some_and(|l| l.settings().contains(&key)) || (TERMINAL_SETTINGS.contains(&key) && terminal_modes(block).is_some())
 }

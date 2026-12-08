@@ -310,7 +310,7 @@ fn is_term_screen(block: &str) -> bool {
 /// Whether this terminal screen has the crafting grid (the crafting terminal, the wireless crafting terminal).
 fn has_crafting(block: &str) -> bool {
     // An item menu's id is its item's.
-    crate::api::hosts::base_of(block) == "ae2:crafting_terminal" || block == crate::wireless::WCT || item_host(block).is_some_and(|i| i.base == crate::wireless::WCT)
+    crate::api::hosts::base_of(block) == "ae2:crafting_terminal" || crate::wireless::Kind::from_screen(block).is_some_and(crate::wireless::Kind::crafting)
 }
 
 /// The modes of the terminal a screen shows (a wireless item's through its terminal); None for AE2's.

@@ -62,6 +62,16 @@ pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
     crate::part_screens::client_ghost(cell)
 }
 
+/// A stored cell's click on an interface with a stack multiplier: `STORAGE_CELL | cell << 3 | flags` (bit 0 right-click,
+/// bit 1 shift).
+pub const STORAGE_CELL: i32 = crate::parts::STORAGE_CELL;
+
+/// The open interface's stored cell `cell` (an interface with a stack multiplier keeps its stock in NBT, not slots) as
+/// the server last streamed it: its key and amount. None when it is empty or no host screen is open. Client side.
+pub fn client_storage(cell: usize) -> Option<(AeKey, i64)> {
+    crate::part_screens::client_storage(cell)
+}
+
 /// Asks the server to write `value` (at most 256 bytes, no newline) into declared setting `key` of the open part
 /// screen's part (`BusLogic::settings`); anything else is dropped here and refused again by the server. Client side.
 pub fn send_part_setting(key: &str, value: &str) {

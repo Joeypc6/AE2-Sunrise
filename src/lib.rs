@@ -1156,6 +1156,7 @@ impl Hooks for Mod {
             let (dim, pos) = (event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
             handtools::block_drops(dim, pos, block, &mut event.drops);
             planes::block_drops(dim, pos, block, event.block_entity_data, &mut event.drops);
+            parts::block_drops(pos, block, event.block_entity_data, &mut event.drops);
         }
         Flow::Continue
     }

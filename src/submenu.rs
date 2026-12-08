@@ -23,7 +23,7 @@
 //! Their actions come on `ae2:craft` as `sub <window> <action>` and are taken only for the open sub-menu's window.
 
 use crate::cells::*;
-use crate::core::{AeKey, KeyType};
+use crate::core::AeKey;
 use crate::crafting::CalculationStrategy;
 use crate::craft_screens::{STEPS, button, draw_key, inside};
 use crate::screens::{spr, tr};
@@ -196,12 +196,9 @@ pub(crate) fn stock_amount(key: &AeKey, text: &str, max: i64) -> Option<i64> {
 }
 
 /// GenericStackInv.getMaxAmount for an interface's config (`useRegisteredCapacities`, no overstacking): an item's
-/// stack size, four buckets of a fluid.
-fn stock_max(host: &dyn Host, key: &AeKey) -> i64 {
-    match key.key_type() {
-        KeyType::Fluids => crate::iface_fluids::TANK_MB,
-        _ => stack_of(host, key, 1).map_or(64, |s| i64::from(max_stack(host, &s))),
-    }
+/// stack size, four buckets of a fluid, times the block's stack multiplier.
+fn stock_max(host: &dyn Host, block: &str, key: &AeKey) -> i64 {
+    crate::parts::stock_limit(host, block, key)
 }
 
 /// CraftingCPUCycler (with allowNoSelection, as CraftConfirmMenu sets it): the CPUs the menu may pick, sorted as
@@ -701,7 +698,7 @@ pub(crate) fn open_message<'a>(host: &mut dyn ServerHost, player: u128, words: &
             let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < n) else { return };
             let Some(nbt) = here(&*host).and_then(|l| crate::bus::nbt_at(&*host, l, *pos)) else { return };
             let Some((key, amount)) = crate::parts::ghosts(&nbt, n).into_iter().nth(slot).flatten() else { return };
-            let max = stock_max(&*host, &key);
+            let max = stock_max(&*host, block, &key);
             let mut sub = Sub::new(SET_STOCK, h);
             sub.key = Some(key.clone());
             sub.slot = slot;
@@ -848,7 +845,7 @@ fn set_stock(host: &mut dyn ServerHost, pos: Pos, block: &str, slot: usize, key:
     let Some(level) = here(&*host) else { return };
     let Some(mut nbt) = crate::bus::nbt_at(&*host, level, pos) else { return };
     let count = stock_cells(block);
-    let amount = amount.min(stock_max(&*host, key));
+    let amount = amount.min(stock_max(&*host, block, key));
     if !apply_stock_edit(&mut nbt, count, slot, key, amount) {
         return;
     }

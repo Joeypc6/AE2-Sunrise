@@ -1,7 +1,8 @@
-//! Upstream `GuiExInterface` over `ex_interface.json` under the oversize title: two pages of 18 config ghosts.
+//! Upstream `GuiExInterface` over `ex_interface.json` under the oversize title: two pages of 18 config ghosts, each over
+//! its stored cell (kept in the block's NBT, so the container's own slots are hidden).
 
-use super::{INTERFACE_SLOTS, OVERSIZE_INTERFACE_MENU, PAGE_CELLS};
-use crate::api::menu::{CONFIG_CELL, INTERFACE_FUZZY, client_config, draw_key, key_name, open_priority, open_set_amount, side_panel, state_button, translate};
+use super::{INTERFACE_SLOTS, PAGE_CELLS};
+use crate::api::menu::{CONFIG_CELL, INTERFACE_FUZZY, STORAGE_CELL, client_config, client_storage, draw_key, key_name, open_priority, open_set_amount, side_panel, state_button, translate};
 use crate::api::{AeKey, AmountFormat};
 use mod_api::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,10 +41,6 @@ fn cell_position(j: usize, rows: [f32; 2]) -> [f32; 2] {
     [8.0 + 18.0 * (j % 9) as f32, rows[j / 9]]
 }
 
-fn storage_position(page: usize, slot: usize) -> [f32; 2] {
-    if slot / PAGE_CELLS == page { cell_position(slot % PAGE_CELLS, STORAGE_Y) } else { HIDDEN }
-}
-
 fn square(at: [f32; 2]) -> [f32; 4] {
     [at[0], at[1], 16.0, 16.0]
 }
@@ -60,6 +57,11 @@ fn cell_button(cell: usize, right: bool) -> i32 {
     CONFIG_CELL | (cell as i32) << 3 | i32::from(right)
 }
 
+/// `flags`: bit 0 right-click, bit 1 shift.
+fn storage_button(cell: usize, right: bool, shift: bool) -> i32 {
+    STORAGE_CELL | (cell as i32) << 3 | i32::from(right) | i32::from(shift) << 1
+}
+
 /// Menu data 1 is the fuzzy mode, negative without a Fuzzy Card.
 fn fuzzy_mode(data: &[i32]) -> Option<([f32; 2], &'static str)> {
     let mode = usize::try_from(*data.get(1)?).ok()?;
@@ -71,21 +73,12 @@ fn layout() -> MenuScreenLayout {
     MenuScreenLayout {
         width: WIDTH,
         height: HEIGHT,
-        slots: (0..INTERFACE_SLOTS).map(|i| slot(storage_position(0, i))).chain([slot(CARD_SLOT)]).collect(),
+        slots: (0..INTERFACE_SLOTS).map(|_| slot(HIDDEN)).chain([slot(CARD_SLOT)]).collect(),
         inventory_x: 8.0,
         inventory_y: HEIGHT - 82.0,
         own_labels: true,
         own_background: true,
         ..MenuScreenLayout::default()
-    }
-}
-
-fn show_page(host: &dyn ClientHost, page: usize) {
-    PAGE.store(page, Ordering::Relaxed);
-    for slot in 0..INTERFACE_SLOTS {
-        if host.set_screen_slot(OVERSIZE_INTERFACE_MENU, slot, Some(storage_position(page, slot))).is_err() {
-            return;
-        }
     }
 }
 
@@ -109,6 +102,10 @@ fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, data: &[i32], o: [f32; 2
         draw_key(host, d, &key, point(cell_position(j, CONFIG_Y)), Some(&amount(&key, n)));
         d.sprite("ae2:gui/states", [48.0, 64.0, 16.0, 16.0], place(square(cell_position(j, WRENCH_Y))), None);
     }
+    for j in 0..PAGE_CELLS {
+        let Some((key, n)) = client_storage(cell_at(page, j)) else { continue };
+        draw_key(host, d, &key, point(cell_position(j, STORAGE_Y)), Some(&amount(&key, n)));
+    }
     if let Some((icon, _)) = fuzzy_mode(data) {
         state_button(d, o, FUZZY_BUTTON, icon);
     }
@@ -129,12 +126,16 @@ fn click(host: &dyn ClientHost, data: &[i32], at: [f32; 2], right: bool) -> Opti
         return Some(INTERFACE_FUZZY);
     }
     if inside(at, square(PAGE_BUTTON)) {
-        show_page(host, (page + 1) % PAGES);
+        PAGE.store((page + 1) % PAGES, Ordering::Relaxed);
         return Some(CLIENT_ONLY);
     }
     if let Some(cell) = under(page, WRENCH_Y, at).filter(|&i| client_config(i).is_some()) {
         open_set_amount(cell);
         return Some(CLIENT_ONLY);
+    }
+    if let Some(cell) = under(page, STORAGE_Y, at) {
+        let shift = host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift");
+        return Some(storage_button(cell, right, shift));
     }
     under(page, CONFIG_Y, at).map(|cell| cell_button(cell, right))
 }
@@ -154,7 +155,8 @@ fn tooltip(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) -> Vec<String> {
             translate(host, "gui.expatternprovider.ex_interface.pre", "Previous Page")
         }];
     }
-    match under(page, CONFIG_Y, at).and_then(client_config) {
+    let held = |cell: Option<usize>, read: fn(usize) -> Option<(AeKey, i64)>| cell.and_then(read);
+    match held(under(page, STORAGE_Y, at), client_storage).or_else(|| held(under(page, CONFIG_Y, at), client_config)) {
         Some((key, n)) => vec![key_name(host, &key), format!("§7{}", key.format_amount(n, AmountFormat::Full))],
         None => Vec::new(),
     }
@@ -203,11 +205,20 @@ mod tests {
             assert_eq!(under(cell / PAGE_CELLS, CONFIG_Y, [x + 8.0, y + 8.0]), Some(cell));
         }
         assert_eq!(cell_button(35, true), CONFIG_CELL | 35 << 3 | 1);
+    }
+
+    #[test]
+    fn the_container_slots_are_hidden_but_the_card_slot() {
         let slots = layout().slots;
         assert_eq!(slots.len(), 37);
-        for j in 0..PAGE_CELLS {
-            assert_eq!(slots[cell_at(1, j)].as_ref().map(|s| s.position), Some(HIDDEN));
-            assert_eq!(Some(storage_position(1, cell_at(1, j))), slots[j].as_ref().map(|s| s.position));
-        }
+        assert!(slots[..INTERFACE_SLOTS].iter().all(|s| s.as_ref().map(|s| s.position) == Some(HIDDEN)));
+        assert_eq!(slots[INTERFACE_SLOTS].as_ref().map(|s| s.position), Some(CARD_SLOT));
+    }
+
+    #[test]
+    fn a_stored_cell_click_names_its_cell_and_flags() {
+        assert_eq!(storage_button(35, true, true), STORAGE_CELL | 35 << 3 | 3);
+        assert_eq!(storage_button(0, false, false), STORAGE_CELL);
+        assert_eq!(under(1, STORAGE_Y, [8.0 + 8.0, STORAGE_Y[0] + 8.0]), Some(PAGE_CELLS));
     }
 }

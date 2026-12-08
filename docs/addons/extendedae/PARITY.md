@@ -33,7 +33,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Extended IO Port (`extendedae:ex_io_port`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | Crystal Fixer (`extendedae:crystal_fixer`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | Caner (`extendedae:caner`) | untested | Slice 3b; `eae3b-ingame` verifies |
-| Circuit Cutter (`extendedae:circuit_cutter`) | untested | Slice 3b; `eae3b-ingame` verifies. `cutter/silicon` waits for Slice 3e's silicon block (F-19) |
+| Circuit Cutter (`extendedae:circuit_cutter`) | untested | Slice 3b; `eae3b-ingame` verifies. |
 | ME Ingredient Buffer (`extendedae:ingredient_buffer`) | untested | Slice 3b; `eae3b-ingame` verifies |
 | Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | untested | Slice 3c; `eae3c-ingame` verifies |
 | Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | untested | Slice 3c; `eae3c-ingame` verifies |
@@ -41,11 +41,11 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | untested | Slice 3c; `eae3c-ingame` verifies |
 | Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | untested | Slice 3c; `eae3c-ingame` verifies |
 | Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | untested | Slice 3c; `eae3c-ingame` verifies |
-| ME Wireless Connector (`extendedae:wireless_connect`) | missing | Slice 3d |
-| ME Wireless Hub (`extendedae:wireless_hub`) | missing | Slice 3d |
-| ME Oversize Interface (`extendedae:oversize_interface`) | missing | Slice 3e |
-| Silicon Block (`extendedae:silicon_block`) | missing | Slice 3e |
-| Fishbig (`extendedae:fishbig`) | missing | Slice 3e |
+| ME Wireless Connector (`extendedae:wireless_connect`) | untested | Slice 3d; pairs by frequency within 1,000 blocks, joined by a grid link; `eae3d-ingame` verifies |
+| ME Wireless Hub (`extendedae:wireless_hub`) | untested | Slice 3d; eight ports, one frequency each; `eae3d-ingame` verifies |
+| ME Oversize Interface (`extendedae:oversize_interface`) | untested | Slice 3e; 36 slots holding 16 times AE2's, kept in the block's NBT and dropped when it breaks; `eae3d-ingame` verifies |
+| Silicon Block (`extendedae:silicon_block`) | untested | Slice 3e; with the `cutter/silicon` recipe; `eae3d-ingame` verifies |
+| Fishbig (`extendedae:fishbig`) | untested | Slice 3e; facing and waterlogged; `eae3d-ingame` verifies |
 
 ## Item
 
@@ -58,7 +58,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Oversize Interface part (`extendedae:oversize_interface_part`) | missing | D-1, as above |
 | ME Infinity Cell (`extendedae:infinity_cell`) | Same | Slice 2 — water and cobblestone records on one item; endless export, void-on-insert preferring it over a basic cell, drive sprite and restart verified in-game (`eae2-ingame` 130/7/2). Name, tooltip and the +8 AE/t idle draw per cell are not read back (the network status usage row changes when the cells leave, no value is asserted) |
 | ME Extended Pattern Access Terminal (`extendedae:ex_pattern_access_part`) | Same | Slice 2 — cable-bus part form verified in-game (`eae2-ingame` 130/7/2); the flat block form is a separate row |
-| Wireless Extended Pattern Access Terminal (`extendedae:wireless_ex_pat`) | missing | Slice 3d (D-4): needs a wireless item-host seam |
+| Wireless Extended Pattern Access Terminal (`extendedae:wireless_ex_pat`) | untested | Slice 3d (D-4); served by AE2's wireless item host; `eae3d-ingame` verifies |
 | Pattern Provider Upgrade (`extendedae:pattern_provider_upgrade`) | Same | Slice 2 — sneak-use turns an `ae2:pattern_provider` into the extended one keeping pattern, blocking and priority; one item used in survival (`eae2-ingame` 130/7/2) |
 | Interface Upgrade (`extendedae:interface_upgrade`) | Same | Slice 2 — keeps the config cell; one item used in survival (`eae2-ingame` 130/7/2) |
 | Import/Export Bus Upgrade (`extendedae:io_bus_upgrade`) | Same | Slice 2 — import and export bus parts on a cable bus; filter and card slot kept, item used in survival, no change without sneaking (`eae2-ingame` 130/7/2) |
@@ -73,13 +73,13 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | untested | Slice 3a; `eae3-ingame` verifies |
 | ME Active Formation Plane (`extendedae:active_formation_plane`) | untested | Slice 3a; `eae3-ingame` verifies |
 | Drive Upgrade (`extendedae:drive_upgrade`) | untested | Slice 3b; `eae3b-ingame` verifies |
-| ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
-| ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |
-| ME Packing Tape (`extendedae:me_packing_tape`) | missing | Slice 3d |
-| Packaged Device (`extendedae:package`) | missing | Slice 3d |
-| Pattern Modifier (`extendedae:pattern_modifier`) | missing | Slice 3d |
-| ME Extended Crafting Terminal (`extendedae:ex_crafting_terminal`) | missing | Slice 3d |
-| Wireless Extended Crafting Terminal (`extendedae:wireless_ex_ct`) | missing | Slice 3d |
+| ME Wireless Setup Kit (`extendedae:wireless_tool`) | untested | Slice 3d; `eae3d-ingame` verifies |
+| ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | untested | Slice 3d; `eae3d-ingame` verifies |
+| ME Packing Tape (`extendedae:me_packing_tape`) | untested | Slice 3d; `eae3d-ingame` verifies |
+| Packaged Device (`extendedae:package`) | untested | Slice 3d; `eae3d-ingame` verifies |
+| Pattern Modifier (`extendedae:pattern_modifier`) | untested | Slice 3d; `eae3d-ingame` verifies |
+| ME Extended Crafting Terminal (`extendedae:ex_crafting_terminal`) | untested | Slice 3d; crafting, stonecutting, smithing and anvil modes; `eae3d-ingame` verifies |
+| Wireless Extended Crafting Terminal (`extendedae:wireless_ex_ct`) | untested | Slice 3d; served by AE2's wireless item host; `eae3d-ingame` verifies |
 | Transmutation (EMC) interface, buses and upgrades (`ex_emc_interface`, `ex_emc_interface_part`, `emc_interface_upgrade`, `ex_emc_import_bus_part`, `ex_emc_export_bus_part`, `emc_io_bus_upgrade`) | engine-blocked | Registered upstream only with ProjectE/AppliedE, which Sunrise doesn't have |
 
 ## Infinity Cell and Pattern Access Terminal
@@ -133,6 +133,10 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 |---|---|---|
 | Extended Molecular Assembler: where a finished craft goes and how it looks | deliberate difference | Slice 3b (F-21). Upstream's threads push outputs to neighbours and play their own animation; as with AE2's assembler here, the crafting CPU is credited directly |
 | Extended Molecular Assembler and Extended Inscriber job pages | deliberate difference | Slice 3b (F-25). Upstream syncs the page through the menu; Sunrise keeps it per screen on the client |
+| ME Wireless Connector and Hub grid colour (`recolourBlock`) | deliberate difference | Slice 3d (F-26). Sunrise's external nodes join every cable colour, so a colour has no grid effect; the `color` blockstate still follows the saved colour, and nothing in the port recolours the block with an applicator |
+| ME Wireless Connector remote preview | deliberate difference | Slice 3d (F-27). Upstream renders the remote block in a live 3D view; the port draws its item icon and highlights it in the world |
+| Wireless frequency generator | deliberate difference | Slice 3d (F-28). Upstream's used-set is per process; frequencies are random 64-bit values, so a clash is negligible, and the port keeps it as is |
+| ME Extended Crafting Terminal mode inputs | deliberate difference | Slice 3d (F-29). The stonecutting, smithing and anvil inputs share the crafting grid's slots, since a cable-bus side holds 18 slots and separate inputs would need 22 |
 | ME Ingredient Buffer item access | deliberate difference | Slice 3b (F-22). Upstream exposes no item handler; Sunrise adds one so pattern providers can push items, which also lets hoppers in |
 
 ## Integration

@@ -63,25 +63,21 @@ pub(crate) enum SetFreq {
     NotWireless,
 }
 
-#[allow(dead_code)] // eae3d-wireless-tools calls it.
 pub(crate) fn is_wireless_block(id: &str) -> bool {
     Kind::of_block(id).is_some()
 }
 
 /// A random non-zero frequency unused in this process.
-#[allow(dead_code)] // eae3d-wireless-tools calls it.
 pub(crate) fn new_frequency() -> i64 {
     locator::new_frequency()
 }
 
 /// Whether two positions of one level are within `wirelessMaxRange` (else `OUT_OF_RANGE`).
-#[allow(dead_code)] // eae3d-wireless-tools calls it.
 pub(crate) fn in_range(a: Pos, b: Pos) -> bool {
     logic::in_range(a, b)
 }
 
 /// What `set_frequency` would answer at `pos`, writing nothing: ask it of both ends before writing either.
-#[allow(dead_code)] // eae3d-wireless-tools calls it.
 pub(crate) fn check_frequency(host: &dyn ServerHost, pos: Pos) -> SetFreq {
     match target(host, pos) {
         Ok(_) => SetFreq::Done,
@@ -90,7 +86,6 @@ pub(crate) fn check_frequency(host: &dyn ServerHost, pos: Pos) -> SetFreq {
 }
 
 /// A connector takes `freq` in the host's level; a hub gives it to its first unlinked port.
-#[allow(dead_code)] // eae3d-wireless-tools calls it.
 pub(crate) fn set_frequency(host: &mut dyn ServerHost, pos: Pos, freq: i64) -> SetFreq {
     let (entity, kind, port, now) = match target(&*host, pos) {
         Ok(found) => found,
