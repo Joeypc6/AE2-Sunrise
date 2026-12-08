@@ -9,10 +9,11 @@
 //! Mirrors: `appeng.client.gui.AEBaseScreen` (drawing helpers), `appeng.client.gui.me.common.StackSizeRenderer`,
 //! `appeng.api.client.AEKeyRendering.drawInGui` / `getDisplayName`, `appeng.client.gui.widgets.UpgradesPanel`,
 //! `appeng.client.gui.widgets.SettingToggleButton`, `appeng.menu.slot.AppEngSlot` / `RestrictedInputSlot`
-//! (mayPlace, getMaxStackSize), `appeng.menu.MenuOpener.open`.
+//! (mayPlace, getMaxStackSize), `appeng.menu.MenuOpener.open`, `appeng.menu.implementations.PatternAccessTermMenu`,
+//! `appeng.client.gui.me.patternaccess.PatternAccessTermScreen`.
 
 use super::AeKey;
-use mod_api::{ClientHost, DrawContext, ItemStack, ScreenView, ServerHost};
+use mod_api::{ClientHost, DrawContext, ItemStack, MenuScreenLayout, ScreenView, ServerHost, WorldDrawContext};
 use std::sync::{LazyLock, RwLock};
 
 /// The version every addon payload registrar declares, the same as AE2's own.
@@ -108,6 +109,107 @@ pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos
     crate::devices::open_block_menu(host, player, pos, &block, false, false)
 }
 
+// ---- The pattern access terminal (AE2's server side serves an addon's variant)
+
+/// The access terminal's display-mode button (ShowPatternProviders), forward and back.
+pub const PATTERN_SHOW: i32 = crate::access_term::PAT_SHOW;
+pub const PATTERN_SHOW_BACK: i32 = crate::access_term::PAT_SHOW_BACK;
+
+/// A slot click on the access terminal (PatternAccessTermMenu.doAction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatternClick {
+    Pickup,
+    Split,
+    Shift,
+    Duplicate,
+}
+
+/// The button id for `click` on slot `slot` of the `provider`-th provider the server sent.
+pub fn pattern_slot_button(provider: usize, slot: usize, click: PatternClick) -> i32 {
+    crate::access_term::slot_button(provider, slot, click)
+}
+
+/// One provider as the server last sent it to the open access terminal. Client side.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PatternProviderView {
+    /// The group's icon item id (PatternContainerGroup).
+    pub group: String,
+    /// The tooltip's item ids when it faces several machines.
+    pub machines: Vec<String>,
+    pub sort: i64,
+    /// Where it is in the world.
+    pub pos: super::Pos,
+    /// Its part side (0 down, 1 up, 2 north, 3 south, 4 west, 5 east); None for a block.
+    pub side: Option<u8>,
+    /// Its pattern slots: a pattern's key, or empty.
+    pub slots: Vec<Option<AeKey>>,
+}
+
+/// The providers the open access terminal lists, in the server's order. Client side.
+pub fn client_pattern_providers() -> Vec<PatternProviderView> {
+    crate::access_term::client_providers()
+}
+
+/// The access terminal's display mode (0..=2) and whether its grid is online. Client side.
+pub fn client_pattern_terminal() -> (i64, bool) {
+    crate::access_term::client_state()
+}
+
+/// An encoded pattern's inputs (the first possible of each) and outputs; None for anything else.
+pub fn pattern_io(host: &dyn ClientHost, pattern: &AeKey) -> Option<(Vec<AeKey>, Vec<AeKey>)> {
+    crate::access_term::pattern_io(host, pattern)
+}
+
+/// AE2's pattern tooltip lines.
+pub fn pattern_tooltip(host: &dyn ClientHost, pattern: &AeKey) -> Vec<String> {
+    crate::access_term::pattern_tooltip(host, pattern)
+}
+
+/// TerminalStyle.getRows: the rows of a terminal screen with `bottom` pixels below them.
+pub fn terminal_rows(bottom: f32) -> usize {
+    crate::screens::style_rows(bottom)
+}
+
+/// The terminal style: 0 small, 1 medium, 2 tall, 3 full.
+pub fn terminal_style() -> u8 {
+    crate::screens::style()
+}
+
+/// The terminal style button's cycle.
+pub fn cycle_terminal_style(back: bool) {
+    crate::screens::cycle_style(back);
+}
+
+/// A pattern access terminal variant's screen as a cable bus part, which opens the bus's menu and not its own.
+#[derive(Clone, Copy)]
+pub struct PartScreen {
+    /// Asked once as the screen opens.
+    pub layout: fn() -> MenuScreenLayout,
+    /// Draws the screen with its corner at the point.
+    pub draw: fn(&dyn ClientHost, &mut dyn DrawContext, [f32; 2]),
+    /// A press at a point from the corner (true: right button): a button to send, `Some(None)` for one it keeps.
+    pub click: fn(&dyn ClientHost, [f32; 2], bool) -> Option<Option<i32>>,
+    /// Tooltip lines at a point from the corner; true: handled.
+    pub tooltip: fn(&dyn ClientHost, [f32; 2], &mut Vec<String>) -> bool,
+}
+
+static PART_SCREENS: RwLock<Vec<(&'static str, PartScreen)>> = RwLock::new(Vec::new());
+
+/// The screen of a cable bus part registered with the menu `menu`; the first registration wins.
+pub fn register_part_screen(menu: &'static str, screen: PartScreen) {
+    let mut g = PART_SCREENS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|(m, _)| *m == menu) {
+        g.push((menu, screen));
+    }
+}
+
+/// The screen registered for the part `block`'s own menu; None: AE2's answer stands.
+pub(crate) fn part_screen(block: &str) -> Option<PartScreen> {
+    let menu = super::hosts::menu_of(block)?;
+    PART_SCREENS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(m, _)| *m == menu).map(|(_, s)| *s)
+}
+
 // ---- Hook (s0-seam-hooks puts the calls in)
 
 /// The AE2 menu a registered host's own menu stands in for, and its pattern or config slots (autocraft::slot_rules,
@@ -144,7 +246,7 @@ pub fn register_screen_input(
 }
 
 pub(crate) fn dispatch_screen_key(host: &mut dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
-    let Some(menu) = screen.menu else { return false };
+    let Some(menu) = crate::bus::menu(screen.menu) else { return false };
     let handler = {
         let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
         g.iter().find(|e| e.menu == menu).map(|e| e.on_key)
@@ -153,7 +255,7 @@ pub(crate) fn dispatch_screen_key(host: &mut dyn ClientHost, screen: &ScreenView
 }
 
 pub(crate) fn dispatch_screen_char(host: &mut dyn ClientHost, screen: &ScreenView<'_>, ch: char) -> bool {
-    let Some(menu) = screen.menu else { return false };
+    let Some(menu) = crate::bus::menu(screen.menu) else { return false };
     let handler = {
         let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
         g.iter().find(|e| e.menu == menu).map(|e| e.on_char)
@@ -209,7 +311,71 @@ fn scroll_handler(menu: &str) -> Option<ScreenScrollFn> {
 }
 
 pub(crate) fn dispatch_screen_scroll(host: &mut dyn ClientHost, screen: &ScreenView<'_>, dy: f64) -> bool {
-    screen.menu.and_then(scroll_handler).is_some_and(|f| f(host, screen, dy))
+    crate::bus::menu(screen.menu).and_then(scroll_handler).is_some_and(|f| f(host, screen, dy))
+}
+
+/// The pointer moved with a button held over a screen of `menu`; true: taken.
+pub type ScreenDragFn = fn(&mut dyn ClientHost, &ScreenView<'_>) -> bool;
+/// A mouse button released over any screen.
+pub type ScreenReleaseFn = fn();
+/// The middle button on a screen of `menu`: a button id to send, or None to pass it.
+pub type ScreenMiddleFn = fn(&mut dyn ClientHost, &ScreenView<'_>) -> Option<i32>;
+
+#[derive(Clone, Copy)]
+struct PointerHandlers {
+    drag: ScreenDragFn,
+    release: ScreenReleaseFn,
+    middle: ScreenMiddleFn,
+}
+
+static SCREEN_POINTER_HANDLERS: RwLock<Vec<(&'static str, PointerHandlers)>> = RwLock::new(Vec::new());
+
+/// The pointer input a screen of `menu` takes beyond MenuScreen's click; `scroll` as `register_screen_scroll`.
+pub fn register_screen_pointer(menu: &'static str, scroll: ScreenScrollFn, drag: ScreenDragFn, release: ScreenReleaseFn, middle: ScreenMiddleFn) {
+    register_screen_scroll(menu, scroll);
+    let mut g = SCREEN_POINTER_HANDLERS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|(m, _)| *m == menu) {
+        g.push((menu, PointerHandlers { drag, release, middle }));
+    }
+}
+
+fn pointer_handlers(menu: &str) -> Option<PointerHandlers> {
+    SCREEN_POINTER_HANDLERS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(m, _)| *m == menu).map(|(_, h)| *h)
+}
+
+pub(crate) fn dispatch_screen_drag(host: &mut dyn ClientHost, screen: &ScreenView<'_>) -> bool {
+    crate::bus::menu(screen.menu).and_then(pointer_handlers).is_some_and(|h| (h.drag)(host, screen))
+}
+
+pub(crate) fn dispatch_screen_release() {
+    let handlers: Vec<ScreenReleaseFn> = SCREEN_POINTER_HANDLERS.read().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, h)| h.release).collect();
+    for f in handlers {
+        f();
+    }
+}
+
+pub(crate) fn dispatch_screen_middle(host: &mut dyn ClientHost, screen: &ScreenView<'_>) -> Option<i32> {
+    crate::bus::menu(screen.menu).and_then(pointer_handlers).and_then(|h| (h.middle)(host, screen))
+}
+
+/// World lines an addon draws each frame (client side), after AE2's own.
+pub type WorldOverlayFn = fn(&dyn ClientHost, &mut dyn WorldDrawContext);
+
+static WORLD_OVERLAYS: RwLock<Vec<WorldOverlayFn>> = RwLock::new(Vec::new());
+
+/// Registering the same function twice keeps one.
+pub fn register_world_overlay(f: WorldOverlayFn) {
+    let mut g = WORLD_OVERLAYS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|h| *h as usize == f as usize) {
+        g.push(f);
+    }
+}
+
+pub(crate) fn dispatch_world_overlays(host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
+    let handlers = WORLD_OVERLAYS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    for f in handlers {
+        f(host, draw);
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +427,63 @@ mod tests {
         register_screen_scroll("tmenu:scroll", second);
         assert_eq!(scroll_handler("tmenu:scroll").map(|f| f as usize), Some(first as ScreenScrollFn as usize));
         assert!(scroll_handler("ae2:terminal").is_none());
+    }
+
+    #[test]
+    fn pattern_buttons_are_ae2s() {
+        assert_eq!(PATTERN_SHOW, crate::access_term::PAT_SHOW);
+        assert_eq!(PATTERN_SHOW_BACK, crate::access_term::PAT_SHOW_BACK);
+        assert_eq!(pattern_slot_button(1023, 35, PatternClick::Duplicate), crate::autocraft::PAT_SLOT + ((1023 << 8) | (35 << 2) | 3));
+    }
+
+    #[test]
+    fn pointer_registration_and_empty_registry() {
+        static RELEASED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn scroll(_: &mut dyn ClientHost, _: &ScreenView<'_>, _: f64) -> bool {
+            true
+        }
+        fn drag(_: &mut dyn ClientHost, _: &ScreenView<'_>) -> bool {
+            true
+        }
+        fn release() {
+            RELEASED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn middle(_: &mut dyn ClientHost, _: &ScreenView<'_>) -> Option<i32> {
+            None
+        }
+        dispatch_screen_release();
+        assert_eq!(RELEASED.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for menu in ["ae2:pattern_access_terminal", "ae2:cable_bus", "tmenu:pointer"] {
+            assert!(pointer_handlers(menu).is_none() && scroll_handler(menu).is_none());
+        }
+        register_screen_pointer("tmenu:pointer", scroll, drag, release, middle);
+        register_screen_pointer("tmenu:pointer", scroll, drag, release, middle);
+        assert!(pointer_handlers("tmenu:pointer").is_some());
+        assert_eq!(scroll_handler("tmenu:pointer").map(|f| f as usize), Some(scroll as ScreenScrollFn as usize));
+        dispatch_screen_release();
+        assert_eq!(RELEASED.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(pointer_handlers("ae2:pattern_access_terminal").is_none());
+    }
+
+    #[test]
+    fn world_overlay_empty_registry_and_kept_once() {
+        fn overlay(_: &dyn ClientHost, _: &mut dyn WorldDrawContext) {}
+        let count = || WORLD_OVERLAYS.read().unwrap().len();
+        assert_eq!(count(), 0);
+        register_world_overlay(overlay);
+        register_world_overlay(overlay);
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn part_screen_follows_the_parts_menu() {
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        let screen = PartScreen { layout: MenuScreenLayout::default, draw: |_, _, _| {}, click: |_, _, _| None, tooltip: |_, _, _| false };
+        let spec = HostSpec::new("tmenu:part", HostKind::PatternProviderPart { slots: 9 }).with_menu("tmenu:part_menu");
+        assert_eq!(record_host(spec), Ok(true));
+        assert!(part_screen("tmenu:part").is_none());
+        register_part_screen("tmenu:part_menu", screen);
+        assert!(part_screen("tmenu:part").is_some());
+        assert!(part_screen("ae2:pattern_access_terminal").is_none());
     }
 }
