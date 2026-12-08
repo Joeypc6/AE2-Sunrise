@@ -430,6 +430,57 @@ pub(crate) fn update_client(host: &dyn Host, change: impl FnOnce(&mut AeConfig))
     }
 }
 
+pub(crate) const NET_CONFIG: &str = "ae2:cfg";
+
+/// The server's rules a client shows: battery capacities, the AE per FE ratio and the developer tools.
+fn encode_rules(c: &AeConfig) -> String {
+    format!(
+        "{} {} {} {} {} {} {} {}",
+        c.wireless_terminal_battery,
+        c.charged_staff_battery,
+        c.entropy_manipulator_battery,
+        c.portable_cell_battery,
+        c.color_applicator_battery,
+        c.matter_cannon_battery,
+        c.power_ratio_tech_reborn,
+        u8::from(c.debug_tools),
+    )
+}
+
+fn apply_rules(c: &mut AeConfig, text: &str) -> Option<()> {
+    let f: Vec<&str> = text.split(' ').collect();
+    let [wireless, staff, entropy, portable, applicator, cannon, ratio, tools] = f.as_slice() else { return None };
+    let (wireless, staff, entropy) = (wireless.parse().ok()?, staff.parse().ok()?, entropy.parse().ok()?);
+    let (portable, applicator, cannon) = (portable.parse().ok()?, applicator.parse().ok()?, cannon.parse().ok()?);
+    c.power_ratio_tech_reborn = ratio.parse().ok()?;
+    c.wireless_terminal_battery = wireless;
+    c.charged_staff_battery = staff;
+    c.entropy_manipulator_battery = entropy;
+    c.portable_cell_battery = portable;
+    c.color_applicator_battery = applicator;
+    c.matter_cannon_battery = cannon;
+    c.debug_tools = *tools == "1";
+    Some(())
+}
+
+pub(crate) fn send_rules(host: &mut dyn ServerHost, player: u128) {
+    let rules = encode_rules(&config());
+    let _ = crate::util::send_to_player(host, player, NET_CONFIG, rules.as_bytes());
+}
+
+/// The server's rules over this client's own until the next `load`; never written to its files.
+pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
+    if channel != NET_CONFIG {
+        return false;
+    }
+    let mut guard = CONFIG.write().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = (**guard).clone();
+    if apply_rules(&mut cfg, &String::from_utf8_lossy(data)).is_some() {
+        *guard = Arc::new(cfg);
+    }
+    true
+}
+
 /// A file under the game's `config/` folder (`Host::config_dir`), by its relative path.
 pub(crate) fn read_file(dir: &std::path::Path, path: &str) -> Option<Vec<u8>> {
     std::fs::read(dir.join(path)).ok()
@@ -497,6 +548,18 @@ mod tests {
         assert_eq!(doc["search"]["searchModNameInTooltips"], Value::from(false));
         assert_eq!(doc["terminals"]["pinAutoCraftedItems"], Value::from(false));
         assert_eq!(doc["client"]["PowerUnit"], Value::from("tr"));
+    }
+
+    #[test]
+    fn server_rules_reach_the_client() {
+        let server = AeConfig { wireless_terminal_battery: 7, matter_cannon_battery: 9, power_ratio_tech_reborn: 3.5, debug_tools: true, ..AeConfig::default() };
+        let mut client = AeConfig { power_tr: true, ..AeConfig::default() };
+        assert!(apply_rules(&mut client, &encode_rules(&server)).is_some());
+        assert_eq!(encode_rules(&client), encode_rules(&server));
+        assert!(client.power_tr, "the power unit stays the client's");
+        assert!(apply_rules(&mut client, "1 2 3").is_none());
+        assert!(apply_rules(&mut client, "1 2 3 4 5 x 1.0 0").is_none());
+        assert_eq!(encode_rules(&client), encode_rules(&server));
     }
 
     #[test]

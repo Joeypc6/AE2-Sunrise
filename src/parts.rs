@@ -2217,6 +2217,8 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
     }
     let dim = host.dimension();
     with_state(|s| s.levels.insert((dim, pos), n.clamp(0, i64::MAX / 2)));
+    // A hosted emitter's block entity is its cable bus.
+    crate::ticks::wake(dim, crate::util::real(pos));
 }
 
 // ---- The level's tick end

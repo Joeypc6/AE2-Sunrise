@@ -369,6 +369,21 @@ pub(crate) fn forget_all() {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// A screen opened: everything is sent to it again, whatever an earlier screen (or client) was sent.
+pub(crate) fn opened(player: u128) {
+    with_state(|s| s.sent.retain(|(p, _), _| *p != player));
+}
+
+/// `requesters` stays: it is keyed by craft id and notifies on finish.
+pub(crate) fn logged_out(player: u128) {
+    drop_plan(player);
+    opened(player);
+    with_state(|s| {
+        s.status_view.remove(&player);
+        s.prefs.remove(&player);
+    });
+}
+
 /// The CPUs' own storage moves: CraftingServiceStorage doesn't hand those back to them.
 fn quiet<R>(f: impl FnOnce() -> R) -> R {
     let was = CPU_WATCH.with_borrow_mut(|w| std::mem::replace(&mut w.quiet, true));
@@ -2826,5 +2841,31 @@ mod planning_tests {
         assert_eq!(machine_plan_check(&missing), Err("Missing ingredients".to_owned()));
         plan.final_output.amount = 0;
         assert_eq!(machine_plan_check(&plan), Err("Missing ingredients".to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    #[test]
+    fn reopen_resends_and_logout_forgets_only_that_player() {
+        let (gone, stays) = (0x5601, 0x5602);
+        with_state(|s| {
+            for p in [gone, stays] {
+                s.sent.insert((p, NET_CPU), 7);
+                s.status_view.insert(p, None);
+                s.prefs.insert(p, (true, true));
+                s.planning.insert(p, ("minecraft:overworld", [0, 0, 0]));
+            }
+        });
+        opened(gone);
+        assert!(with_state(|s| !s.sent.contains_key(&(gone, NET_CPU)) && s.sent.contains_key(&(stays, NET_CPU))));
+        with_state(|s| s.sent.insert((gone, NET_CPU), 7));
+        logged_out(gone);
+        assert!(!clears_grid(gone) && clears_grid(stays));
+        assert!(with_state(|s| !s.sent.contains_key(&(gone, NET_CPU)) && !s.status_view.contains_key(&gone) && !s.planning.contains_key(&gone)));
+        assert!(with_state(|s| s.status_view.contains_key(&stays) && s.planning.contains_key(&stays)));
+        logged_out(stays);
     }
 }

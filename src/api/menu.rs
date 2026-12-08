@@ -15,6 +15,14 @@ use super::AeKey;
 use mod_api::{ClientHost, DrawContext, ItemStack, ScreenView, ServerHost};
 use std::sync::{LazyLock, RwLock};
 
+/// The version every addon payload registrar declares, the same as AE2's own.
+pub use crate::PROTOCOL;
+
+/// Whether `player` is within AE2's per-second budget of screen messages; each call counts one.
+pub fn rate_ok(player: u128) -> bool {
+    crate::storage::rate_ok(player)
+}
+
 /// A provider's buttons (PatternProviderScreen's toolbar), as AE2's own screen sends them.
 pub const PROVIDER_BLOCKING: i32 = crate::autocraft::PP_BLOCKING;
 pub const PROVIDER_LOCK: i32 = crate::autocraft::PP_LOCK;

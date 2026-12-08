@@ -33,7 +33,7 @@ pub(crate) fn command() -> CommandRegistration {
 
 /// Registers the client's side of the channel (call from `register`, with the mod's payload registrar).
 pub(crate) fn register_payload(r: &mut dyn Registrar) {
-    r.payload_handlers().registrar("1").play_to_client(channel(), Some(Arc::new(Open)));
+    r.payload_handlers().registrar(crate::PROTOCOL).play_to_client(channel(), Some(Arc::new(Open)));
 }
 
 fn number(level: PermissionLevel) -> u8 {

@@ -42,6 +42,13 @@ pub(crate) fn forget_all() {
     *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+pub(crate) fn logged_out(player: u128) {
+    with(|p| {
+        p.ctrl.remove(&player);
+        p.moves.retain(|m| m.0 != player);
+    });
+}
+
 pub(crate) fn ctrl_message(player: u128, down: bool) {
     with(|p| {
         if p.ctrl.len() > 4096 {
@@ -261,6 +268,10 @@ pub(crate) fn give(host: &mut dyn ServerHost, player: u128, stack: &ItemStack, c
 
 static CTRL: Mutex<bool> = Mutex::new(false);
 
+pub(crate) fn client_forget() {
+    *CTRL.lock().unwrap_or_else(|e| e.into_inner()) = false;
+}
+
 /// The client's tick: Ctrl's state to the server while a terminal is open (for Ctrl + "+").
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     let down = crate::screens::terminal_open() && (host.is_key_down("key.keyboard.left.control") || host.is_key_down("key.keyboard.right.control"));
@@ -277,6 +288,15 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn logout_releases_ctrl() {
+        ctrl_message(0x560, true);
+        ctrl_message(0x561, true);
+        logged_out(0x560);
+        assert!(!ctrl_held(0x560) && ctrl_held(0x561));
+        logged_out(0x561);
     }
 
     #[test]

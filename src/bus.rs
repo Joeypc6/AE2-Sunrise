@@ -133,17 +133,47 @@ pub(crate) fn forget_all() {
     *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+pub(crate) fn logged_out(player: u128) {
+    with_open(|o| o.players.remove(&player));
+    if let Some(t) = LAST_OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.remove(&player);
+    }
+    if let Some(t) = AIMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.remove(&player);
+    }
+}
+
+pub(crate) fn client_forget() {
+    with_open(|o| o.client = None);
+    *DRAWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *AIM_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *AIM_OUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(t) = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.retain(|(client, _), _| !*client);
+    }
+}
+
 /// The cell at `pos` (a real position), if one is there.
 pub(crate) fn cell(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<Cell> {
     let id = level.block(host, pos).and_then(|b| b.id(host).map(str::to_owned))?;
     if !is_cell_block(&id) {
         return None;
     }
-    let dim = host.dimension();
+    cell_from(crate::screens::on_server_thread(), host.dimension(), pos, || host.block_entity(level, pos)?.data(host))
+}
+
+/// Only the server keeps `CELLS`; a client answers from what it draws (its data is `update_tag`'s) and caches nothing.
+fn cell_from(server: bool, dim: &'static str, pos: Pos, data: impl FnOnce() -> Option<Compound>) -> Option<Cell> {
+    if !server {
+        let drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.get(&pos).map(|d| d.cell.clone()));
+        return drawn.or_else(|| Some(drawn_of(&data()?).cell));
+    }
     if let Some(c) = with_cells(|t| t.get(&(dim, pos)).cloned()) {
         return Some(c);
     }
-    let c = read_cell(&host.block_entity(level, pos)?.data(host)?);
+    let c = read_cell(&data()?);
     with_cells(|t| t.insert((dim, pos), c.clone()));
     Some(c)
 }
@@ -658,6 +688,8 @@ pub(crate) fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: Pos) {
     }
     let dim = host.dimension();
     with_cells(|t| t.insert((dim, pos), c.clone()));
+    // A cell whose last part went has no tick left to say it no longer climbs.
+    crate::misc_blocks::note_cell(false, dim, pos, &c.parts);
     let arms = arms_at(&*host, level, pos, &c);
     let mut looks = match nbt.get(&java("looks")) {
         Some(Tag::Compound(l)) => l.clone(),
@@ -806,7 +838,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     with_cells(|t| t.insert((dim, pos), c.clone()));
     drop(read_span);
     // [blocks] A cable anchor on a side makes the cell climbable (`misc_blocks::is_ladder`).
-    crate::misc_blocks::note_cell(pos, &c.parts);
+    crate::misc_blocks::note_cell(false, dim, pos, &c.parts);
     let mut looks = Compound::new();
     for s in 0..6 {
         let Some(id) = c.parts[s].clone() else { continue };
@@ -1136,8 +1168,7 @@ pub(crate) fn place_cable(host: &mut dyn ServerHost, stack: &ItemStack, player: 
 pub(crate) fn picked_stack(host: &dyn Host, pos: Pos, player: u128) -> Option<ItemStack> {
     let level = here(host)?;
     let c = cell(host, level, pos)?;
-    let told = AIMS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.get(&player).copied());
-    match told {
+    match told_aim(player, host.dimension()) {
         Some((p, w)) if p == pos && w < 6 => crate::cells::new_stack(host, c.parts[w].as_deref()?, 1),
         Some((p, w)) if p == pos && (6..12).contains(&w) => facade_item(host, c.facades[w - 6].as_deref()?),
         _ => crate::cells::new_stack(host, &c.cable, 1),
@@ -1465,8 +1496,7 @@ pub(crate) fn break_cell(host: &mut dyn ServerHost, pos: Pos) -> bool {
     let o = [eye[0] - f64::from(pos[0]), eye[1] - f64::from(pos[1]), eye[2] - f64::from(pos[2])];
     let ray = pick_ray(&c, arms.unwrap_or(0), o, look).unwrap_or(12);
     // The player's own pick (their outline), when it names something on this cell; else the server's ray.
-    let told = AIMS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.get(&player.uuid()).copied());
-    let what = match told {
+    let what = match told_aim(player.uuid(), host.dimension()) {
         Some((p, w)) if p == pos && (w == 12 || (w < 6 && c.parts[w].is_some()) || (6..12).contains(&w) && c.facades[w - 6].is_some()) => w,
         _ => ray,
     };
@@ -1478,8 +1508,7 @@ pub(crate) fn break_cell(host: &mut dyn ServerHost, pos: Pos) -> bool {
 pub(crate) fn punched_part(host: &dyn ServerHost, level: LevelRef, pos: Pos, face: Pos) -> Option<(u128, usize)> {
     let c = cell(host, level, pos)?;
     let player = host.players().acting_player()?;
-    let told = AIMS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.get(&player.uuid()).copied());
-    if let Some((p, w)) = told
+    if let Some((p, w)) = told_aim(player.uuid(), host.dimension())
         && p == pos
         && w < 6
         && c.parts[w].is_some()
@@ -1601,13 +1630,10 @@ fn resync_queued(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) 
 
 // ---- Screens: the cell is each part's menu holder
 
-/// Each player's open part: its cell and side (the server's), and the last opened cell's parts (slot rules, which
-/// are asked without a player).
+/// Each player's open part: its cell and side (the server's).
 #[derive(Default)]
 pub(crate) struct Open {
     players: HashMap<u128, (Pos, usize)>,
-    last: [Option<String>; 6],
-    last_side: Option<usize>,
     /// The client's open part: side and id.
     client: Option<(usize, String)>,
 }
@@ -1664,11 +1690,7 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         debug(&format!("bus: use_cell {pos:?} hand {:?}: the same click again, its screen is already opening", click.hand));
         return Some(InteractionResult::SuccessServer);
     }
-    with_open(|o| {
-        o.players.insert(click.player, (pos, side));
-        o.last = c.parts.clone();
-        o.last_side = Some(side);
-    });
+    with_open(|o| o.players.insert(click.player, (pos, side)));
     // The client learns which part first; the menu opens at the tick's end (a LAN guest gets them in that order).
     let _ = crate::util::send_to_player(host, click.player, NET_BUS, format!("open {side} {id}").as_bytes());
     let dim = host.dimension();
@@ -1727,11 +1749,7 @@ pub(crate) fn queue_part_open(host: &mut dyn ServerHost, player: u128, pos: Pos,
     if !(crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id)) {
         return false;
     }
-    with_open(|o| {
-        o.players.insert(player, (pos, side));
-        o.last = c.parts.clone();
-        o.last_side = Some(side);
-    });
+    with_open(|o| o.players.insert(player, (pos, side)));
     let _ = crate::util::send_to_player(host, player, NET_BUS, format!("open {side} {id}").as_bytes());
     let dim = host.dimension();
     let mut g = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1777,20 +1795,22 @@ pub(crate) fn opened_part(host: &dyn Host, player: u128, pos: Pos) -> Option<(Po
     Some((hosted(pos, side), id, side))
 }
 
+/// The part on `side` the asker has open, when the menu's cell can't be read: a server answers only for `player`.
+fn open_part(server: bool, o: &Open, player: Option<u128>, side: usize, part_at: impl FnOnce(Pos) -> Option<String>) -> Option<String> {
+    if !server {
+        return o.client.as_ref().filter(|(s, _)| *s == side).map(|(_, id)| id.clone());
+    }
+    let (pos, open) = *o.players.get(&player?)?;
+    if open == side { part_at(pos) } else { None }
+}
+
 /// The menu a hosted part's slots follow (`menu_slot_rules` on `ae2:cable_bus`): its own, at its own index. The
-/// part is the one on that side of the menu's cell (`MenuSlotContext::pos`, the block entity read through the host,
-/// on both sides); without a position, the part this side last opened.
-pub(crate) fn slot_rules(host: &dyn Host, pos: Option<Pos>, slot: usize, f: impl FnOnce(&str, usize)) -> bool {
+/// part is the one on that side of the menu's cell (`MenuSlotContext::pos`, on both sides), else `open_part`.
+pub(crate) fn slot_rules(host: &dyn Host, player: Option<u128>, pos: Option<Pos>, slot: usize, f: impl FnOnce(&str, usize)) -> bool {
     let side = slot / SLOTS;
+    let part_at = |pos: Pos| cell(host, here(host)?, pos).and_then(|c| c.parts.get(side).cloned().flatten());
     let at_cell = pos.and_then(|pos| cell(host, here(host)?, pos)).map(|c| c.parts.get(side).cloned().flatten());
-    let part = at_cell.unwrap_or_else(|| {
-        with_open(|o| match &o.client {
-            Some((s, id)) if *s == side => Some(id.clone()),
-            Some(_) => None,
-            None if o.last_side == Some(side) => o.last.get(side).cloned().flatten(),
-            None => None,
-        })
-    });
+    let part = at_cell.unwrap_or_else(|| with_open(|o| open_part(crate::screens::on_server_thread(), o, player, side, part_at)));
     // The side's slots past its part's own are hidden on its screen (`screen`): none takes anything.
     let own = part.as_deref().and_then(crate::Mod::container_of).map_or(0, |c| c.slots);
     match part.as_deref().and_then(menu_name) {
@@ -1802,13 +1822,19 @@ pub(crate) fn slot_rules(host: &dyn Host, pos: Option<Pos>, slot: usize, f: impl
     }
 }
 
-/// Whether `slot` of a cell's menu is on the side `player` opened (`Open::players`, the server's). The screen hides
-/// the other sides' slots as it opens; the server refuses them (`devices::Menus::menu_slot_rules`) as its menu had
-/// none of them while the layout hid them on both sides. Unknown (no player, no record): no refusal of its own.
+/// Whether `slot` of a cell's menu is on the side the asker opened. The screen hides the other sides' slots as it
+/// opens; the server refuses them and the client predicts the same. Unknown (no record): no refusal of its own.
 pub(crate) fn on_open_side(player: Option<u128>, pos: Option<Pos>, slot: usize) -> bool {
+    with_open(|o| open_side_allows(crate::screens::on_server_thread(), o, player, pos, slot))
+}
+
+fn open_side_allows(server: bool, o: &Open, player: Option<u128>, pos: Option<Pos>, slot: usize) -> bool {
+    if !server {
+        return o.client.as_ref().is_none_or(|(side, _)| slot / SLOTS == *side);
+    }
     let (Some(player), Some(pos)) = (player, pos) else { return true };
-    match with_open(|o| o.players.get(&player).copied()) {
-        Some((cpos, side)) if cpos == pos => slot / SLOTS == side,
+    match o.players.get(&player) {
+        Some((cpos, side)) if *cpos == pos => slot / SLOTS == *side,
         _ => true,
     }
 }
@@ -1905,7 +1931,7 @@ static EXTRA_QUEUE: Mutex<Vec<Pos>> = Mutex::new(Vec::new());
 pub(crate) fn data_received(host: &dyn ClientHost, pos: Pos, nbt: &Compound) {
     note_bus_key(host);
     let d = drawn_of(nbt);
-    crate::misc_blocks::note_cell(pos, &d.cell.parts);
+    crate::misc_blocks::note_cell(true, host.dimension(), pos, &d.cell.parts);
     note_item_shapes(true, host.dimension(), pos, &d.cell, d.arms);
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pos, d);
     if let Some(t) = EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -1983,7 +2009,7 @@ pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'
     let d = drawn_of(event.entity.nbt());
     DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(event.pos, d.clone());
     // [blocks] The client's climbing reads it too.
-    crate::misc_blocks::note_cell(event.pos, &d.cell.parts);
+    crate::misc_blocks::note_cell(true, host.dimension(), event.pos, &d.cell.parts);
     let draw = &mut *event.draw;
     let looks = match event.entity.nbt().get(&java("looks")) {
         Some(Tag::Compound(l)) => l.clone(),
@@ -2356,6 +2382,7 @@ pub(crate) fn aimed_thing(host: &dyn ClientHost) -> Option<(Pos, String, bool)> 
 
 /// The aim to tell the server (sent from the client's tick).
 static AIM_OUT: Mutex<Option<String>> = Mutex::new(None);
+static AIM_LAST: Mutex<Option<(Pos, usize)>> = Mutex::new(None);
 
 pub(crate) fn client_tick(host: &mut dyn ClientHost) {
     if let Some(m) = AIM_OUT.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -2366,7 +2393,13 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
 
 /// Each player's aim on a cell (what their outline is on): which of the cell's things a break takes. Vanilla's break
 /// carries no hit point; the client's pick is checked against the cell (it must be there) and the player's reach.
-static AIMS: Mutex<Option<HashMap<u128, (Pos, usize)>>> = Mutex::new(None);
+static AIMS: Mutex<Option<HashMap<u128, (&'static str, Pos, usize)>>> = Mutex::new(None);
+
+/// The player's told aim, only in the level they told it in.
+fn told_aim(player: u128, dim: &str) -> Option<(Pos, usize)> {
+    let aims = AIMS.lock().unwrap_or_else(|e| e.into_inner());
+    aims.as_ref()?.get(&player).filter(|a| a.0 == dim).map(|a| (a.1, a.2))
+}
 
 pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
     if data.len() > 64 {
@@ -2385,7 +2418,7 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
         (0..3).map(|i| (e[i] - f64::from(pos[i]) - 0.5).powi(2)).sum::<f64>() < 8.0 * 8.0
     });
     if near {
-        aims.insert(player, (pos, f[3] as usize));
+        aims.insert(player, (host.dimension(), pos, f[3] as usize));
     }
 }
 
@@ -2393,12 +2426,8 @@ pub(crate) fn from_client(host: &mut dyn ServerHost, player: u128, data: &[u8]) 
 pub(crate) fn draw_outline(host: &dyn ClientHost, draw: &mut dyn WorldDrawContext) {
     let aim = aimed_boxes(host);
     // What the outline is on, for the tests (a line each time it changes).
-    thread_local! {
-        static LAST: std::cell::Cell<Option<(Pos, usize)>> = const { std::cell::Cell::new(None) };
-    }
     let now = aim.as_ref().map(|a| (a.0, a.1));
-    if LAST.get() != now {
-        LAST.set(now);
+    if std::mem::replace(&mut *AIM_LAST.lock().unwrap_or_else(|e| e.into_inner()), now) != now {
         *AIM_OUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now.map_or_else(|| "aim -".to_owned(), |(p, w)| format!("aim {} {} {} {w}", p[0], p[1], p[2])));
         if let Some((p, w)) = now {
             debug(&format!("bus aim {p:?} {}", if w < 6 { format!("part {}", SIDE_NAMES[w]) } else if w < 12 { format!("facade {}", SIDE_NAMES[w - 6]) } else { "cable".to_owned() }));
@@ -3071,5 +3100,73 @@ mod repeat_click_tests {
         assert!(!repeat_click(player, "minecraft:overworld", cell, 2, t0 + std::time::Duration::from_millis(60)));
         assert!(!repeat_click(player, "minecraft:the_nether", cell, 2, t0 + std::time::Duration::from_millis(70)));
         assert!(!repeat_click(player, "minecraft:the_nether", cell, 2, t0 + std::time::Duration::from_millis(400)));
+    }
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    fn nbt(cable: &str, part: &str) -> Compound {
+        let mut c = Cell { cable: cable.to_owned(), ..Cell::default() };
+        c.parts[2] = Some(part.to_owned());
+        let mut n = Compound::new();
+        write_cell(&mut n, &c);
+        n
+    }
+
+    #[test]
+    fn only_the_server_caches_cells() {
+        let (dim, pos) = ("minecraft:overworld", [5600, 1, 0]);
+        let part = |c: Option<Cell>| c.and_then(|c| c.parts[2].clone());
+        let before = update_tag(&nbt("ae2:fluix_glass_cable", "ae2:interface"));
+        assert_eq!(part(cell_from(false, dim, pos, || Some(before))).as_deref(), Some("ae2:interface"));
+        assert!(with_cells(|t| !t.contains_key(&(dim, pos))));
+        let after = update_tag(&nbt("ae2:fluix_glass_cable", "ae2:storage_bus"));
+        assert_eq!(part(cell_from(false, dim, pos, || Some(after))).as_deref(), Some("ae2:storage_bus"));
+        let saved = nbt("ae2:fluix_glass_cable", "ae2:interface");
+        assert_eq!(part(cell_from(true, dim, pos, || Some(saved))).as_deref(), Some("ae2:interface"));
+        assert_eq!(part(cell_from(true, dim, pos, || None)).as_deref(), Some("ae2:interface"));
+        with_cells(|t| t.remove(&(dim, pos)));
+    }
+
+    #[test]
+    fn slot_rules_answer_for_the_asker_only() {
+        let mut o = Open { client: Some((1, "ae2:interface".into())), ..Open::default() };
+        o.players.insert(7, ([0, 0, 0], 3));
+        let at = |_: Pos| Some("ae2:storage_bus".to_owned());
+        assert_eq!(open_part(true, &o, Some(7), 3, at).as_deref(), Some("ae2:storage_bus"));
+        assert_eq!(open_part(true, &o, Some(7), 1, at), None);
+        assert_eq!(open_part(true, &o, Some(8), 1, at), None);
+        assert_eq!(open_part(true, &o, None, 3, at), None);
+        assert_eq!(open_part(false, &o, None, 1, at).as_deref(), Some("ae2:interface"));
+        assert_eq!(open_part(false, &o, Some(7), 3, at), None);
+
+        assert!(open_side_allows(true, &o, Some(7), Some([0, 0, 0]), 3 * SLOTS));
+        assert!(!open_side_allows(true, &o, Some(7), Some([0, 0, 0]), SLOTS));
+        assert!(open_side_allows(true, &o, Some(8), Some([0, 0, 0]), SLOTS));
+        assert!(open_side_allows(false, &o, None, None, SLOTS));
+        assert!(!open_side_allows(false, &o, None, None, 3 * SLOTS));
+    }
+
+    #[test]
+    fn logout_and_level_drop_the_told_aim() {
+        let (player, other) = (0x56A, 0x56B);
+        let mut aims = AIMS.lock().unwrap();
+        let t = aims.get_or_insert_with(HashMap::new);
+        t.insert(player, ("minecraft:overworld", [1, 2, 3], 4));
+        t.insert(other, ("minecraft:overworld", [1, 2, 3], 4));
+        drop(aims);
+        assert_eq!(told_aim(player, "minecraft:overworld"), Some(([1, 2, 3], 4)));
+        assert_eq!(told_aim(player, "minecraft:the_nether"), None);
+        repeat_click(player, "minecraft:overworld", [1, 2, 3], 4, std::time::Instant::now());
+        with_open(|o| o.players.insert(player, ([1, 2, 3], 4)));
+        logged_out(player);
+        assert_eq!(told_aim(player, "minecraft:overworld"), None);
+        assert!(with_open(|o| !o.players.contains_key(&player)));
+        assert!(!repeat_click(player, "minecraft:overworld", [1, 2, 3], 4, std::time::Instant::now()));
+        assert_eq!(told_aim(other, "minecraft:overworld"), Some(([1, 2, 3], 4)));
+        logged_out(player);
+        logged_out(other);
     }
 }

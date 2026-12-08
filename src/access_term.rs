@@ -336,6 +336,10 @@ struct Client {
 
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn with<R>(f: impl FnOnce(&mut Client) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Client::default))

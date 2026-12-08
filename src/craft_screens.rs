@@ -147,6 +147,10 @@ pub(crate) struct CraftClient {
 
 static CLIENT: Mutex<Option<CraftClient>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn with<R>(f: impl FnOnce(&mut CraftClient) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(CraftClient::default))

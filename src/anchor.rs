@@ -451,6 +451,10 @@ pub(crate) fn update_tag(nbt: &Compound) -> Compound {
 /// The anchors the client last drew with their overlay on: their chunks, and the frame (game time) seen.
 static SHOWN: Mutex<Option<HashMap<Pos, (Vec<[i32; 2]>, i64)>>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub(crate) fn submit(event: &mut BlockEntitySubmitEvent<'_>) {
     let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let shown = g.get_or_insert_with(HashMap::new);
