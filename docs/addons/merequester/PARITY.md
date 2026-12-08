@@ -2,14 +2,14 @@
 
 Audited 2026-12-08 against ME Requester 1.2.1 (`1.20.1-forge` @ `411e55d`), on the current source for Sunrise Dev.
 
-**Parity: 30%** (9 of 30 rows are Same).
+**Parity: 20%** (9 of 45 rows are Same). Slice 2 rows are listed from `slices/mr2.md`; none is implemented yet.
 
 | Status | Rows |
 |---|---:|
 | Same | 9 |
 | deliberate difference | 0 |
-| engine-blocked | 0 |
-| missing | 5 |
+| engine-blocked | 1 |
+| missing | 19 |
 | untested | 16 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
@@ -30,7 +30,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| ME Requester Terminal (`merequester:requester_terminal`) | missing | Slice 2 (cable bus part item; not yet implemented) |
+| ME Requester Terminal part item (`merequester:requester_terminal`) | missing | Slice 2 (`slices/mr2.md`); not yet implemented |
 
 ## Network & Device
 
@@ -41,6 +41,9 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Exposed grid connections on 5 sides (all except front face) | untested | Slice 1 |
 | 6-way block orientation with vertical spin and `active` blockstate | untested | Slice 1 |
 | Active blockstate lights up when any request slot is non-`IDLE` | Same | Slice 1; `active=true` on `MISSING`, `active=false` after crafting completes |
+| ME Requester Terminal joins the grid as a display part (`AbstractDisplayPart`: channel, 0.5 AE/t idle) | missing | Slice 2; needs the `HostKind::TerminalPart` seam (`slices/mr2.md` S1) |
+| ME Requester Terminal placed on a cable bus side (and as a flat part block beside a cable) | missing | Slice 2 |
+| ME Requester Terminal off / on / has-channel models and light while powered | missing | Slice 2 |
 
 ## Request Loop & Autocrafting
 
@@ -66,8 +69,17 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Per-row amount and batch numeric input fields with Enter / submit button | Same | Slice 1; typed values applied through the submit button; the Enter key was not driven |
 | Per-row status icon and descriptive tooltip (`IDLE`, `MISSING`, `LINK`, `EXPORT`) | untested | Slice 1; the `MISSING` icon was covered by a tooltip in the screenshot, so no icon or tooltip was confirmed |
 | Input locking while a slot is in `LINK` or `EXPORT` status | untested | Slice 1 |
-| ME Requester Terminal menu & screen listing all requesters on the grid | missing | Slice 2 (not yet implemented) |
-| Remote editing of requester slots from the ME Requester Terminal | missing | Slice 2 (not yet implemented) |
+| ME Requester Terminal menu & screen listing all active requesters on the grid | missing | Slice 2; needs the part-use, grid and server-tick seams (`slices/mr2.md` S2-S4) |
+| Terminal groups requesters by name (anvil name or "ME Requester"), names sorted, then by position sort value | missing | Slice 2 |
+| Requester anvil name shown in the terminal (`getTerminalName`) | missing | Slice 2 |
+| Terminal search box: requester name or any requested item/fluid name; right-click clears | missing | Slice 2 |
+| "No ME Requesters found!" when nothing is listed (none, filtered out, or offline) | missing | Slice 2 |
+| Remote editing from the terminal: toggle, ghost key, amount and batch with Enter / submit | missing | Slice 2 |
+| Remote edits refused while the slot is `LINK` or `EXPORT` | missing | Slice 2 |
+| Terminal shows requester status changes live | missing | Slice 2 |
+| Terminal screen closes out of reach (8 blocks) or when the part is removed | missing | Slice 2 |
+| Shift-click an inventory stack into the first free request slot (`transferStackToMenu`) | missing | Slice 2 leaves it out: no quick-move hook for a mod menu without a block entity (`slices/mr2.md` F7, D-mr2-2) |
+| Terminal style toolbar button (row count) | missing | Slice 2 draws a fixed six rows: AE2's client terminal style is not exposed to addons (`slices/mr2.md` F8, D-mr2-3) |
 
 ## Recipes, Drops & Assets
 
@@ -76,7 +88,9 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Requester crafting recipe (`data/merequester/recipe/requester.json`) | untested | Slice 1 |
 | ME Requester loot table and `minecraft:mineable/pickaxe` tag | untested | Slice 1 |
 | ME Requester blockstates, models, textures, and `en_us` lang keys | Same | Slice 1; block model, textures, `facing` and `active` states and the menu title seen in game |
-| ME Requester Terminal crafting recipe, part models, and textures | missing | Slice 2 (not yet implemented) |
+| ME Requester Terminal crafting recipe (shapeless: illuminated panel, logic processor, ME Requester) | missing | Slice 2 |
+| ME Requester Terminal part models, textures, and `en_us` lang keys | missing | Slice 2 |
+| ME Requester Terminal drops itself when broken or removed | missing | Slice 2 |
 
 ## Config
 
@@ -88,4 +102,5 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| JEI / REI ghost-ingredient drag-and-drop into request slots | missing | JEI and REI are not present in Sunrise |
+| JEI ghost-ingredient drag-and-drop into request slots (requester and terminal) | engine-blocked | Builds for Sunrise Dev `814d486` contain no JEI code: the engine never enables the `jei` feature for the built-in JEI ([sunrise#8081](https://github.com/sunrise-org/sunrise/issues/8081)) |
+| REI ghost-ingredient drag-and-drop into request slots | missing | REI is not present in Sunrise |
