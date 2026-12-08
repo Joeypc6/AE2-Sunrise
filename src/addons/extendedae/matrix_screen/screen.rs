@@ -277,7 +277,7 @@ fn draw_screen(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], c: &
     }
     // Icon.CLEAR, then Icon.PATTERN_ACCESS_SHOW / HIDE as the pattern provider's toggle.
     state_button(d, o, TOOLBAR[0], [96.0, 0.0]);
-    state_button(d, o, TOOLBAR[1], if shown { [80.0, 80.0] } else { [64.0, 80.0] });
+    state_button(d, o, TOOLBAR[1], if shown { [64.0, 80.0] } else { [80.0, 80.0] });
     let most = c.max_scroll();
     let (sprite, dy) = if most == 0 {
         ("container/creative_inventory/scroller_disabled", 0.0)

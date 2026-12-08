@@ -579,5 +579,495 @@ check "after the restart the upgraded export bus part keeps its id" "$(ae2say da
 check "after the restart the ex terminal part is still on its cable bus" "$(ae2say data get block 26 100 2)" 'id: "extendedae:ex_pattern_access_part"'
 me_online "after the restart the ex terminal part is back on the network" 26 100 2 1
 
+section "extendedae: slice 3c recipes (real crafting table)"
+cmd "gamemode creative"
+pad 34 16 62 46 100
+c tp 40 104 24 >/dev/null; w 20
+cmd "setblock 35 100 17 minecraft:crafting_table"
+# B I G CELLS: crafts in the table at 35 100 17 (CELLS is 9 letters of B, I, G) and prints the result as "item xN".
+eae_craft(){
+  local items=("$1" "$2" "$3") cells=$4 keys=BIG i s
+  cmd "clear @s"
+  for i in 0 1 2; do cmd "item replace entity @s hotbar.$i with ${items[$i]} 64"; done
+  w 3; face 35 100 17; c interact 35 100 17 >/dev/null; w 8
+  for i in 0 1 2; do
+    c click-slot $i >/dev/null
+    for s in 0 1 2 3 4 5 6 7 8; do [ "${cells:$s:1}" = "${keys:$i:1}" ] && c click-slot $((100 + s)) right >/dev/null; done
+    c click-slot $i >/dev/null
+  done
+  w 5
+  c menu | python3 -c 'import json, sys; print(next(("%s x%d" % (s["stack"]["item"], s["stack"]["count"]) for s in json.load(sys.stdin)["slots"] if s["slot"] == 200 and s["stack"]), "nothing"))'
+  c close >/dev/null; w 3
+}
+same "the frame recipe makes 1 frame" "$(eae_craft minecraft:lapis_lazuli minecraft:iron_ingot ae2:quartz_glass BIBIGIBIB)" "extendedae:assembler_matrix_frame x1"
+same "the wall recipe makes 1 wall" "$(eae_craft ae2:fluix_smart_cable minecraft:quartz ae2:logic_processor BIBIGIBIB)" "extendedae:assembler_matrix_wall x1"
+same "the glass recipe makes 2 glass" "$(eae_craft ae2:fluix_smart_cable ae2:quartz_glass ae2:logic_processor BIBIGIBIB)" "extendedae:assembler_matrix_glass x2"
+same "the speed core recipe makes 2" "$(eae_craft ae2:red_lumen_paint_ball ae2:speed_card extendedae:assembler_matrix_wall BIBBGBBIB)" "extendedae:assembler_matrix_speed x2"
+same "the craft core recipe makes 2" "$(eae_craft ae2:purple_lumen_paint_ball extendedae:ex_molecular_assembler extendedae:assembler_matrix_wall BIBBGBBIB)" "extendedae:assembler_matrix_crafter x2"
+same "the pattern core recipe makes 2" "$(eae_craft ae2:blue_lumen_paint_ball extendedae:ex_pattern_provider extendedae:assembler_matrix_wall BIBBGBBIB)" "extendedae:assembler_matrix_pattern x2"
+cmd "clear @s"
+
+section "extendedae: slice 3c survival drops and cable arms"
+cmd "gamemode survival"
+for kind in frame wall glass pattern crafter speed; do
+  cmd "clear @s"; cmd "kill @e[type=minecraft:item]"
+  cmd "setblock 36 100 17 extendedae:assembler_matrix_$kind"; w 3
+  face 36 100 17
+  DROPS=$(c break 36 100 17 --timeout 30 | python3 -c 'import json, sys; print(" ".join("%s x%d" % kv for kv in sorted(json.load(sys.stdin).get("drops", {}).items())))')
+  same "a survival player breaking the matrix $kind gets it back" "$DROPS" "extendedae:assembler_matrix_$kind x1"
+done
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=minecraft:item]"
+cmd "setblock 36 102 43 ae2:fluix_glass_cable"
+cmd "setblock 36 101 43 extendedae:assembler_matrix_frame"
+cmd "setblock 36 103 43 extendedae:assembler_matrix_wall"
+cmd "setblock 36 102 42 extendedae:assembler_matrix_glass"
+cmd "setblock 36 102 44 extendedae:assembler_matrix_pattern"
+cmd "setblock 35 102 43 extendedae:assembler_matrix_crafter"
+cmd "setblock 37 102 43 extendedae:assembler_matrix_speed"
+w 20
+check "a cable draws an arm to each of the six matrix blocks" "$(c block 36 102 43)" "down=true,east=true,north=true,south=true,up=true,west=true"
+cmd "setblock 36 103 43 minecraft:stone"; w 5
+check "control: it draws no arm to stone" "$(c block 36 102 43)" "up=false"
+c fill 35 101 42 37 103 44 minecraft:air >/dev/null; w 5
+
+# X Y Z DX DY DZ GLASS CORE...: a matrix box (frame edges, wall faces, GLASS face of glass, cores inside, the last repeating).
+eae_matrix(){
+  local line
+  while read -r line; do cmd "$line"; done < <(python3 - "$@" <<'PY'
+import sys
+x0, y0, z0, dx, dy, dz = map(int, sys.argv[1:7])
+glass, cores = sys.argv[7], sys.argv[8:]
+faces = {"west": (0, 0), "east": (0, dx - 1), "down": (1, 0), "up": (1, dy - 1), "north": (2, 0), "south": (2, dz - 1)}
+groups = [[], [], [], []]
+inner = 0
+for y in range(dy):
+    for z in range(dz):
+        for x in range(dx):
+            p = (x, y, z)
+            n = sum(p[a] in (0, (dx, dy, dz)[a] - 1) for a in range(3))
+            if n >= 2:
+                group, kind = (0 if n == 2 else 1), "frame"
+            elif n == 1:
+                group, kind = 2, "glass" if glass in faces and p[faces[glass][0]] == faces[glass][1] else "wall"
+            else:
+                group, kind = 3, cores[min(inner, len(cores) - 1)]
+                inner += 1
+            groups[group].append("setblock %d %d %d extendedae:assembler_matrix_%s" % (x0 + x, y0 + y, z0 + z, kind))
+print("\n".join(line for g in groups for line in g))
+PY
+)
+}
+# X Y Z DX DY DZ: "total formed powered badshape" over the matrix blocks of a box; badshape counts frames not shaped as their edge.
+eae_box(){
+  python3 - "$CTL" "$SOCK" "$@" <<'PY'
+import json, subprocess, sys
+ctl, sock = sys.argv[1:3]
+x0, y0, z0, dx, dy, dz = map(int, sys.argv[3:9])
+total = formed = powered = bad = 0
+for x in range(dx):
+    for y in range(dy):
+        for z in range(dz):
+            reply = subprocess.run([ctl, "--socket", sock, "block", str(x0 + x), str(y0 + y), str(z0 + z)], capture_output=True, text=True).stdout
+            state = json.loads(reply)["state"]
+            if "assembler_matrix_" not in state:
+                continue
+            total += 1
+            formed += "formed=true" in state
+            powered += "powered=true" in state
+            if "assembler_matrix_frame" in state:
+                inside = [a for a, (v, n) in enumerate(zip((x, y, z), (dx, dy, dz))) if v not in (0, n - 1)]
+                want = "column_" + "xyz"[inside[0]] if len(inside) == 1 else "block"
+                bad += ("shape=" + want) not in state
+print(total, formed, powered, bad)
+PY
+}
+# ITEM INPUTS OUTPUTS: an encoded pattern item with its component, inputs and outputs as "N*item" words.
+eae_pattern(){
+  local kind=$1 list part e out=""
+  for list in "$2" "$3"; do
+    part=""
+    for e in $list; do part="$part\"${e%%\**}*${e#*\*}|0|0|\","; done
+    out="$out$([ -z "$out" ] && echo in || echo out):[${part%,}],"
+  done
+  echo "${kind}[minecraft:custom_data={\"ae2:pattern\":{${out%,}}}]"
+}
+# The channels the controller's first cable carries.
+eae_channels(){ me_node 41 100 19 | sed 's/.*channels=\([0-9]*\).*/\1/'; }
+eae_screen(){ c screen | python3 -c 'import json, sys; print(json.load(sys.stdin)["screen"])'; }
+# POS: a core's filled pattern slots as "0 1 ..." from its block data.
+eae_core_slots(){ ae2say data get block $* | grep -o 'Slot: [0-9]*b' | sed 's/Slot: \([0-9]*\)b/\1/' | sort -n | paste -sd' '; }
+# SHOT GUIW X0 Y0 X1 Y1: the count of red-orange pixels (the crossed-out icon's ring) in a GUI-pixel box.
+eae_box_red(){ python3 - "$@" <<'PY'
+import sys
+from PIL import Image
+path, gw, x0, y0, x1, y1 = sys.argv[1], float(sys.argv[2]), *map(float, sys.argv[3:7])
+im = Image.open(path).convert("RGB")
+k = im.width / gw
+print(sum(1 for r, g, b in im.crop((int(x0 * k), int(y0 * k), int(x1 * k), int(y1 * k))).getdata() if r > 200 and g < 110 and b < 60))
+PY
+}
+# X Y Z FROMX FROMZ: stands at FROMX FROMZ on the pad, uses the matrix block, and sets MX MY to the 195x199 screen's origin.
+eae_mtx_open(){
+  eae_stand "$4" 100 "$5"; c look-at block "$1" "$2" "$3" >/dev/null; w 3
+  c interact "$1" "$2" "$3" >/dev/null; w 15
+  read -r MX MY <<< "$(c ui | python3 -c 'import json, sys; w = next((w for w in json.load(sys.stdin)["widgets"] if w["id"] == "slot-9"), None); print(int(w["bounds"][0]) - 8, int(w["bounds"][1]) - 117) if w else print(0, 0)')"
+}
+eae_mtx_a(){ eae_mtx_open 45 101 27 42.5 27.5; }
+# LINE COL: the centre of a core slot of the open matrix screen.
+eae_mtx_slot(){ echo "$((MX + 16 + 18 * $2)) $((MY + 39 + 18 * $1))"; }
+# SHOT LINE COL: "look ink" of that slot in a screenshot.
+eae_mtx_look(){ eae_slot_look "$EVIDENCE_STEM-$1.png" "$GUI_W" "$((MX + 8 + 18 * $3))" "$((MY + 31 + 18 * $2))"; }
+# Moves the pointer off every tooltip (the title area takes no click).
+eae_mtx_park(){ c click-at "$((MX + 150))" "$((MY + 7))" >/dev/null; w 3; }
+# NAME: a shot of the open matrix screen, then the hash of its "Running Jobs: N" line.
+eae_jobs_hash(){ shot "$1" >/dev/null; eae_crop_hash "$EVIDENCE_STEM-$1.png" "$GUI_W" "$((MX + 80))" "$((MY + 19))" "$((MX + 168))" "$((MY + 28))"; }
+eae_toggle(){ c click-at "$((MX - 10))" "$((MY + 36))" >/dev/null; w 5; }
+eae_cancel(){ c click-at "$((MX - 10))" "$((MY + 16))" >/dev/null; }
+eae_idle(){ ae2say ae2debug eta | grep -q "No crafting CPU" && echo idle || echo busy; }
+# ITEM AMOUNT: plans at the 3c network and prints the finished plan line.
+eae_plan(){ plan_begin 41 100 19 "$1" "$2" >/dev/null; plan_wait 41 100 19 200; }
+eae_start(){ ae2say ae2debug plan 41 100 19 start; }
+# Waits until no CPU has a job and prints the game ticks that took since T0.
+eae_finish(){
+  local t0=$1 i
+  for i in $(seq 1 300); do [ "$(eae_idle)" = idle ] && break; w 1; done
+  echo $(($(gametime) - t0))
+}
+# OUTPUT: the matrix pushes of that output in the debug log, as "count|cards-ticks kinds|crafter positions|distinct threads|highest thread".
+eae_pushes(){
+  python3 - "$GAME_DIR/ae2-debug.log" "$1" <<'PY'
+import re, sys
+rows = []
+for line in open(sys.argv[1]):
+    m = re.match(r"push (\S+) to the assembler at \S+ (\[[^\]]*\]) thread (\d+) from \[[^\]]*\], (\d+) cards, (\d+) ticks", line)
+    if m and m.group(1) == sys.argv[2]:
+        rows.append(m.groups()[1:])
+print("%d|%s|%d|%d|%d" % (len(rows), ",".join(sorted({"%s-%s" % (r[2], r[3]) for r in rows})), len({r[0] for r in rows}),
+    len({(r[0], r[1]) for r in rows}), max((int(r[1]) for r in rows), default=-1)))
+PY
+}
+eae_log_reset(){ : > "$GAME_DIR/ae2-debug.log"; }
+# OUTPUT: "pushes|distinct threads" of that output in the debug log.
+eae_pushed(){ eae_pushes "$1" | cut -d'|' -f1,4; }
+touch "$GAME_DIR/ae2-debug"
+
+section "extendedae: slice 3c fixture: ME network, crafting CPU, pattern access terminal"
+me_network 40 100 18
+cmd "fill 37 100 20 40 102 23 ae2:crafting_accelerator"
+cmd "setblock 37 100 23 ae2:64k_crafting_storage"
+eae_bus_cell 41 100 21 "1=ae2:pattern_access_terminal"
+for x in 42 43 44 45; do cmd "setblock $x 100 21 ae2:fluix_glass_cable"; done
+for z in 22 23 24 25; do cmd "setblock 45 100 $z ae2:fluix_glass_cable"; done
+for z in $(seq 24 35); do cmd "setblock 37 100 $z ae2:fluix_glass_cable"; done
+for x in $(seq 38 53); do cmd "setblock $x 100 35 ae2:fluix_glass_cable"; done
+w 40
+me_online "the 3c crafting CPU is online" 40 100 20
+me_online "the 3c pattern access terminal is online" 41 100 21 1
+CH0=$(eae_channels)
+
+section "extendedae: slice 3c boxes that do not form"
+eae_matrix 40 100 36 3 3 3 north pattern
+eae_matrix 45 100 36 3 3 4 north crafter
+eae_matrix 50 100 36 8 3 4 north pattern crafter
+w 40
+same "a 3x3x3 box does not form: 27 blocks, none formed or powered" "$(eae_box 40 100 36 3 3 3 | cut -d' ' -f1-3)" "27 0 0"
+same "a 3x3x4 box with no pattern core does not form" "$(eae_box 45 100 36 3 3 4 | cut -d' ' -f1-3)" "36 0 0"
+same "an 8x3x4 box (edge over 7) does not form" "$(eae_box 50 100 36 8 3 4 | cut -d' ' -f1-3)" "96 0 0"
+me_offline "an unformed frame beside a powered cable is on no network" 40 100 36
+me_offline "an unformed wall beside a powered cable is on no network" 41 101 36
+same "the unformed boxes take no channel" "$(eae_channels)" "$CH0"
+eae_stand 41.5 100 33.5; c look-at block 41 101 36 >/dev/null; w 3; c interact 41 101 36 >/dev/null; w 10
+same "using an unformed block opens no screen" "$(eae_screen)" playing
+c close >/dev/null; w 3
+c fill 40 100 36 57 102 39 minecraft:air >/dev/null; w 10
+
+section "extendedae: slice 3c a 3x3x4 matrix forms on one channel"
+eae_matrix 45 100 26 3 3 4 west pattern crafter
+w 40
+read -r TOTAL FORMED POWERED BAD <<< "$(eae_box 45 100 26 3 3 4)"
+same "all 36 blocks are formed and powered" "$TOTAL $FORMED $POWERED" "36 36 36"
+same "frame shapes: edge middles are columns along their edge, corners are blocks" "$BAD" 0
+check "an x edge middle is column_x" "$(c block 46 100 26)" "shape=column_x"
+check "a y edge middle is column_y" "$(c block 45 101 26)" "shape=column_y"
+check "a z edge middle is column_z" "$(c block 45 100 27)" "shape=column_z"
+me_online "the near corner is online" 45 100 26
+me_online "the far corner is online" 47 102 29
+same "the whole matrix takes exactly one channel" "$(($(eae_channels) - CH0))" 1
+eae_from_north 46 100 26; c tp 42.5 100 28.0 >/dev/null; w 5; c look-at 45 101.5 28.0 >/dev/null; w 10
+shot eae3c-glass
+GUI_W=$(eae_gui_width)
+read -r _ MAGENTA <<< "$(eae_pixels "$EVIDENCE_STEM-eae3c-glass.png" "$GUI_W" 60 20 440 260)"
+same "the formed matrix draws no missing-texture pixels" "$MAGENTA" 0
+
+section "extendedae: slice 3c matrix menu"
+eae_mtx_a
+GUI_W=$(eae_gui_width)
+same "using a glass block opens a container screen" "$(eae_screen)" container
+same "it is the 195x199 matrix screen, centred" "$MX $MY" "$(c ui | python3 -c 'import json, sys; w, h = json.load(sys.stdin)["gui_size"]; print(int((w - 195) // 2), int((h - 199) // 2))')"
+eae_mtx_park
+shot eae3c-menu-empty
+check "slot 0 and slot 35 are drawn empty (4 rows of 9)" "$(eae_mtx_look eae3c-menu-empty 0 0) / $(eae_mtx_look eae3c-menu-empty 3 8)" "^plain 0 / plain 0$"
+c close >/dev/null; w 3
+AT="$MX $MY"
+eae_mtx_open 46 101 26 46.5 23.5
+same "a wall block opens the same menu" "$(eae_screen) $MX $MY" "container $AT"
+c close >/dev/null; w 3
+eae_mtx_open 45 102 26 42.5 26.5
+same "a frame block opens it too" "$(eae_screen)" container
+c close >/dev/null; w 3
+
+section "extendedae: slice 3c patterns in by hopper and by hand"
+STICK=$(eae_pattern ae2:crafting_pattern "1*minecraft:oak_planks 1*minecraft:oak_planks" "4*minecraft:stick")
+BIRCH=$(eae_pattern ae2:crafting_pattern "1*minecraft:birch_planks" "1*minecraft:birch_button")
+PROC=$(eae_pattern ae2:processing_pattern "1*minecraft:oak_log" "4*minecraft:oak_planks")
+cmd "setblock 46 103 27 minecraft:hopper[facing=down]"
+cmd "item replace block 46 103 27 container.0 with $PROC"
+cmd "item replace block 46 103 27 container.1 with $STICK"
+w 60
+same "the hopper's crafting pattern lands in core slot 0" "$(eae_core_slots 46 101 27)" 0
+check "and it is the stick pattern" "$(ae2say data get block 46 101 27)" '4\*minecraft:stick'
+same "the processing pattern stays in the hopper" "$(eae_slot 46 103 27 0)" "ae2:processing_pattern x1"
+cmd "setblock 46 103 27 minecraft:air"; cmd "kill @e[type=minecraft:item]"; cmd "clear @s"
+cmd "item replace entity @s hotbar.0 with $BIRCH"
+cmd "item replace entity @s hotbar.1 with $PROC"
+w 3
+eae_mtx_a
+c click-slot 0 >/dev/null; w 3; c click-at $(eae_mtx_slot 0 1) >/dev/null; w 8
+same "a click puts a carried crafting pattern into core slot 1" "$(eae_core_slots 46 101 27)" "0 1"
+c click-slot 1 >/dev/null; w 3; c click-at $(eae_mtx_slot 0 2) >/dev/null; w 8
+same "a click with a processing pattern is refused" "$(eae_core_slots 46 101 27)" "0 1"
+c click-slot 1 >/dev/null; w 3
+c click-slot 1 shift >/dev/null; w 8
+same "shift-clicking the processing pattern in the inventory moves nothing into the matrix" "$(eae_core_slots 46 101 27)" "0 1"
+c key shift down >/dev/null; w 2; c click-at $(eae_mtx_slot 0 1) >/dev/null; w 3; c key shift up >/dev/null; w 8
+same "shift-clicking core slot 1 takes the pattern out" "$(eae_core_slots 46 101 27)" 0
+same "and into the inventory" "$(eae_have ae2:crafting_pattern)" 1
+BIRCH_SLOT=$(c inventory | python3 -c '
+import json, sys
+def walk(v):
+    if isinstance(v, dict):
+        if v.get("item") == "ae2:crafting_pattern" and "slot" in v:
+            yield v["slot"]
+        v = list(v.values())
+    if isinstance(v, list):
+        for x in v:
+            yield from walk(x)
+print(next(walk(json.load(sys.stdin)), ""))')
+echo "  the pattern is in inventory slot ${BIRCH_SLOT:-none}"
+c click-slot "${BIRCH_SLOT:-0}" shift >/dev/null; w 8
+same "shift-clicking it in the inventory sends it back to the first empty core slot" "$(eae_core_slots 46 101 27)" "0 1"
+same "and out of the inventory" "$(eae_have ae2:crafting_pattern)" 0
+cmd "clear @s"
+
+section "extendedae: slice 3c matrix menu search"
+c close >/dev/null; w 3
+eae_mtx_a
+c type stick >/dev/null; w 5; eae_mtx_park; shot eae3c-search-stick
+check "search 'stick': slot 0 green, the birch button slot dimmed" "$(eae_mtx_look eae3c-search-stick 0 0 | cut -d' ' -f1) $(eae_mtx_look eae3c-search-stick 0 1 | cut -d' ' -f1)" "^green dim$"
+c click-at "$((MX + 30))" "$((MY + 22))" right >/dev/null; w 3
+c type button >/dev/null; w 5; eae_mtx_park; shot eae3c-search-button
+check "right-click clears, and 'button' turns the fills round" "$(eae_mtx_look eae3c-search-button 0 0 | cut -d' ' -f1) $(eae_mtx_look eae3c-search-button 0 1 | cut -d' ' -f1)" "^dim green$"
+c click-at "$((MX + 30))" "$((MY + 22))" right >/dev/null; w 3; eae_mtx_park; shot eae3c-search-cleared
+check "a cleared search tints nothing" "$(eae_mtx_look eae3c-search-cleared 0 0 | cut -d' ' -f1) $(eae_mtx_look eae3c-search-cleared 0 1 | cut -d' ' -f1)" "^plain plain$"
+
+section "extendedae: slice 3c show or hide in the pattern access terminal"
+RED_SHOWN=$(eae_box_red "$EVIDENCE_STEM-eae3c-search-cleared.png" "$GUI_W" "$((MX - 18))" "$((MY + 28))" "$((MX - 2))" "$((MY + 44))")
+same "while shown the toggle draws the show icon, not the crossed-out one (red pixels)" "$RED_SHOWN" 0
+eae_toggle; eae_mtx_park; shot eae3c-menu-hidden
+check "the toggle writes the hide flag on the pattern core" "$(ae2say data get block 46 101 27)" 'pat_hide: 1L'
+RED_HIDDEN=$(eae_box_red "$EVIDENCE_STEM-eae3c-menu-hidden.png" "$GUI_W" "$((MX - 18))" "$((MY + 28))" "$((MX - 2))" "$((MY + 44))")
+if [ "$RED_HIDDEN" -gt 50 ]; then ok "while hidden the toggle draws the crossed-out icon"; else no "while hidden the toggle draws the crossed-out icon" "red=$RED_HIDDEN"; fi
+c close >/dev/null; w 3
+# NAME: opens the terminal, shoots it, and sets AX AY and TINK0 TINK1 (ink of the first two slots under the group header).
+eae_term(){
+  eae_open_up 41 100 21
+  read -r AX AY _ <<< "$(eae_pat_geom ae2)"
+  shot "$1" >/dev/null
+  read -r _ TINK0 <<< "$(eae_slot_look "$EVIDENCE_STEM-$1.png" "$GUI_W" "$((AX + 8))" "$((AY + 36))")"
+  read -r _ TINK1 <<< "$(eae_slot_look "$EVIDENCE_STEM-$1.png" "$GUI_W" "$((AX + 26))" "$((AY + 36))")"
+}
+eae_term eae3c-terminal-hidden
+if [ "$TINK0" -lt 5 ] && [ "$TINK1" -lt 5 ]; then ok "the hidden pattern core is not listed in the terminal"; else no "the hidden pattern core is not listed" "ink=$TINK0 $TINK1"; fi
+c close >/dev/null; w 3
+eae_mtx_a; eae_toggle
+check "toggling again clears the hide flag" "$(ae2say data get block 46 101 27)" 'pat_hide: 0L'
+c close >/dev/null; w 3
+eae_term eae3c-terminal-shown
+if [ "$TINK0" -gt 40 ] && [ "$TINK1" -gt 40 ]; then ok "the terminal lists the pattern core's patterns under its group"; else no "the terminal lists the pattern core's patterns" "ink=$TINK0 $TINK1"; fi
+c click-at "$((AX + 16))" "$((AY + 44))" >/dev/null; w 8
+same "a click in the terminal takes the pattern out of the core" "$(eae_core_slots 46 101 27)" 1
+c click-at "$((AX + 16))" "$((AY + 44))" >/dev/null; w 8
+same "and a second click puts it back" "$(eae_core_slots 46 101 27)" "0 1"
+cmd "item replace entity @s hotbar.0 with $PROC"; w 3
+c click-slot 0 >/dev/null; w 3; c click-at "$((AX + 52))" "$((AY + 44))" >/dev/null; w 8
+same "the terminal refuses a processing pattern in a core slot" "$(eae_core_slots 46 101 27)" "0 1"
+c click-slot 0 >/dev/null; w 3; c close >/dev/null; w 3; cmd "clear @s"
+
+section "extendedae: slice 3c crafting with no speed cores: 8 threads, 5 ticks, CPU ETA"
+for _ in 1 2 3 4; do me_insert minecraft:oak_planks 64 || no "oak planks went into storage" "$(me_iface_items)"; done
+check "the plan for 512 sticks is complete" "$(eae_plan minecraft:stick 512)" "simulation=0"
+eae_log_reset
+T0=$(gametime)
+check "the job starts" "$(eae_start)" "^started "
+ETA=$(ae2say ae2debug eta)
+echo "  $ETA"
+LEFT=$(echo "$ETA" | sed -n 's/.* left \([0-9.]*\)s stall \([0-9]*\) .*/\1 \2/p')
+same "the CPU's ETA is real time over the craft cores (1.5 to 5 s for 128 crafts, not stalled)" "$(python3 -c 'import sys; w = sys.argv[1].split(); print("yes" if len(w) == 2 and 1.5 <= float(w[0]) <= 5 and w[1] == "0" else "no")' "$LEFT")" yes
+TOOK=$(eae_finish "$T0")
+echo "  512 sticks took $TOOK ticks"
+same "128 crafts all ran at 0 cards and 5 ticks on the one craft core, on threads 0..7" "$(eae_pushes minecraft:stick)" "128|0-5|1|8|7"
+same "128 crafts on 8 threads of 5 ticks take at least 80 ticks and under 130" "$([ "$TOOK" -ge 80 ] && [ "$TOOK" -lt 130 ] && echo yes || echo no)" yes
+same "the network holds the sticks (a full stack read)" "$(me_count minecraft:stick)" 64
+same "and the planks are used up" "$(me_count minecraft:oak_planks)" 0
+
+section "extendedae: slice 3c Running Jobs"
+# NAME KNOWN...: "changed" once the Running Jobs line differs from every KNOWN hash; the menu view is sent every 5 ticks.
+eae_jobs_changed(){
+  local h k name=$1; shift
+  h=$(eae_jobs_hash "$name")
+  for k in "$@"; do [ "$h" = "$k" ] && { echo same; return; }; done
+  echo changed
+}
+me_insert minecraft:oak_planks 64 || no "oak planks went into storage" "$(me_iface_items)"
+check "the plan for 128 sticks is complete" "$(eae_plan minecraft:stick 128)" "simulation=0"
+eae_mtx_a; eae_mtx_park
+JOBS0=$(eae_jobs_hash eae3c-jobs-idle)
+cmd "tick rate 1"
+check "the job starts" "$(eae_start)" "^started "
+eventually "Running Jobs changes while crafts run (see eae3c-jobs-running)" 8 1 "^changed$" eae_jobs_changed eae3c-jobs-running "$JOBS0"
+JOBS8=$(eae_jobs_hash eae3c-jobs-running)
+cmd "tick rate 20"
+eventually "the sticks finish" 20 10 "^idle$" eae_idle
+w 10
+same "and Running Jobs returns to 0" "$(eae_jobs_hash eae3c-jobs-done)" "$JOBS0"
+c close >/dev/null; w 3
+
+section "extendedae: slice 3c cancel returns the ingredients"
+me_insert minecraft:birch_planks 8 || no "birch planks went into storage" "$(me_iface_items)"
+check "the plan for 8 birch buttons is complete" "$(eae_plan minecraft:birch_button 8)" "simulation=0"
+eae_mtx_a; eae_mtx_park
+cmd "tick rate 1"
+eae_log_reset
+check "the job starts" "$(eae_start)" "^started "
+eventually "all 8 crafts are in flight at once" 8 1 "^8|8$" eae_pushed minecraft:birch_button
+eae_cancel; w 2
+cmd "tick rate 20"
+eae_mtx_park; w 20
+same "after the cancel button Running Jobs is 0" "$(eae_jobs_hash eae3c-cancel-after)" "$JOBS0"
+c close >/dev/null; w 40
+check "the CPU still waits for the 8 buttons that were cancelled" "$(ae2say ae2debug eta)" 'owed \["minecraft:birch_buttonx8"\]'
+same "the 8 birch planks are back in the network" "$(me_count minecraft:birch_planks)" 8
+same "and no button was made" "$(me_count minecraft:birch_button)" 0
+me_insert minecraft:birch_button 8 || no "birch buttons went into storage" "$(me_iface_items)"
+eventually "the waiting CPU takes the buttons inserted by hand and ends the job" 10 10 "^idle$" eae_idle
+
+section "extendedae: slice 3c break and re-form"
+cmd "setblock 45 102 27 minecraft:air"; w 30
+same "without one edge frame all 35 blocks left are unformed and unpowered" "$(eae_box 45 100 26 3 3 4 | cut -d' ' -f1-3)" "35 0 0"
+same "the channel is released" "$(eae_channels)" "$CH0"
+me_offline "a block of the broken matrix is on no network" 47 102 29
+same "the pattern core keeps its patterns" "$(eae_core_slots 46 101 27)" "0 1"
+eae_stand 43.5 100 27.5; c look-at block 45 101 27 >/dev/null; w 3; c interact 45 101 27 >/dev/null; w 10
+same "the broken matrix opens no menu" "$(eae_screen)" playing
+c close >/dev/null; w 3
+hand extendedae:assembler_matrix_frame; w 3
+eae_stand 43.5 100 27.5; c place 45 102 27 >/dev/null; w 30
+check "a frame placed by hand into the edge takes column_z" "$(c block 45 102 27)" "shape=column_z"
+same "and the matrix is formed and powered again" "$(eae_box 45 100 26 3 3 4)" "36 36 36 0"
+same "on one channel again" "$(($(eae_channels) - CH0))" 1
+cmd "clear @s"; cmd "kill @e[type=minecraft:item]"
+cmd "setblock 45 101 27 minecraft:air"; cmd "gamemode survival"; w 10
+eae_stand 43.5 100 27.5
+DROPS=$(c break 46 101 27 --timeout 30 | python3 -c 'import json, sys; print(" ".join("%s x%d" % kv for kv in sorted(json.load(sys.stdin).get("drops", {}).items())))')
+same "breaking the pattern core drops it and its two patterns" "$DROPS" "ae2:crafting_pattern x2 extendedae:assembler_matrix_pattern x1"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=minecraft:item]"
+cmd "setblock 45 101 27 extendedae:assembler_matrix_glass"
+cmd "setblock 46 101 27 extendedae:assembler_matrix_pattern"
+w 20
+cmd "item replace block 46 101 27 container.0 with $STICK"
+cmd "item replace block 46 101 27 container.1 with $BIRCH"
+w 30
+same "rebuilt, the matrix forms again" "$(eae_box 45 100 26 3 3 4)" "36 36 36 0"
+
+section "extendedae: slice 3c one speed core: 4 ticks a craft"
+for x in $(seq 46 54); do cmd "setblock $x 100 25 ae2:fluix_glass_cable"; done
+eae_matrix 49 100 26 3 3 5 west pattern crafter speed
+w 40
+same "the 3x3x5 matrix forms" "$(eae_box 49 100 26 3 3 5)" "45 45 45 0"
+same "two matrices take two channels" "$(($(eae_channels) - CH0))" 2
+cmd "item replace block 50 101 27 container.0 with $(eae_pattern ae2:crafting_pattern "1*minecraft:oak_planks 1*minecraft:oak_planks 1*minecraft:oak_planks 1*minecraft:oak_planks" "1*minecraft:crafting_table")"
+w 30
+for _ in 1 2; do me_insert minecraft:oak_planks 64 || no "oak planks went into storage" "$(me_iface_items)"; done
+check "the plan for 32 crafting tables is complete" "$(eae_plan minecraft:crafting_table 32)" "simulation=0"
+eae_log_reset
+T0=$(gametime)
+check "the job starts" "$(eae_start)" "^started "
+TOOK=$(eae_finish "$T0")
+echo "  32 crafts with 1 speed core took $TOOK ticks"
+same "32 crafts ran at 1 card and 4 ticks" "$(eae_pushes minecraft:crafting_table)" "32|1-4|1|8|7"
+same "the network holds the 32 crafting tables" "$(me_count minecraft:crafting_table)" 32
+
+section "extendedae: slice 3c 5x5x5: 23 speed cores cap at 5, two craft cores run 16 jobs"
+eae_matrix 54 100 26 5 5 5 north pattern pattern crafter crafter speed
+w 60
+same "the 5x5x5 matrix forms" "$(eae_box 54 100 26 5 5 5)" "125 125 125 0"
+same "three matrices take three channels" "$(($(eae_channels) - CH0))" 3
+cmd "item replace block 55 101 27 container.0 with $(eae_pattern ae2:crafting_pattern "1*minecraft:oak_planks" "1*minecraft:oak_button")"
+cmd "item replace block 56 101 27 container.0 with $(eae_pattern ae2:crafting_pattern "1*minecraft:oak_planks 1*minecraft:oak_planks" "1*minecraft:oak_pressure_plate")"
+cmd "item replace block 56 101 27 container.35 with $(eae_pattern ae2:crafting_pattern "1*minecraft:jungle_planks" "1*minecraft:jungle_button")"
+w 30
+for _ in 1 2 3 4; do me_insert minecraft:oak_planks 64 || no "oak planks went into storage" "$(me_iface_items)"; done
+check "the plan for 256 oak buttons is complete" "$(eae_plan minecraft:oak_button 256)" "simulation=0"
+eae_mtx_open 56 102 26 56.5 23.5
+eae_mtx_park
+cmd "tick rate 1"
+eae_log_reset
+check "the job starts" "$(eae_start)" "^started "
+eventually "Running Jobs shows a third value with two craft cores (see eae3c-jobs-16)" 8 1 "^changed$" eae_jobs_changed eae3c-jobs-16 "$JOBS0" "$JOBS8"
+cmd "tick rate 20"
+eventually "the 256 crafts finish" 20 10 "^idle$" eae_idle
+same "all ran at 5 cards and 1 tick, on 16 threads over the two craft cores" "$(eae_pushes minecraft:oak_button)" "256|5-1|2|16|7"
+same "the network holds the oak buttons (a full stack read)" "$(me_count minecraft:oak_button)" 64
+
+section "extendedae: slice 3c two pattern cores: 8 rows, scroll and search"
+c close >/dev/null; w 3
+eae_mtx_open 56 102 26 56.5 23.5
+eae_mtx_park; shot eae3c-scroll-top
+read -r _ TOP00 <<< "$(eae_mtx_look eae3c-scroll-top 0 0)"
+read -r _ TOP38 <<< "$(eae_mtx_look eae3c-scroll-top 3 8)"
+if [ "$TOP00" -gt 40 ] && [ "$TOP38" -lt 5 ]; then ok "at the top the first core's slot 0 is drawn and its slot 35 is empty"; else no "the first core's rows are at the top" "ink=$TOP00 $TOP38"; fi
+for _ in 1 2; do c scroll-at "$((MX + 90))" "$((MY + 60))" -1 >/dev/null; done; w 3
+shot eae3c-scroll-bottom
+read -r _ BOT00 <<< "$(eae_mtx_look eae3c-scroll-bottom 0 0)"
+read -r _ BOT38 <<< "$(eae_mtx_look eae3c-scroll-bottom 3 8)"
+if [ "$BOT00" -gt 40 ] && [ "$BOT38" -gt 40 ]; then ok "scrolled down, the second core's slot 0 and slot 35 are drawn"; else no "scrolling shows the second core" "ink=$BOT00 $BOT38"; fi
+c click-at "$((MX + 30))" "$((MY + 22))" >/dev/null; c type plate >/dev/null; w 5
+for _ in 1 2; do c scroll-at "$((MX + 90))" "$((MY + 60))" -1 >/dev/null; done; w 3
+shot eae3c-search-plate
+check "search 'plate' over two cores: the plate pattern is green, the jungle button dimmed" "$(eae_mtx_look eae3c-search-plate 0 0 | cut -d' ' -f1) $(eae_mtx_look eae3c-search-plate 3 8 | cut -d' ' -f1)" "^green dim$"
+eae_toggle
+check "hiding sets the flag on the first pattern core" "$(ae2say data get block 55 101 27)" 'pat_hide: 1L'
+check "and on the second" "$(ae2say data get block 56 101 27)" 'pat_hide: 1L'
+c close >/dev/null; w 3
+
+section "extendedae: slice 3c state persists across kit_relaunch"
+kit_relaunch
+c tp 44 104 24 >/dev/null; w 100
+me_online "after the restart the 3x3x4 matrix is back on the network" 47 102 29
+same "after the restart the 3x3x4 matrix is formed, powered and shaped" "$(eae_box 45 100 26 3 3 4)" "36 36 36 0"
+same "after the restart the 5x5x5 matrix is formed and powered" "$(eae_box 54 100 26 5 5 5)" "125 125 125 0"
+same "after the restart the matrices still take one channel each" "$(($(eae_channels) - CH0))" 3
+same "after the restart the 3x3x4 core keeps its patterns" "$(eae_core_slots 46 101 27)" "0 1"
+same "after the restart the second large core keeps slots 0 and 35" "$(eae_core_slots 56 101 27)" "0 35"
+check "after the restart the hide flag stays on" "$(ae2say data get block 56 101 27)" 'pat_hide: 1L'
+touch "$GAME_DIR/ae2-debug"
+me_insert minecraft:birch_planks 4 || no "birch planks went into storage" "$(me_iface_items)"
+BUTTONS=$(me_count minecraft:birch_button)
+eventually "after the restart the matrix pattern is planned again" 10 10 "simulation=0" eae_plan minecraft:birch_button 8
+check "and the job starts" "$(eae_start)" "^started "
+eventually "and finishes" 20 10 "^idle$" eae_idle
+eventually "after the restart the matrix crafted 8 more buttons" 5 20 "^$((BUTTONS + 8))$" me_count minecraft:birch_button
+rm -f "$GAME_DIR/ae2-debug" "$GAME_DIR/ae2-debug.log"
+
 section "extendedae: slice 3 (remaining 1.20.1-forge features)"
 skip "slice 3: remaining 1.20.1-forge features, one check each as PARITY.md lists them"
