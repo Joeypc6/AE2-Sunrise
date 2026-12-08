@@ -40,7 +40,6 @@
     "minecraft:repairable": {
       "items": "advanced_ae:quantum_alloy"
     },
-    "minecraft:unbreakable": {},
     "minecraft:dyed_color": 7409829
   }
 }
