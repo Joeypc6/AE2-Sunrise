@@ -80,6 +80,82 @@ print(white, magenta)
 PY
 }
 eae_gui_width(){ c ui | python3 -c 'import json, sys; print(json.load(sys.stdin)["gui_size"][0])'; }
+# N: the drive's cell N look string, as `data get` shows it ("1k_item_cell:1", "extendedae:block/drive/infinity_cell:2").
+eae_cell_look(){ ae2say data get block $ME_DRIVE | python3 -c 'import re, sys; m = re.search(r"cells: \[([^\]]*)\]", sys.stdin.read()); print([s.strip().strip("\"") for s in m.group(1).split(",")][int(sys.argv[1])])' "$1"; }
+# ITEM: how many the player carries.
+eae_have(){ c inventory | python3 -c 'import json, sys; print(json.load(sys.stdin)["counts"].get(sys.argv[1], 0))' "$1"; }
+# KIND: the open access terminal screen's "ox oy rows", worked out from the first inventory slot (ex: 209 wide, inventory at 22; ae2: 195 wide, inventory at 8).
+eae_pat_geom(){
+  c ui | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+W, H = d["gui_size"]
+kind = sys.argv[1]
+w9 = next((w for w in d["widgets"] if w["id"] == "slot-9"), None)
+if not w9:
+    sys.exit()
+x9, y9 = w9["bounds"][:2]
+for rows in range(2, 40):
+    h = 148 + 18 * rows if kind == "ex" else 114 + 18 * rows
+    oy = int((H - h) / 2)
+    y = oy + h - 82 if kind == "ex" else oy + 17 + 18 * rows + 14
+    if int(y) == int(y9):
+        print(int(x9 - (22 if kind == "ex" else 8)), oy, rows)
+        break' "$1"
+}
+# SHOT GUIW X Y: "green", "dim" or "plain" for the 16x16 slot at GUI point X Y by its four corner pixels, then the count of pixels unlike them ("ink": an item is drawn).
+eae_slot_look(){
+  python3 - "$@" <<'PY'
+import sys
+from PIL import Image
+path, gw, x, y = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+im = Image.open(path).convert("RGB")
+k = im.width / gw
+def px(dx, dy): return im.getpixel((int((x + dx + 0.5) * k), int((y + dy + 0.5) * k)))
+corners = [px(0, 0), px(15, 0), px(0, 15), px(15, 15)]
+r, g, b = (sum(c[i] for c in corners) / 4 for i in range(3))
+look = "green" if g - r > 40 and g - b > 40 else "dim" if r < 110 and abs(r - g) < 12 else "plain"
+ink = sum(1 for ix in range(2, 14) for iy in range(2, 14) if sum(abs(px(ix, iy)[i] - (r, g, b)[i]) for i in range(3)) > 90)
+print(look, ink)
+PY
+}
+# SHOT: the count of pure red pixels in the whole frame.
+eae_red(){ python3 - "$1" <<'PY'
+import sys
+from PIL import Image
+print(sum(1 for r, g, b in Image.open(sys.argv[1]).convert("RGB").getdata() if r > 200 and g < 40 and b < 40))
+PY
+}
+# SHOT GUIW X0 Y0 X1 Y1: a short hash of a GUI-pixel box of a screenshot.
+eae_crop_hash(){ python3 - "$@" <<'PY'
+import hashlib, sys
+from PIL import Image
+path, gw, x0, y0, x1, y1 = sys.argv[1], float(sys.argv[2]), *map(float, sys.argv[3:7])
+im = Image.open(path).convert("RGB")
+k = im.width / gw
+print(hashlib.md5(im.crop((int(x0 * k), int(y0 * k), int(x1 * k), int(y1 * k))).tobytes()).hexdigest()[:10])
+PY
+}
+# X Y Z: teleports the player to the point, retrying until the game's own state reports its block (a tp can be dropped while a screen closes).
+eae_stand(){
+  local i bp want="$(python3 -c 'import math, sys; print([math.floor(float(sys.argv[1])), math.floor(float(sys.argv[3]))])' "$@")"
+  for i in 1 2 3 4 5; do
+    c release >/dev/null; cmd "tp @s $1 $2 $3"; w 6
+    bp=$(c state | python3 -c 'import json, sys; p = json.load(sys.stdin)["player"]["block_pos"]; print([p[0], p[2]])')
+    [ "$bp" = "$want" ] && return 0
+  done
+  echo "  eae_stand: wanted $want, the player is at $bp"; return 1
+}
+# X Y Z: stands above a cable bus and opens the part on its up side.
+eae_open_up(){ eae_stand "$1.5" 101 "$(($3 + 2)).5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" >/dev/null; w 15; }
+# SIDE X Y Z: faces a cable bus from 3 blocks west (WEST of x, on the pad) at the part's plate on the west side, and sneak-uses the held item.
+eae_sneak_west(){ eae_stand "$(($1 - 2)).5" 100 "$3.5"; c look-at "$1.1" 100.5 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
+# X Y Z: sneak-uses the held item on the up side of a cable bus, from above.
+eae_sneak_up(){ eae_stand "$1.5" 101 "$(($3 - 2)).5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
+# N: the line of an access terminal's rows the provider's slot row at offset N shows on, scrolled to the bottom, with ROWS lines: after one header line.
+eae_line(){ if [ "$2" -ge 5 ]; then echo $((1 + $1 / 9)); else echo $(($2 - 1 - (27 - $1) / 9)); fi; }
+# X Y Z: stands 2 blocks north of a block and faces it.
+eae_from_north(){ eae_stand "$1.5" "$2" "$(($3 - 2)).5"; c look-at block "$1" "$2" "$3" >/dev/null; w 3; }
 
 section "extendedae: ME network fixture"
 pad 20 -4 36 14 100
@@ -255,9 +331,252 @@ me_online "after the restart the provider is back on the network" $ME_PORT
 me_online "after the restart the extended interface is back on the network" 24 100 3
 me_online "after the restart the extended export bus is back on the network" 30 100 3 4
 
-section "extendedae: slice 2 (infinity cells and pattern access)"
-skip "slice 2: extendedae:infinity_cell (water and cobblestone records as NBT) supplies unlimited stock to the network"
-skip "slice 2: extendedae:ex_pattern_access_part lists and edits grid pattern providers"
+section "extendedae: slice 2 infinity cells (water and cobblestone records) in the drive"
+cmd "gamemode creative"
+c tp 28 101 8 >/dev/null; w 5
+cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_1k"
+cmd "setblock 29 100 3 minecraft:air"; cmd "setblock 29 100 3 minecraft:chest"
+w 20
+me_insert minecraft:cobblestone 64 || no "64 cobblestone went into storage" "$(me_iface_items)"
+c save >/dev/null; w 20
+same "control: with no infinity cell the 1k cell takes the cobblestone (its look turns to not empty)" "$(eae_cell_look 0)" "1k_item_cell:2"
+cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_1k"
+cmd "item replace block $ME_DRIVE container.1 with extendedae:infinity_cell[minecraft:custom_data={record:\"minecraft:cobblestone|0|0|\"}]"
+cmd "item replace block $ME_DRIVE container.2 with extendedae:infinity_cell"
+w 30
+same "the fresh 1k cell is empty" "$(eae_cell_look 0)" "1k_item_cell:1"
+same "the cobblestone infinity cell draws the addon's drive sprite" "$(eae_cell_look 1)" "extendedae:block/drive/infinity_cell:2"
+same "the water infinity cell (no record) draws the addon's drive sprite" "$(eae_cell_look 2)" "extendedae:block/drive/infinity_cell:2"
+DRIVE_DATA=$(ae2say data get block $ME_DRIVE)
+check "the cobblestone cell keeps its record on the stack" "$DRIVE_DATA" 'record: "minecraft:cobblestone|0|0|"'
+same "the network lists the cobblestone the cell holds (a full stack read)" "$(me_count minecraft:cobblestone)" 64
+me_insert minecraft:cobblestone 64 || no "64 more cobblestone went into storage" "$(me_iface_items)"
+c save >/dev/null; w 20
+same "the insert voided into the infinity cell: the 1k cell stays empty" "$(eae_cell_look 0)" "1k_item_cell:1"
+CHEST0=$(eae_count 29 100 3); w 200; CHEST1=$(eae_count 29 100 3)
+echo "  the export bus chest held $CHEST0, then $CHEST1 cobblestone after 200 ticks"
+same "the export bus keeps pulling cobblestone out of the infinity cell (64+ in the chest, and growing)" "$([ "$CHEST1" -ge 64 ] && [ "$CHEST1" -gt "$CHEST0" ] && echo yes || echo no)" yes
+same "the network still has a full stack of cobblestone after the exports" "$(me_count minecraft:cobblestone)" 64
+eae_from_north 26 100 0
+shot eae2-drive
+GUI_W=$(eae_gui_width)
+read -r WHITE MAGENTA <<< "$(eae_pixels "$EVIDENCE_STEM-eae2-drive.png" "$GUI_W" 232 120 298 178)"
+same "the drive front draws no missing-texture pixels" "$MAGENTA" 0
+eae_from_north 25 100 0
+c interact 25 100 0 >/dev/null; w 15
+shot eae2-netstat-with
+USE_WITH=$(eae_crop_hash "$EVIDENCE_STEM-eae2-netstat-with.png" "$GUI_W" 175 190 340 220)
+c close >/dev/null; w 3
+cmd "item replace block $ME_DRIVE container.1 with minecraft:air"
+cmd "item replace block $ME_DRIVE container.2 with minecraft:air"
+w 60
+eae_from_north 25 100 0
+c interact 25 100 0 >/dev/null; w 15
+shot eae2-netstat-without
+USE_WITHOUT=$(eae_crop_hash "$EVIDENCE_STEM-eae2-netstat-without.png" "$GUI_W" 175 190 340 220)
+c close >/dev/null; w 3
+echo "  usage row hashes: with $USE_WITH, without $USE_WITHOUT"
+if [ "$USE_WITH" != "$USE_WITHOUT" ]; then ok "the network status usage row changes when the two infinity cells (8 AE/t each) leave"; else no "the network status usage row changes when the two infinity cells leave" "$USE_WITH"; fi
+cmd "item replace block $ME_DRIVE container.1 with extendedae:infinity_cell[minecraft:custom_data={record:\"minecraft:cobblestone|0|0|\"}]"
+cmd "item replace block $ME_DRIVE container.2 with extendedae:infinity_cell"
+w 20
+
+section "extendedae: slice 2 extended pattern access terminal on a cable bus"
+eae_bus_cell 26 100 2 "1=extendedae:ex_pattern_access_part"
+eae_bus_cell 27 100 2 "1=ae2:pattern_access_terminal"
+cmd "setblock 27 100 3 minecraft:air"
+w 30
+me_online "the ex pattern access terminal part is on the network" 26 100 2 1
+me_online "the AE2 pattern access terminal part is on the network" 27 100 2 1
+check "the cable bus holds the ex terminal part" "$(ae2say data get block 26 100 2)" 'id: "extendedae:ex_pattern_access_part"'
+eae_open_up 26 100 2
+same "the cable bus opens a container screen" "$(c screen | python3 -c 'import json, sys; print(json.load(sys.stdin)["screen"])')" container
+read -r OX OY ROWS <<< "$(eae_pat_geom ex)"
+echo "  ex screen origin $OX $OY, $ROWS lines"
+if [ -n "$OX" ]; then ok "the ex terminal screen is 209 wide (inventory slots at left 22, solved from the widgets)"; else no "the ex terminal screen is 209 wide" "$(c ui | head -c 300)"; fi
+GUI_W=$(eae_gui_width)
+# Scroll the rows to the bottom (5 steps is more than any listing here needs) or top.
+eae_pat_scroll(){ local i; for i in 1 2 3 4 5; do c scroll-at "$((OX + 100))" "$((OY + 90))" "$1" >/dev/null; done; w 2; }
+# LINE COL: the GUI point of a slot of the open ex terminal.
+eae_ex_slot(){ echo "$((OX + 22 + 18 * $2)) $((OY + 52 + 18 * $1))"; }
+# SHOT LINE COL: "look ink" of that ex terminal slot.
+eae_ex_look(){ eae_slot_look "$1" "$GUI_W" $(eae_ex_slot "$2" "$3"); }
+eae_pat_scroll -1
+L20=$(eae_line 18 "$ROWS"); L35=$(eae_line 27 "$ROWS")
+shot eae2-ex-terminal
+read -r _ INK20 <<< "$(eae_ex_look "$EVIDENCE_STEM-eae2-ex-terminal.png" "$L20" 2)"
+read -r _ INK35 <<< "$(eae_ex_look "$EVIDENCE_STEM-eae2-ex-terminal.png" "$L35" 8)"
+read -r _ INK0 <<< "$(eae_ex_look "$EVIDENCE_STEM-eae2-ex-terminal.png" "$L35" 0)"
+if [ "$INK20" -gt 40 ] && [ "$INK35" -gt 40 ] && [ "$INK0" -lt 5 ]; then ok "the provider's 4 slot rows are listed: slot 20 (row 3) and slot 35 (row 4, last column) draw patterns, an empty slot does not"; else no "slot 20 and 35 patterns are drawn on the 36-slot provider's rows" "ink20=$INK20 ink35=$INK35 ink0=$INK0 rows=$ROWS"; fi
+OUTBOX="$((OX + 40)) $((OY + 30))"; INBOX="$((OX + 40)) $((OY + 43))"
+eae_clear(){ c click-at $OUTBOX right >/dev/null; c click-at $INBOX right >/dev/null; w 3; }
+# NAME EXPECT20 EXPECT35: the search's tints of slot 20 and slot 35 at the bottom of the list.
+eae_tints(){
+  local l20 l35
+  eae_pat_scroll -1; shot "$1" >/dev/null
+  l20=$(eae_ex_look "$EVIDENCE_STEM-$1.png" "$L20" 2 | cut -d' ' -f1); l35=$(eae_ex_look "$EVIDENCE_STEM-$1.png" "$L35" 8 | cut -d' ' -f1)
+  same "$2" "$l20 $l35" "$3 $4"
+}
+eae_clear
+c click-at $OUTBOX >/dev/null; c type oak >/dev/null; w 3
+eae_tints eae2-search-oak "search_out 'oak': only the oak pattern's slot (35) is green, the birch one is dimmed" dim green
+c click-at $INBOX >/dev/null; c type log >/dev/null; w 3
+eae_tints eae2-search-oak-log "adding search_in 'log' keeps it" dim green
+eae_clear
+c click-at $INBOX >/dev/null; c type birch >/dev/null; w 3
+eae_tints eae2-search-in-birch "search_in 'birch' alone: only the birch pattern's slot (20) is green" green dim
+c click-at $OUTBOX >/dev/null; c type oak >/dev/null; w 3
+eae_tints eae2-search-oak-birch "oak outputs with birch inputs match no pattern: nothing is drawn" plain plain
+eae_clear
+c click-at $OUTBOX >/dev/null; c type zzz >/dev/null; w 3
+eae_tints eae2-search-zzz "search_out 'zzz' lists nothing" plain plain
+eae_clear
+eae_tints eae2-search-cleared "right-click clears both boxes and lists the provider again" plain plain
+read -r _ INK35 <<< "$(eae_ex_look "$EVIDENCE_STEM-eae2-search-cleared.png" "$L35" 8)"
+if [ "$INK35" -gt 40 ]; then ok "with the searches cleared slot 35's pattern is drawn again"; else no "with the searches cleared slot 35's pattern is drawn again" "ink=$INK35"; fi
+S35=$(eae_ex_slot "$L35" 8)
+c click-at $S35 >/dev/null; w 5
+check "clicking slot 35 picks its pattern up (the cursor holds it)" "$(c menu)" '"carried":{[^}]*"item":"ae2:processing_pattern"'
+nocheck "the provider's slot 35 is empty after the pickup" "$(ae2say data get block $ME_PORT)" 'Slot: 35b'
+c click-at $S35 >/dev/null; w 5
+check "clicking slot 35 again puts it back into the provider" "$(ae2say data get block $ME_PORT)" 'Slot: 35b, id: "ae2:processing_pattern"'
+cmd "item replace entity @s hotbar.0 with ae2:processing_pattern 1"; w 3
+c click-slot 0 >/dev/null; w 3
+c click-at $(eae_ex_slot "$L35" 7) >/dev/null; w 5
+check "an encoded pattern dropped on an empty slot of row 4 goes into the provider" "$(ae2say data get block $ME_PORT)" 'Slot: 34b'
+cmd "item replace block $ME_PORT container.34 with minecraft:air"; cmd "item replace entity @s hotbar.0 with minecraft:air"; w 5
+eae_pat_scroll 1
+c click-at "$((OX + 12))" "$((OY + 52 + 18 + 8))" >/dev/null; w 3
+check "the highlight button puts the position on the action bar" "$(c messages 3)" '"actionbar":"The pattern provider is now highlighted at: \[25, 100, 3\]'
+c close >/dev/null; w 3
+c look-at block $ME_PORT >/dev/null; w 2
+RED=0
+for i in 1 2 3 4 5 6; do shot eae2-highlight >/dev/null; r=$(eae_red "$EVIDENCE_STEM-eae2-highlight.png"); [ "$r" -gt "$RED" ] && RED=$r; w 6; done
+echo "  most red pixels in a blinking frame: $RED"
+if [ "$RED" -gt 500 ]; then ok "the highlight draws a red box around the provider in the world"; else no "the highlight draws a red box around the provider in the world" "red=$RED"; fi
+
+section "extendedae: slice 2 AE2's access terminal lists all 36 slots (F-5 fix)"
+eae_open_up 27 100 2
+read -r AX AY AROWS <<< "$(eae_pat_geom ae2)"
+echo "  ae2 screen origin $AX $AY, $AROWS lines"
+if [ -n "$AX" ]; then ok "AE2's access terminal screen is open (195 wide, inventory at left 8)"; else no "AE2's access terminal screen is open" "$(c screen | head -c 300)"; fi
+for _ in 1 2 3 4 5; do c scroll-at "$((AX + 90))" "$((AY + 90))" -1 >/dev/null; done; w 2
+A20=$(eae_line 18 "$AROWS"); A35=$(eae_line 27 "$AROWS")
+shot eae2-ae2-terminal
+read -r _ INK20 <<< "$(eae_slot_look "$EVIDENCE_STEM-eae2-ae2-terminal.png" "$GUI_W" "$((AX + 8 + 18 * 2))" "$((AY + 18 + 18 * A20))")"
+read -r _ INK35 <<< "$(eae_slot_look "$EVIDENCE_STEM-eae2-ae2-terminal.png" "$GUI_W" "$((AX + 8 + 18 * 8))" "$((AY + 18 + 18 * A35))")"
+if [ "$INK20" -gt 40 ] && [ "$INK35" -gt 40 ]; then ok "AE2's terminal draws slot 20 and slot 35 of the 36-slot provider"; else no "AE2's terminal draws slot 20 and slot 35 of the 36-slot provider" "ink20=$INK20 ink35=$INK35"; fi
+c click-at "$((AX + 8 + 18 * 8 + 8))" "$((AY + 18 + 18 * A35 + 8))" >/dev/null; w 5
+nocheck "a click on AE2's slot 35 takes the pattern out of the provider" "$(ae2say data get block $ME_PORT)" 'Slot: 35b'
+c click-at "$((AX + 8 + 18 * 8 + 8))" "$((AY + 18 + 18 * A35 + 8))" >/dev/null; w 5
+check "and a second click puts it back" "$(ae2say data get block $ME_PORT)" 'Slot: 35b, id: "ae2:processing_pattern"'
+c close >/dev/null; w 3
+
+section "extendedae: slice 2 extended pattern access terminal as a flat block"
+cmd "setblock 24 100 2 extendedae:ex_pattern_access_part[facing=west]"
+w 40
+me_online "the flat ex terminal joins the network" 24 100 2
+c tp 22.5 101 2.5 >/dev/null; w 5
+c look-at block 24 100 2 >/dev/null; w 3
+c interact 24 100 2 >/dev/null; w 15
+FLAT_SCREEN=$(c screen | python3 -c 'import json, sys; print(json.load(sys.stdin)["screen"])')
+same "using the flat ex terminal opens its screen" "$FLAT_SCREEN" container
+if [ "$FLAT_SCREEN" = container ]; then
+  read -r FX FY FROWS <<< "$(eae_pat_geom ex)"
+  if [ -n "$FX" ]; then ok "the flat ex terminal screen is the 209 wide ex screen"; else no "the flat ex terminal screen is the 209 wide ex screen" "$(c screen | head -c 200)"; fi
+fi
+c close >/dev/null; w 3
+cmd "setblock 24 100 2 minecraft:air"
+
+section "extendedae: slice 2 in-place upgrade items (survival, sneak-use)"
+cmd "setblock 21 100 9 ae2:pattern_provider"
+put_pattern "21 100 9" 3 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+cmd "data merge block 21 100 9 {blocking:1b,priority:7}"
+cmd "setblock 20 100 12 ae2:interface"
+cmd 'data merge block 20 100 12 {ghosts:"minecraft:cobblestone|0|0| 64;;;;;;;;"}'
+eae_bus_cell 22 100 6 "4=ae2:export_bus"
+cmd 'data merge block 22 100 6 {p4:{nbt:{ghosts:"minecraft:cobblestone|0|0| 1;;;;;;;;"}}}'
+cmd 'data merge block 22 100 6 {Items:[{Slot:72b,id:"ae2:speed_card",count:1}]}'
+eae_bus_cell 22 100 4 "4=ae2:import_bus"
+eae_bus_cell 22 100 13 "1=ae2:pattern_access_terminal"
+eae_bus_cell 22 100 2 "1=merequester:requester_terminal"
+eae_bus_cell 22 100 0 "4=ae2:cable_pattern_provider"
+w 10
+c tp 23 100 8 >/dev/null; w 10
+cmd "gamemode survival"
+HOLD(){ cmd "item replace entity @s hotbar.0 with $1 $2"; w 3; c select 1 >/dev/null; }
+# ITEM X Y Z: sneak-use ITEM on the block's face from the south, standing on the pad.
+eae_sneak_block(){ eae_stand "$2.5" 100 "$(($4 + 2)).5"; c look-at block "$2" "$3" "$4" >/dev/null; w 3; c interact "$2" "$3" "$4" --sneak >/dev/null; w 8; }
+
+HOLD extendedae:pattern_provider_upgrade 3
+eae_sneak_block x 21 100 9
+PROV=$(ae2say data get block 21 100 9)
+check "pattern_provider_upgrade turns the AE2 provider into the extended one" "$PROV" 'id: "ae2:ex_pattern_provider"'
+check "the pattern in slot 3 is kept" "$PROV" 'Slot: 3b, id: "ae2:processing_pattern"'
+check "blocking mode is kept" "$PROV" 'blocking: 1b'
+check "the priority is kept" "$PROV" 'priority: 7'
+same "one upgrade is used up in survival" "$(eae_have extendedae:pattern_provider_upgrade)" 2
+check "the world block is the extended pattern provider" "$(c block 21 100 9)" 'extendedae:ex_pattern_provider'
+
+HOLD extendedae:interface_upgrade 3
+eae_sneak_block x 20 100 12
+IFACE=$(ae2say data get block 20 100 12)
+check "interface_upgrade turns the AE2 interface into the extended one" "$IFACE" 'id: "ae2:ex_interface"'
+check "the config cell is kept" "$IFACE" 'ghosts: "minecraft:cobblestone|0|0| 64;'
+same "one interface upgrade is used up" "$(eae_have extendedae:interface_upgrade)" 2
+
+HOLD extendedae:io_bus_upgrade 3
+eae_sneak_west 22 100 6
+BUS=$(ae2say data get block 22 100 6)
+check "io_bus_upgrade turns the cable bus's AE2 export bus part into the extended one" "$BUS" 'p4: {.*id: "extendedae:ex_export_bus_part"'
+check "the export bus filter is kept" "$BUS" 'ghosts: "minecraft:cobblestone|0|0| 1;'
+check "the speed card in its slot is kept" "$BUS" 'id: "ae2:speed_card"'
+same "one io bus upgrade is used up" "$(eae_have extendedae:io_bus_upgrade)" 2
+eae_sneak_west 22 100 4
+check "io_bus_upgrade turns an import bus part into the extended import bus" "$(ae2say data get block 22 100 4)" 'id: "extendedae:ex_import_bus_part"'
+same "a second io bus upgrade is used up" "$(eae_have extendedae:io_bus_upgrade)" 1
+
+HOLD extendedae:pattern_terminal_upgrade 3
+eae_sneak_up 22 100 13
+check "pattern_terminal_upgrade turns an AE2 terminal part into the ex terminal part" "$(ae2say data get block 22 100 13)" 'p1: {.*id: "extendedae:ex_pattern_access_part"'
+same "one terminal upgrade is used up" "$(eae_have extendedae:pattern_terminal_upgrade)" 2
+eae_sneak_up 22 100 2
+check "the ME requester terminal part is left alone" "$(ae2say data get block 22 100 2)" 'id: "merequester:requester_terminal"'
+same "and the upgrade item is kept" "$(eae_have extendedae:pattern_terminal_upgrade)" 2
+
+HOLD extendedae:pattern_provider_upgrade 2
+eae_sneak_west 22 100 0
+check "sneak-use on a cable pattern provider part does nothing" "$(ae2say data get block 22 100 0)" 'id: "ae2:cable_pattern_provider"'
+same "and keeps the upgrade item" "$(eae_have extendedae:pattern_provider_upgrade)" 2
+eae_bus_cell 22 100 8 "4=ae2:export_bus"
+HOLD extendedae:io_bus_upgrade 2
+c tp 20.5 100 8.5 >/dev/null; w 5; c look-at 22.1 100.5 8.5 >/dev/null; w 3
+c interact 22 100 8 >/dev/null; w 8; c close >/dev/null; w 3
+check "without sneaking the upgrade does nothing to the bus" "$(ae2say data get block 22 100 8)" 'id: "ae2:export_bus"'
+same "and the item is kept" "$(eae_have extendedae:io_bus_upgrade)" 2
+cmd "item replace entity @s hotbar.0 with minecraft:air"
+cmd "gamemode creative"
+c tp 28 101 8 >/dev/null; w 10
+
+section "extendedae: slice 2 recipes and names"
+skip "slice 2: the water_cell, cobblestone_cell, epa, epa_upgrade, epp_upgrade, ei_upgrade and ebus_upgrade recipes and the 'ME Infinity Water Cell' hover name are not driven (sunrise-ctl has no recipe-craft or hover-name command)"
+
+section "extendedae: slice 2 state persists across kit_relaunch"
+cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_1k"
+w 10
+kit_relaunch
+c tp 28 101 8 >/dev/null; w 100
+same "after the restart the cobblestone infinity cell still draws its sprite" "$(eae_cell_look 1)" "extendedae:block/drive/infinity_cell:2"
+same "after the restart the water infinity cell still draws its sprite" "$(eae_cell_look 2)" "extendedae:block/drive/infinity_cell:2"
+check "after the restart the cobblestone cell keeps its record" "$(ae2say data get block $ME_DRIVE)" 'record: "minecraft:cobblestone|0|0|"'
+same "after the restart the network still supplies cobblestone" "$(me_count minecraft:cobblestone)" 64
+check "after the restart the upgraded provider keeps its id" "$(ae2say data get block 21 100 9)" 'id: "ae2:ex_pattern_provider"'
+check "after the restart the upgraded provider keeps blocking mode" "$(ae2say data get block 21 100 9)" 'blocking: 1b'
+check "after the restart the upgraded provider keeps slot 3" "$(ae2say data get block 21 100 9)" 'Slot: 3b'
+check "after the restart the upgraded interface keeps its id" "$(ae2say data get block 20 100 12)" 'id: "ae2:ex_interface"'
+check "after the restart the upgraded export bus part keeps its id" "$(ae2say data get block 22 100 6)" 'id: "extendedae:ex_export_bus_part"'
+check "after the restart the ex terminal part is still on its cable bus" "$(ae2say data get block 26 100 2)" 'id: "extendedae:ex_pattern_access_part"'
+me_online "after the restart the ex terminal part is back on the network" 26 100 2 1
 
 section "extendedae: slice 3 (remaining 1.20.1-forge features)"
 skip "slice 3: remaining 1.20.1-forge features, one check each as PARITY.md lists them"
