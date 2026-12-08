@@ -8,6 +8,7 @@
 //!   listed as providers (group: the core's own block, no machines; slots: the role's; crafting-type patterns only).
 //!   In the "not full" mode a provider shown once
 //!   stays while the terminal is open (pinnedHosts), so it doesn't vanish as its last slot fills.
+//! - **Wireless** (`opened_remote`): the same view and clicks through an access point, the display mode on the item.
 //! - **Clicks** (PatternAccessTermMenu.doAction), all checked on the server: the provider is one the player was
 //!   sent, still a provider on the terminal's online grid; only an encoded pattern goes in, one to a slot; Shift
 //!   moves a slot's pattern into the inventory (in the player's tick, only when it fits); the creative duplicate
@@ -151,6 +152,15 @@ pub(crate) fn forget_all() {
     *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// A wireless pattern access terminal (`wireless`): a new menu viewing `wap`'s grid as `terminal`, nothing pinned.
+pub(crate) fn opened_remote(player: u128, dim: &'static str, wap: Pos, terminal: &str) {
+    with_server(|s| {
+        s.sent.remove(&player);
+        s.pinned.remove(&player);
+    });
+    crate::storage::opened_remote(player, dim, wap, terminal);
+}
+
 fn online_grid(dim: &'static str, pos: Pos) -> Option<usize> {
     let (grid, online, _) = crate::net::device_state(dim, pos);
     grid.filter(|_| online)
@@ -191,7 +201,11 @@ fn provider_line(group: &str, node: Pos) -> String {
 /// PatternAccessTermMenu's update for a viewer: `#s <display mode>`, then for each provider shown its `provider_line`
 /// and its slots (a pattern's key, or `-`); `#off` without an online grid.
 pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, player: u128, pos: Pos) -> String {
-    let mode = crate::bus::nbt_at(&*host, level, pos).map_or(0, |n| nbt_i64(&n, "show").clamp(0, 2));
+    let mode = if crate::storage::is_remote(player) {
+        crate::wireless::show_mode(player)
+    } else {
+        crate::bus::nbt_at(&*host, level, pos).map_or(0, |n| nbt_i64(&n, "show").clamp(0, 2))
+    };
     let Some(grid) = online_grid(dim, pos) else {
         with_server(|s| {
             s.sent.insert(player, Vec::new());
@@ -977,6 +991,19 @@ mod tests {
         assert_eq!(slot_action(PatternClick::Pickup, Some("q"), Some(("p", 1)), takes_pattern(true, "ae2:processing_pattern"), false), None);
         // Taking a pattern out needs nothing in the cursor.
         assert_eq!(slot_action::<&str>(PatternClick::Pickup, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
+    }
+
+    #[test]
+    fn a_wireless_viewer_is_the_access_points_with_nothing_pinned() {
+        let player = 0x3d_0001;
+        with_server(|s| {
+            s.sent.insert(player, vec![[1, 2, 3]]);
+            s.pinned.entry(player).or_default().insert([1, 2, 3]);
+        });
+        opened_remote(player, "eae3d:wireless_access", [4, 5, 6], "t3dw:pat_part");
+        assert!(with_server(|s| !s.sent.contains_key(&player) && !s.pinned.contains_key(&player)));
+        assert_eq!(crate::storage::viewer_host(player), Some(("eae3d:wireless_access", [4, 5, 6], "t3dw:pat_part".to_owned(), false, true)));
+        crate::storage::closed(player);
     }
 
     #[test]
