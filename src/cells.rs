@@ -114,13 +114,26 @@ pub(crate) fn stack_of(host: &dyn Host, key: &AeKey, count: u32) -> Option<ItemS
     Some(stack)
 }
 
-/// A key as one string, saved on cells and sent to terminals: `id|damage|max|components` (a fluid `~id|0|0|comps`).
+/// A key as one string, saved on cells and sent to terminals: `id|damage|max|components`, fluids `~id|0|0|comps`, registered `^type^id|0|0|data`.
 pub(crate) fn key_to_string(key: &AeKey) -> String {
-    let mark = if key.key_type() == KeyType::Fluids { "~" } else { "" };
-    format!("{mark}{}|{}|{}|{}", key.id(), key.fuzzy_search_value(), key.fuzzy_search_max_value(), key.components())
+    match key.key_type() {
+        KeyType::Items => format!("{}|{}|{}|{}", key.id(), key.fuzzy_search_value(), key.fuzzy_search_max_value(), key.components()),
+        KeyType::Fluids => format!("~{}|{}|{}|{}", key.id(), key.fuzzy_search_value(), key.fuzzy_search_max_value(), key.components()),
+        kind => format!("^{}^{}|0|0|{}", kind.id(), key.id(), key.components()),
+    }
 }
 
 pub(crate) fn key_from_string(s: &str) -> Option<AeKey> {
+    if let Some(rest) = s.strip_prefix('^') {
+        let (type_id, body) = rest.split_once('^')?;
+        let kind = KeyType::from_id(type_id)?;
+        if kind.index() < 2 {
+            return None;
+        }
+        let mut parts = body.splitn(4, '|');
+        let id = parts.next()?;
+        return Some(AeKey::of(kind, id, parts.nth(2).unwrap_or("")));
+    }
     if let Some(fluid) = s.strip_prefix('~') {
         let mut parts = fluid.splitn(4, '|');
         let id = parts.next()?;
@@ -208,7 +221,9 @@ pub(crate) fn cell_type(item: &str) -> Option<CellType> {
 
 /// Whether an item goes in a drive or a chest (`StorageCells.isCellHandled`): a storage cell or a creative cell.
 pub(crate) fn is_cell_item(item: &str) -> bool {
-    cell_type(item).is_some() || matches!(item, "ae2:creative_item_cell" | "ae2:creative_fluid_cell")
+    cell_type(item).is_some()
+        || matches!(item, "ae2:creative_item_cell" | "ae2:creative_fluid_cell")
+        || crate::api::hosts::is_addon_cell(item)
 }
 
 // ---- What the item carries
@@ -425,8 +440,20 @@ pub(crate) fn status_number(state: CellState) -> i64 {
     }
 }
 
+pub(crate) fn addon_status_number(s: crate::api::hosts::CellStatus) -> i64 {
+    match s {
+        crate::api::hosts::CellStatus::Empty => 1,
+        crate::api::hosts::CellStatus::NotEmpty => 2,
+        crate::api::hosts::CellStatus::TypesFull => 3,
+        crate::api::hosts::CellStatus::Full => 4,
+    }
+}
+
 /// The status a cell shows (drive light, item tint): saved on it when a network last wrote it, else worked out.
 pub(crate) fn cell_status(stack: &ItemStack) -> i64 {
+    if let Some((s, _)) = crate::api::hosts::cell_item_state(stack) {
+        return addon_status_number(s);
+    }
     let id = sid(stack);
     if matches!(id, "ae2:creative_item_cell" | "ae2:creative_fluid_cell") {
         return 1;
@@ -467,6 +494,9 @@ pub(crate) fn cell_look(stack: Option<&ItemStack>) -> String {
 
 /// `BasicStorageCell.getIdleDrain` of what sits in a drive or chest (a creative cell draws none).
 pub(crate) fn idle_drain(stack: &ItemStack) -> f64 {
+    if let Some((_, d)) = crate::api::hosts::cell_item_state(stack) {
+        return d;
+    }
     cell_type(sid(stack)).map_or(0.0, |c| c.idle_drain)
 }
 
@@ -494,5 +524,26 @@ mod card_slot_tests {
         assert_eq!(cards_to_save(&[None, s("ae2:energy_card"), None]), vec!["".to_owned(), "ae2:energy_card".to_owned()]);
         assert_eq!(cards_to_save(&[s("ae2:energy_card"), None]), vec!["ae2:energy_card".to_owned()]);
         assert!(cards_to_save(&[None, None]).is_empty());
+    }
+
+    #[test]
+    fn key_to_string_golden_for_builtins() {
+        use super::{key_from_string, key_to_string};
+        use crate::core::AeKey;
+        let item = AeKey::item("minecraft:diamond", "", 0, 0);
+        assert_eq!(key_to_string(&item), "minecraft:diamond|0|0|");
+        assert_eq!(key_from_string("minecraft:diamond|0|0|"), Some(item));
+
+        let damaged = AeKey::item("minecraft:iron_pickaxe", "deadbeef", 12, 250);
+        assert_eq!(key_to_string(&damaged), "minecraft:iron_pickaxe|12|250|deadbeef");
+        assert_eq!(key_from_string("minecraft:iron_pickaxe|12|250|deadbeef"), Some(damaged));
+
+        let fluid = AeKey::fluid("minecraft:water", "");
+        assert_eq!(key_to_string(&fluid), "~minecraft:water|0|0|");
+        assert_eq!(key_from_string("~minecraft:water|0|0|"), Some(fluid));
+
+        assert_eq!(key_from_string("^unknown:gas^mod:hydrogen|0|0|"), None);
+        assert_eq!(key_from_string("^ae2:i^minecraft:diamond|0|0|"), None);
+        assert_eq!(key_from_string("^ae2:f^minecraft:water|0|0|"), None);
     }
 }

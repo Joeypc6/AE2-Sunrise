@@ -19,6 +19,7 @@ mod ticks;
 mod autocraft;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
+mod addons;
 mod ae2debug;
 mod blocks_gen;
 mod bus;
@@ -153,26 +154,30 @@ impl IPayloadHandler for FromServer {
     }
 }
 
+pub(crate) fn declare_storage_for(r: &mut dyn Registrar, block: &str) {
+    let (energy, container, fluids) = (Mod::energy_of(block), Mod::container_of(block), Mod::fluids_of(block));
+    if energy.is_none() && container.is_none() && fluids.is_none() {
+        return;
+    }
+    let key = r.block_key(block);
+    if let Some(e) = energy {
+        r.block_energy(&key, e);
+    }
+    if let Some(c) = container {
+        r.block_container(&key, c);
+    }
+    if let Some(f) = fluids {
+        r.block_fluids(&key, f);
+    }
+}
+
 /// The block entities' storage, declared once per block at registration (the fork asked hooks for these; each answer
 /// depends on the block alone).
 impl Mod {
     fn declare_storage(r: &mut dyn Registrar) {
         for blocks in devices::kinds().into_values() {
             for block in blocks {
-                let (energy, container, fluids) = (Self::energy_of(&block), Self::container_of(&block), Self::fluids_of(&block));
-                if energy.is_none() && container.is_none() && fluids.is_none() {
-                    continue;
-                }
-                let key = r.block_key(&block);
-                if let Some(e) = energy {
-                    r.block_energy(&key, e);
-                }
-                if let Some(c) = container {
-                    r.block_container(&key, c);
-                }
-                if let Some(f) = fluids {
-                    r.block_fluids(&key, f);
-                }
+                declare_storage_for(r, &block);
             }
         }
     }
@@ -265,14 +270,15 @@ impl Mod {
         // side); a crafting CPU's status (no slots shown); the pattern encoding terminal's insert slot, blank and
         // encoded pattern, view cells.
         if autocraft::is_provider(block) {
-            let ret: Vec<usize> = (9..18).collect();
+            let n = crate::api::hosts::provider_slots(block);
+            let ret: Vec<usize> = (n..n + 9).collect();
             return Some(ModContainer {
-                slots: 18,
+                slots: n + 9,
                 faces: std::array::from_fn(|_| ret.clone()),
                 inputs: ret,
                 outputs: Vec::new(),
                 insert_rules: Vec::new(),
-                menu: Some("ae2:pattern_provider".to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:pattern_provider").to_owned()),
             });
         }
         if block == "ae2:molecular_assembler" {
@@ -363,13 +369,14 @@ impl Mod {
         if let Some(t) = sky_chest::fluids(block) {
             return Some(t);
         }
-        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets.
-        if matches!(block, "ae2:interface" | "ae2:cable_interface") {
+        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets (or `interface_slots` for variants).
+        if matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface") {
+            let tanks = crate::api::hosts::interface_slots(block);
             let mut t = ModFluidTanks::default();
-            t.tanks = vec![iface_fluids::TANK_MB as i32; iface_fluids::TANKS];
-            t.faces = std::array::from_fn(|_| (0..iface_fluids::TANKS).collect());
-            t.inputs = (0..iface_fluids::TANKS).collect();
-            t.outputs = (0..iface_fluids::TANKS).collect();
+            t.tanks = vec![iface_fluids::TANK_MB as i32; tanks];
+            t.faces = std::array::from_fn(|_| (0..tanks).collect());
+            t.inputs = (0..tanks).collect();
+            t.outputs = (0..tanks).collect();
             return Some(t);
         }
         autocraft::is_provider(block).then(|| {
@@ -398,7 +405,7 @@ impl Hooks for Mod {
         cable_lights::resolve_models(host); // fixB
     }
 
-    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         // `/<ns>` commands menu: the client's side of its channel.
         commands_menu::register_payload(r);
         // AE2's machine recipes, read with `recipes_of_type`: Sunrise refuses a recipe file whose serializer no mod
@@ -449,6 +456,7 @@ impl Hooks for Mod {
         rules::register(r); // polish
         cell_icons::register(r); // polish
         dev_tools::register(r); // F15
+        addons::register(r, cx);
     }
 
     /// F15: the developer tools in AE2's tab while `unsupportedDeveloperTools` is on (both sides build it).
@@ -550,6 +558,7 @@ impl Hooks for Mod {
 
     /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
     fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        crate::api::keys::seal();
         meteor::level_load(&*host, event.dimension);
     }
 
@@ -772,6 +781,7 @@ impl Hooks for Mod {
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
         handtools::client_tick(host);
+        api::menu::dispatch_screen_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
             jei_extra::sync_search();
@@ -959,7 +969,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) || api::menu::dispatch_screen_key(host, event.screen, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -990,7 +1000,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
+        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) || api::menu::dispatch_screen_char(host, event.screen, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
         }

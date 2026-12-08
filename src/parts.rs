@@ -69,7 +69,7 @@ pub(crate) enum Kind {
 }
 
 pub(crate) fn kind(block: &str) -> Option<Kind> {
-    Some(match block {
+    Some(match crate::api::hosts::base_of(block) {
         "ae2:import_bus" => Kind::Import,
         "ae2:export_bus" => Kind::Export,
         // The formation plane: a storage bus's filter, cards and screen (FormationPlaneMenu has the same config).
@@ -100,7 +100,7 @@ pub(crate) fn menu_of(block: &str) -> Option<(&'static str, usize)> {
     Some(match kind(block)? {
         Kind::Import | Kind::Export => ("ae2:io_bus", 5),
         Kind::StorageBus => ("ae2:storage_bus", 5),
-        Kind::Interface => ("ae2:interface", 10),
+        Kind::Interface => (crate::api::hosts::menu_of(block).unwrap_or("ae2:interface"), crate::api::hosts::interface_slots(block) + 1),
         Kind::LevelEmitter => ("ae2:level_emitter", 2),
         Kind::EnergyEmitter => ("ae2:energy_level_emitter", 1),
         Kind::Workbench => ("ae2:cell_workbench", 5),
@@ -112,7 +112,7 @@ pub(crate) fn menu_of(block: &str) -> Option<(&'static str, usize)> {
 pub(crate) fn upgrade_slots(block: &str) -> (usize, usize) {
     match kind(block) {
         Some(Kind::Import | Kind::Export | Kind::StorageBus) => (0, 5),
-        Some(Kind::Interface) => (9, 1),
+        Some(Kind::Interface) => (crate::api::hosts::interface_slots(block), 1),
         Some(Kind::LevelEmitter) => (1, 1),
         Some(Kind::Workbench) => (1, 4),
         _ => (0, 0),
@@ -122,6 +122,9 @@ pub(crate) fn upgrade_slots(block: &str) -> (usize, usize) {
 /// The cards a part takes, and how many of each (Upgrades.getMaxInstallable, the parts' `upgrades` in AE2's
 /// UpgradesInit).
 pub(crate) fn card_limit(block: &str, card: &str) -> usize {
+    if let Some(n) = crate::api::hosts::extra_card_limit(block, card) {
+        return n;
+    }
     let k = kind(block);
     match (k, card) {
         (Some(Kind::Import | Kind::Export), "ae2:capacity_card") => 2,
@@ -226,7 +229,10 @@ pub(crate) fn config_cells(block: &str, fields: &Fields) -> (usize, usize) {
     match kind(block) {
         Some(Kind::Import | Kind::Export) => (9, [1, 5, 9][cards(block, fields, "ae2:capacity_card").min(2)]),
         Some(Kind::StorageBus) => (63, (18 + 9 * cards(block, fields, "ae2:capacity_card")).min(63)),
-        Some(Kind::Interface) => (9, 9),
+        Some(Kind::Interface) => {
+            let n = crate::api::hosts::interface_slots(block);
+            (n, n)
+        }
         Some(Kind::LevelEmitter) => (1, 1),
         Some(Kind::Workbench) => (63, 63),
         _ => (0, 0),
@@ -507,10 +513,12 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
         return;
     }
     let filter = bus_filter(block, fields);
-    let per = [1i64, 8, 32, 64, 96][cards(block, fields, "ae2:speed_card").min(4)];
+    let per = crate::api::hosts::bus_per_run(block, [1i64, 8, 32, 64, 96][cards(block, fields, "ae2:speed_card").min(4)]);
     let scope = Scope::Grid(pos);
     let moved = if import {
-        import_items(host, level, pos, target, face, &filter, per) + import_fluids(host, level, pos, target, face, &filter, per)
+        import_items(host, level, pos, target, face, &filter, per)
+            + import_fluids(host, level, pos, target, face, &filter, per)
+            + import_registered(host, level, pos, target, face, &filter, per)
     } else {
         let turn = nbt_i64(&fields.nbt, "turn");
         set_nbt_i64(&mut fields.nbt, "turn", turn + 1);
@@ -540,20 +548,23 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
                 break;
             }
             let fluid = key.key_type() == KeyType::Fluids;
+            let registered = key.key_type().index() >= 2;
             // ExportBusPart: with a Fuzzy Card, the first of what matches its config in the network.
-            let key = if filter.fuzzy && !fluid && !craft_only {
+            let key = if filter.fuzzy && !fluid && !registered && !craft_only {
                 storage::with_storage(host, scope, None, |st| st.contents().find_fuzzy(&key, filter.mode)).unwrap_or_default().into_iter().find(|(_, n)| *n > 0).map_or(key, |(k, _)| k)
             } else {
                 key
             };
-            // A run moves `per - moved` items, or that many buckets of a fluid (in mB).
-            let unit = if fluid { 1000 } else { 1 };
+            // A run moves `per - moved` items, or that many buckets of a fluid (in mB), or `amount_per_operation` for registered types.
+            let unit = if fluid { 1000 } else if registered { key.key_type().amount_per_operation().max(1) } else { 1 };
             let want = (per - moved) * unit;
             let allowed = if craft_only { crate::craft_cards::credit(dim, pos, &key).min(want) } else { want };
             let went = if allowed <= 0 {
                 0
             } else if fluid {
                 export_fluid_mb(host, level, pos, target, face, &key, allowed)
+            } else if registered {
+                export_registered(host, level, pos, target, face, &key, allowed)
             } else {
                 export_items(host, level, pos, target, face, &key, allowed)
             };
@@ -695,6 +706,41 @@ fn import_fluids(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: P
     (moved_mb + 999) / 1000
 }
 
+fn import_registered(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Pos, face: Direction, filter: &BusFilter, per: i64) -> i64 {
+    let scope = Scope::Grid(pos);
+    let mut moved = 0i64;
+    for (key, held) in crate::api::keys::list_at(host, level, target, face) {
+        if moved >= per {
+            break;
+        }
+        if held <= 0 || !filter.allows(&key) {
+            continue;
+        }
+        let unit = key.key_type().amount_per_operation().max(1);
+        let want = ((per - moved) * unit).min(held);
+        let avail = crate::api::keys::extract_at(host, level, target, face, &key, want, Actionable::Simulate);
+        if avail <= 0 {
+            continue;
+        }
+        let room = storage::power_allows(host.dimension(), pos, &key, storage::simulate(host, scope, None, &key, avail, true));
+        if room <= 0 {
+            continue;
+        }
+        let got = crate::api::keys::extract_at(host, level, target, face, &key, room, Actionable::Modulate);
+        if got <= 0 {
+            continue;
+        }
+        let stored = storage::insert(host, scope, None, &key, got);
+        if stored < got {
+            let back = got - stored.max(0);
+            let put = crate::api::keys::insert_at(host, level, target, face, &key, back, Actionable::Modulate);
+            crate::planes::hold(host.dimension(), pos, key, back.saturating_sub(put));
+        }
+        moved += (stored + unit - 1) / unit;
+    }
+    moved
+}
+
 /// How much of `res` the handler takes: an insert in a transaction that is then undone.
 fn fits<R>(host: &mut dyn ServerHost, h: &Capability<dyn ResourceHandler<R>>, res: &R, amount: u32) -> u32 {
     host.transaction(|host, tx| Err::<(), u32>(h.insert(host, tx, res, amount).unwrap_or(0))).err().and_then(crate::aborted).unwrap_or(0)
@@ -750,6 +796,29 @@ fn export_fluid_mb(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target:
         crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
+}
+
+fn export_registered(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Pos, face: Direction, key: &AeKey, want: i64) -> i64 {
+    let scope = Scope::Grid(pos);
+    let have = storage::simulate(host, scope, None, key, want, false);
+    if have <= 0 {
+        return 0;
+    }
+    let room = crate::api::keys::insert_at(host, level, target, face, key, have, Actionable::Simulate).min(have);
+    if room <= 0 {
+        return 0;
+    }
+    let got = storage::extract(host, scope, None, key, room);
+    if got <= 0 {
+        return 0;
+    }
+    let went = crate::api::keys::insert_at(host, level, target, face, key, got, Actionable::Modulate);
+    if went < got {
+        let left = got - went.max(0);
+        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
+    }
+    went
 }
 
 // ---- The storage bus (fixA: a cached view of its container, `ext_cache`; or an ME interface's network)
@@ -880,7 +949,8 @@ fn facing_interface(host: &dyn Host, level: LevelRef, target: Pos, f: Pos) -> Op
     } else {
         return None;
     };
-    let configured = crate::bus::nbt_at(host, level, node).is_some_and(|n| ghosts(&n, 9).iter().any(Option::is_some));
+    let slots = crate::api::hosts::interface_slots(&crate::net::block_id(host, level, node));
+    let configured = crate::bus::nbt_at(host, level, node).is_some_and(|n| ghosts(&n, slots).iter().any(Option::is_some));
     Some((node, configured))
 }
 
@@ -1095,10 +1165,11 @@ pub(crate) fn close_external(_host: &mut dyn ServerHost, ext: ExtStore) -> bool 
 /// InterfaceLogic.updateStorage: each configured slot stocked to its amount from the network (fuzzy with a Fuzzy
 /// Card), what is over it or not wanted (an unconfigured slot's) back into the network.
 fn interface_stock(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
-    if fields.items.len() < 10 {
-        fields.items.resize(10, None);
+    let slots = crate::api::hosts::interface_slots(block);
+    if fields.items.len() < slots + 1 {
+        fields.items.resize(slots + 1, None);
     }
-    let config = ghosts(&fields.nbt, 9);
+    let config = ghosts(&fields.nbt, slots);
     let scope = Scope::Grid(pos);
     let crafting = cards(block, fields, "ae2:crafting_card") > 0;
     for (i, want) in config.iter().enumerate() {
@@ -1148,7 +1219,7 @@ pub(crate) struct InterfaceItems {
 
 impl ResourceHandler<ItemResource> for InterfaceItems {
     fn size(&self, host: &mut dyn ServerHost) -> usize {
-        self.inner.size(host).min(9)
+        self.inner.size(host).min(self.config.len())
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<ItemResource> {
         self.inner.resource(host, index)
@@ -1166,13 +1237,13 @@ impl ResourceHandler<ItemResource> for InterfaceItems {
         }
     }
     fn insert_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &ItemResource, amount: u32) -> Result<u32, TransactionError<Overanswered>> {
-        if index >= 9 || !self.is_valid(host, index, resource) {
+        if index >= self.config.len() || !self.is_valid(host, index, resource) {
             return Ok(0);
         }
         self.inner.insert_at(host, tx, index, resource, amount).map(|n| n.min(amount))
     }
     fn extract_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &ItemResource, amount: u32) -> Result<u32, TransactionError<Overanswered>> {
-        if index >= 9 {
+        if index >= self.config.len() {
             return Ok(0);
         }
         self.inner.extract_at(host, tx, index, resource, amount).map(|n| n.min(amount))
@@ -1189,7 +1260,8 @@ pub(crate) fn interface_items(host: &mut dyn ServerHost, at: BlockSide) -> Optio
 /// An interface's exposed slots over `inner` (its own block's, or its side's run of a cable bus's).
 pub(crate) fn interface_over(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, inner: Box<dyn ResourceHandler<ItemResource>>) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
     let nbt = crate::bus::nbt_at(&*host, level, pos)?;
-    let config = ghosts(&nbt, 9).into_iter().map(|c| c.and_then(|(k, _)| item_resource(&*host, &k))).collect();
+    let slots = crate::api::hosts::interface_slots(&crate::net::block_id(&*host, level, pos));
+    let config = ghosts(&nbt, slots).into_iter().map(|c| c.and_then(|(k, _)| item_resource(&*host, &k))).collect();
     Some(Box::new(InterfaceItems { inner, config }))
 }
 

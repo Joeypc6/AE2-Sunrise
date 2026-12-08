@@ -534,7 +534,8 @@ fn draw_terminal(host: &dyn ClientHost, block: &str, d: &mut dyn DrawContext, o:
             e.key.format_amount(e.amount.max(0), if large { AmountFormat::SlotLargeFont } else { AmountFormat::Slot })
         };
         // AE2's small amounts (StackSizeRenderer at half size).
-        if e.key.key_type() == KeyType::Fluids {
+        if crate::api::keys::draw(host, d, &e.key, at) {
+        } else if e.key.key_type() == KeyType::Fluids {
             d.fluid(e.key.id(), at, 16.0);
         } else if let Some(stack) = &e.stack {
             d.gui_draw_item_with(stack, at, None);
@@ -699,6 +700,9 @@ fn search_matches(query: &str, name: &str, id: &str, tips: Option<&str>, tagged:
 
 /// An item's or fluid's name as the lang has it.
 pub(crate) fn key_name(host: &dyn ClientHost, key: &AeKey) -> String {
+    if let Some(n) = crate::api::keys::name(host, key) {
+        return n;
+    }
     if key.key_type() == KeyType::Fluids {
         return host.fluid_name(key.id());
     }

@@ -24,7 +24,7 @@ const TEXT: u32 = 0xFF40_4040;
 
 /// The blocks (and hosted parts) with a priority (IPriorityHost).
 pub(crate) fn has_priority(block: &str) -> bool {
-    matches!(block, "ae2:drive" | "ae2:chest" | "ae2:storage_bus" | "ae2:formation_plane" | "ae2:interface" | "ae2:cable_interface")
+    matches!(crate::api::hosts::base_of(block), "ae2:drive" | "ae2:chest" | "ae2:storage_bus" | "ae2:formation_plane" | "ae2:interface" | "ae2:cable_interface")
 }
 
 /// Whether a menu button id is one of the dialog's (any id in its range, valid or not, is the dialog's to refuse).

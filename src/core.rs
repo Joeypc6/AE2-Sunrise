@@ -85,20 +85,42 @@ pub enum AmountFormat {
     SlotLargeFont,
 }
 
-/// `AEKeyType`: items or fluids. AE2's two built-in key spaces (`ae2:i` and `ae2:f`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum KeyType {
-    Items,
-    Fluids,
+/// `AEKeyType`: items, fluids, or a registered addon key type.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KeyType(u16);
+
+impl fmt::Debug for KeyType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Items => f.write_str("Items"),
+            Self::Fluids => f.write_str("Fluids"),
+            Self(i) => write!(f, "KeyType({i})"),
+        }
+    }
 }
 
 #[allow(dead_code)] // AE2's API, ported whole: what this port does not call yet stays as AE2 has it.
 impl KeyType {
+    #[allow(non_upper_case_globals)]
+    pub const Items: KeyType = KeyType(0);
+    #[allow(non_upper_case_globals)]
+    pub const Fluids: KeyType = KeyType(1);
+
+    pub fn index(self) -> u16 {
+        self.0
+    }
+
+    pub(crate) fn registered(index: u16) -> KeyType {
+        debug_assert!(index >= 2);
+        Self(index)
+    }
+
     /// The key type's registry id, written under `#c` in a generic key's tag.
     pub fn id(self) -> &'static str {
         match self {
             Self::Items => "ae2:i",
             Self::Fluids => "ae2:f",
+            Self(i) => crate::api::keys::registered_spec(i).id,
         }
     }
 
@@ -106,7 +128,7 @@ impl KeyType {
         match id {
             "ae2:i" => Some(Self::Items),
             "ae2:f" => Some(Self::Fluids),
-            _ => None,
+            _ => crate::api::keys::registered_by_id(id),
         }
     }
 
@@ -115,6 +137,7 @@ impl KeyType {
         match self {
             Self::Items => 1,
             Self::Fluids => 1_000,
+            Self(i) => crate::api::keys::registered_spec(i).amount_per_unit,
         }
     }
 
@@ -122,6 +145,7 @@ impl KeyType {
         match self {
             Self::Items => 1,
             Self::Fluids => 125,
+            Self(i) => crate::api::keys::registered_spec(i).amount_per_operation,
         }
     }
 
@@ -130,6 +154,7 @@ impl KeyType {
         match self {
             Self::Items => 8,
             Self::Fluids => 8_000,
+            Self(i) => crate::api::keys::registered_spec(i).amount_per_byte,
         }
     }
 
@@ -137,11 +162,32 @@ impl KeyType {
         match self {
             Self::Items => None,
             Self::Fluids => Some("B"),
+            Self(i) => crate::api::keys::registered_spec(i).unit_symbol,
+        }
+    }
+
+    pub fn transfer_factor(self) -> f64 {
+        match self {
+            Self::Items => 1.0,
+            Self::Fluids => 1_000.0,
+            Self(i) => crate::api::keys::registered_spec(i).transfer_factor,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Items => "gui.ae2.Items",
+            Self::Fluids => "gui.ae2.Fluids",
+            Self(i) => crate::api::keys::registered_spec(i).description,
         }
     }
 
     pub fn supports_fuzzy_range_search(self) -> bool {
-        self == Self::Items
+        match self {
+            Self::Items => true,
+            Self::Fluids => false,
+            Self(i) => crate::api::keys::registered_spec(i).fuzzy_range_search,
+        }
     }
 
     /// `AEKeyType.formatAmount`.
@@ -286,6 +332,12 @@ impl AeKey {
     /// `AEFluidKey.of`.
     pub fn fluid(id: &str, components: &str) -> Self {
         Self { kind: KeyType::Fluids, id: id.into(), components: components.into(), damage: 0, max_damage: 0 }
+    }
+
+    /// Key of any non-item key type (fluids or registered addon types).
+    pub fn of(kind: KeyType, id: &str, components: &str) -> Self {
+        assert!(kind != KeyType::Items, "use AeKey::item for item keys");
+        Self { kind, id: id.into(), components: components.into(), damage: 0, max_damage: 0 }
     }
 
     pub fn key_type(&self) -> KeyType {
@@ -1158,5 +1210,21 @@ mod tests {
         assert_eq!(inv.insert(&AeKey::item("minecraft:dirt", "", 0, 0), 1, Actionable::Modulate), 0);
         // (1024 - 8) bytes of 8 buckets each.
         assert_eq!(inv.insert(&water, i64::MAX / 4, Actionable::Modulate), 1016 * 8_000);
+    }
+
+    #[test]
+    fn key_type_builtins_round_trip_order_and_debug() {
+        assert!(KeyType::Items < KeyType::Fluids);
+        assert_eq!(KeyType::Items.index(), 0);
+        assert_eq!(KeyType::Fluids.index(), 1);
+        assert_eq!(KeyType::from_id(KeyType::Items.id()), Some(KeyType::Items));
+        assert_eq!(KeyType::from_id(KeyType::Fluids.id()), Some(KeyType::Fluids));
+        assert_eq!(KeyType::from_id("unknown:type"), None);
+        assert_eq!(format!("{:?}", KeyType::Items), "Items");
+        assert_eq!(format!("{:?}", KeyType::Fluids), "Fluids");
+        assert_eq!(KeyType::Items.transfer_factor(), 1.0);
+        assert_eq!(KeyType::Fluids.transfer_factor(), 1_000.0);
+        assert_eq!(KeyType::Items.description(), "gui.ae2.Items");
+        assert_eq!(KeyType::Fluids.description(), "gui.ae2.Fluids");
     }
 }

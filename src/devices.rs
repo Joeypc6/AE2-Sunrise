@@ -94,41 +94,57 @@ pub(crate) struct Menus;
 /// Blocks with a menu of stage 3.
 pub(crate) const MENU_BLOCKS: [&str; 5] = ["ae2:drive", "ae2:chest", "ae2:terminal", "ae2:crafting_terminal", "ae2:pattern_encoding_terminal"];
 
-pub(crate) fn register(r: &mut dyn Registrar) {
+pub(crate) fn register_device_blocks(r: &mut dyn Registrar, kind: &str, blocks: &[&str]) {
     use crate::capdefer;
+    let ty = r.block_entity_type(kind).blocks(blocks).ticker_when(ticks_on).build();
+    r.block_entity_part(&ty, Device).expect("AE2's block entity types are native");
+    let cap_kind = blocks.first().and_then(|b| crate::api::hosts::base_of(b).strip_prefix("ae2:")).unwrap_or(kind);
+    // Stage 4: what interfaces and tunnels answer other mods (asked before the game's own).
+    match cap_kind {
+        "interface" | "cable_interface" => {
+            r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided_with_data, crate::parts::interface_items));
+            r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(capdefer::sided_with_data, crate::iface_fluids::interface_fluids));
+        }
+        // ChargerInvHandler: hoppers and pipes put in only what it charges, and take out only what is done.
+        "charger" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::world::charger_items)),
+        // The vibration chamber's fuel slot; the ME chest's cell slot (front) and cell (other sides).
+        "vibration_chamber" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::generators::vibration_items)),
+        "chest" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::me_chest::chest_items)),
+        "inscriber" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::inscriber::items)),
+        "io_port" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::io_port::items)),
+        "condenser" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::condenser::items)),
+        // F15: EnergyGeneratorBlockEntity's own FE, on every side.
+        "debug_energy_gen" => r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(capdefer::always, crate::dev_tools::energy_handler)),
+        "cable_bus" => {
+            r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(crate::bus::items_present, crate::bus::items));
+            r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::bus::fluids_present, crate::bus::fluids));
+            r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(crate::bus::energy_present, crate::bus::energy));
+        }
+        k if crate::parts::is_p2p(&format!("ae2:{k}")) => {
+            // A tunnel turns into another kind in place, so every kind's type answers all three (each checks).
+            r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(crate::parts::p2p_present, crate::parts::p2p_items));
+            r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::parts::p2p_present, crate::parts::p2p_fluids));
+            r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(crate::parts::p2p_present, crate::parts::p2p_energy));
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn register_part_items(r: &mut dyn Registrar, ids: &[&str]) {
+    for id in ids {
+        let k = r.item_key(id);
+        r.item_part(k, BusPlace);
+    }
+}
+
+pub(crate) fn register_menu(r: &mut dyn Registrar, menu: &str) {
+    r.menu_part(menu, Menus);
+}
+
+pub(crate) fn register(r: &mut dyn Registrar) {
     for (kind, blocks) in kinds() {
         let names: Vec<&str> = blocks.iter().map(String::as_str).collect();
-        let ty = r.block_entity_type(kind).blocks(&names).ticker_when(ticks_on).build();
-        r.block_entity_part(&ty, Device).expect("AE2's block entity types are native");
-        // Stage 4: what interfaces and tunnels answer other mods (asked before the game's own).
-        match kind {
-            "interface" | "cable_interface" => {
-                r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided_with_data, crate::parts::interface_items));
-                r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(capdefer::sided_with_data, crate::iface_fluids::interface_fluids));
-            }
-            // ChargerInvHandler: hoppers and pipes put in only what it charges, and take out only what is done.
-            "charger" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::world::charger_items)),
-            // The vibration chamber's fuel slot; the ME chest's cell slot (front) and cell (other sides).
-            "vibration_chamber" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::generators::vibration_items)),
-            "chest" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::sided, crate::me_chest::chest_items)),
-            "inscriber" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::inscriber::items)),
-            "io_port" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::io_port::items)),
-            "condenser" => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::condenser::items)),
-            // F15: EnergyGeneratorBlockEntity's own FE, on every side.
-            "debug_energy_gen" => r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(capdefer::always, crate::dev_tools::energy_handler)),
-            "cable_bus" => {
-                r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(crate::bus::items_present, crate::bus::items));
-                r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::bus::fluids_present, crate::bus::fluids));
-                r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(crate::bus::energy_present, crate::bus::energy));
-            }
-            k if crate::parts::is_p2p(&format!("ae2:{k}")) => {
-                // A tunnel turns into another kind in place, so every kind's type answers all three (each checks).
-                r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(crate::parts::p2p_present, crate::parts::p2p_items));
-                r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::parts::p2p_present, crate::parts::p2p_fluids));
-                r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(crate::parts::p2p_present, crate::parts::p2p_energy));
-            }
-            _ => {}
-        }
+        register_device_blocks(r, kind, &names);
     }
     // The memory card on a tunnel (MemoryCardItem.onItemUseFirst: before the block, sneaking or not).
     let card = r.item_key("ae2:memory_card");
@@ -136,10 +152,8 @@ pub(crate) fn register(r: &mut dyn Registrar) {
     // enc: an encoded pattern shows what it makes with shift held.
     crate::encoder::register_parts(r);
     // Parts and facades onto a cable's side (the cable bus).
-    for id in HOSTED_ITEMS.iter().chain(["ae2:facade"].iter()) {
-        let k = r.item_key(id);
-        r.item_part(k, BusPlace);
-    }
+    let hosted: Vec<&str> = HOSTED_ITEMS.iter().copied().chain(["ae2:facade"]).collect();
+    register_part_items(r, &hosted);
     // W1: the cables place a cable bus (PartItem.useOn).
     for id in crate::bus::cable_items() {
         let k = r.item_key(&id);
@@ -160,7 +174,7 @@ pub(crate) fn register(r: &mut dyn Registrar) {
         r.item_part(k, TakeApart);
     }
     for menu in ae2_menus() {
-        r.menu_part(menu, Menus);
+        register_menu(r, menu);
     }
     // The screens: AE2's menus, a cable bus's (its open part's), and the sky stone chest's and spatial IO port's,
     // which have no menu Part of their own but open their block's screen too. Each opening builds its own.
@@ -608,7 +622,7 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
             { let _s = crate::perf::sub("spatial::port_tick"); crate::spatial::port_tick(host, pos, fields); }
         }
         if crate::autocraft::is_provider(block) {
-            { let _s = crate::perf::sub("autocraft::provider_tick"); crate::autocraft::provider_tick(host, pos, fields); }
+            { let _s = crate::perf::sub("autocraft::provider_tick"); crate::autocraft::provider_tick(host, pos, block, fields); }
         }
         if crate::net::is_crafting(block) {
             { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, block, fields); }

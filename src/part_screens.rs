@@ -230,6 +230,13 @@ fn draw_slot(d: &mut dyn DrawContext, x: f32, y: f32) {
 
 fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, stack: Option<&ItemStack>, at: [f32; 2], amount: Option<i64>) {
     let label = amount.map(|n| key.format_amount(n, AmountFormat::SlotLargeFont));
+    if crate::api::keys::draw(host, d, key, at) {
+        if let Some(l) = label {
+            let w = d.text_width(&l);
+            d.text(&l, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);
+        }
+        return;
+    }
     if key.key_type() == KeyType::Fluids {
         d.fluid(key.id(), at, 16.0);
         if let Some(l) = label {

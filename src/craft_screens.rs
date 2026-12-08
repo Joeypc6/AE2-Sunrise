@@ -181,6 +181,12 @@ pub(crate) fn slot_amount(d: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
 }
 
 pub(crate) fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, at: [f32; 2], label: Option<&str>) {
+    if crate::api::keys::draw(host, d, key, at) {
+        if let Some(l) = label {
+            slot_amount(d, l, at);
+        }
+        return;
+    }
     if key.key_type() == KeyType::Fluids {
         d.fluid(key.id(), at, 16.0);
     } else if let Some(stack) = stack_of(host, key, 1) {

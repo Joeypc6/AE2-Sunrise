@@ -78,10 +78,11 @@ const ASSEMBLER_AE: f64 = 100.0;
 
 pub(crate) fn is_pattern(id: &str) -> bool {
     matches!(id, "ae2:crafting_pattern" | "ae2:processing_pattern" | "ae2:smithing_table_pattern" | "ae2:stonecutting_pattern")
+        || crate::api::hosts::pattern_item(id).is_some()
 }
 
 pub(crate) fn is_provider(block: &str) -> bool {
-    matches!(block, "ae2:pattern_provider" | "ae2:cable_pattern_provider")
+    matches!(crate::api::hosts::base_of(block), "ae2:pattern_provider" | "ae2:cable_pattern_provider")
 }
 
 /// Blocks whose screen this module serves.
@@ -196,7 +197,8 @@ pub(crate) fn decode(host: &dyn Host, stack: &ItemStack) -> Option<Pattern> {
     if inputs.is_empty() || outputs.is_empty() {
         return None;
     }
-    let processing = sid(stack) == "ae2:processing_pattern";
+    let id = sid(stack);
+    let processing = id == "ae2:processing_pattern" || crate::api::hosts::pattern_item(id) == Some(true);
     let subs = string_list(stack, "subs");
     let fluids = string_list(stack, "fluids");
     let inputs = inputs
@@ -518,16 +520,16 @@ pub(crate) fn craftables(dim: &'static str, pos: Pos) -> (Vec<AeKey>, u64) {
 
 /// Each online grid's providers' patterns (a provider with a channel), by priority.
 fn scan_patterns(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
-    let providers: Vec<(Pos, usize)> = crate::net::with_net(dim, |n| {
-        n.devices.iter().filter(|(_, (b, _))| is_provider(b)).filter_map(|(p, _)| Some((*p, *n.grid_of.get(p)?))).collect()
+    let providers: Vec<(Pos, usize, String)> = crate::net::with_net(dim, |n| {
+        n.devices.iter().filter(|(_, (b, _))| is_provider(b)).filter_map(|(p, (b, _))| Some((*p, *n.grid_of.get(p)?, b.clone()))).collect()
     });
     let mut by_grid: HashMap<usize, Vec<(Loc, Arc<Pattern>)>> = HashMap::new();
-    for (p, g) in providers {
+    for (p, g, block) in providers {
         let (_, _, active) = crate::net::device_state(dim, p);
         if !active {
             continue;
         }
-        for i in 0..9 {
+        for i in 0..crate::api::hosts::provider_slots(&block) {
             if let Some(stack) = crate::bus::item_slot(&*host, level, p, i)
                 && let Some(pattern) = decode(&*host, &stack)
             {
@@ -552,7 +554,7 @@ fn scan_patterns(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) 
 
 /// What a provider pushes to: the part its front, the block every side (PatternProviderLogic's targets).
 pub(crate) fn targets(host: &dyn Host, level: LevelRef, at: Pos, block: &str) -> Vec<(Pos, Direction)> {
-    if block == "ae2:cable_pattern_provider" {
+    if crate::api::hosts::base_of(block) == "ae2:cable_pattern_provider" {
         return vec![crate::parts::front_of(host, level, at)];
     }
     SIDES.iter().map(|d| (add(at, *d), crate::parts::dir_of(crate::parts::neg(*d)))).collect()
@@ -723,20 +725,20 @@ impl<'a> CpuNet<'a> {
     }
 }
 
-/// One input into a machine's item or fluid handler on face `f`, in `tx`: how much went in.
-fn insert_into(host: &mut dyn ServerHost, level: LevelRef, tx: &TransactionContext, q: Pos, f: Direction, k: &AeKey, n: i64) -> i64 {
-    let n = n.clamp(0, i64::from(u32::MAX)) as u32;
-    let went = match k.key_type() {
+/// One input into a machine's item, fluid, or registered-type handler on face `f`, in `tx`: how much went in.
+fn insert_into(host: &mut dyn ServerHost, level: LevelRef, tx: &TransactionContext, q: Pos, f: Direction, k: &AeKey, n: i64, mode: Actionable) -> i64 {
+    let n_u32 = n.clamp(0, i64::from(u32::MAX)) as u32;
+    match k.key_type() {
         KeyType::Items => {
             let (Some(h), Some(res)) = (level.capability(host, &ITEMS, q, Some(f)), crate::parts::item_resource(&*host, k)) else { return 0 };
-            h.insert(host, tx, &res, n).unwrap_or(0)
+            i64::from(h.insert(host, tx, &res, n_u32).unwrap_or(0))
         }
         KeyType::Fluids => {
             let (Some(h), Some(res)) = (level.capability(host, &FLUIDS, q, Some(f)), crate::parts::fluid_resource(&*host, k)) else { return 0 };
-            h.insert(host, tx, &res, n).unwrap_or(0)
+            i64::from(h.insert(host, tx, &res, n_u32).unwrap_or(0))
         }
-    };
-    i64::from(went)
+        _ => crate::api::keys::insert_at(host, level, q, f, k, n, mode),
+    }
 }
 
 /// PatternProviderLogic.sendStacksOut: what a machine didn't take yet, offered again each tick.
@@ -749,7 +751,7 @@ fn flush_sends(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
         let left: Vec<(AeKey, i64)> = host
             .transaction(|host, tx| {
                 Ok::<_, ()>(list.iter().filter_map(|(k, n)| {
-                    let rest = n - insert_into(host, level, tx, q, f, k, *n);
+                    let rest = n - insert_into(host, level, tx, q, f, k, *n, Actionable::Modulate);
                     (rest > 0).then(|| (k.clone(), rest))
                 }).collect())
             })
@@ -840,9 +842,10 @@ impl CpuNetwork for CpuNet<'_> {
             }
             // adapterAcceptsAll: every input is taken at least in part (tried, then undone).
             let accepts = host.transaction(|host, tx| -> Result<(), bool> {
-                for list in inputs {
+                for (j, list) in inputs.iter().enumerate() {
                     for (k, n) in list.iter() {
-                        if insert_into(host, level, tx, q, f, k, n) == 0 {
+                        let face = crate::api::hosts::input_face(&pattern.definition, j, k, f);
+                        if insert_into(host, level, tx, q, face, k, n, Actionable::Simulate) == 0 {
                             return Err(false);
                         }
                     }
@@ -856,9 +859,10 @@ impl CpuNetwork for CpuNet<'_> {
             let left: Vec<(AeKey, i64)> = host
                 .transaction(|host, tx| {
                     let mut left = Vec::new();
-                    for list in inputs {
+                    for (j, list) in inputs.iter().enumerate() {
                         for (k, n) in list.iter() {
-                            let went = insert_into(host, level, tx, q, f, k, n);
+                            let face = crate::api::hosts::input_face(&pattern.definition, j, k, f);
+                            let went = insert_into(host, level, tx, q, face, k, n, Actionable::Modulate);
                             if went < n {
                                 left.push((k.clone(), n - went));
                             }
@@ -897,6 +901,9 @@ impl CpuNetwork for CpuNet<'_> {
 // ---- CPUs
 
 fn storage_bytes(block: &str) -> i64 {
+    if let Some(crate::api::hosts::CpuRole::Storage { bytes }) = crate::api::hosts::cpu_role(block) {
+        return bytes;
+    }
     match crate::net::ae2_name(block) {
         Some("1k_crafting_storage") => 1024,
         Some("4k_crafting_storage") => 4096,
@@ -920,7 +927,18 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
     for (n, cluster) in clusters.iter().enumerate() {
         let key = cluster[0];
         let bytes: i64 = cluster.iter().map(|p| storage_bytes(&blocks[p])).sum();
-        let co = cluster.iter().filter(|p| crate::net::ae2_name(&blocks[*p]) == Some("crafting_accelerator")).count() as i32;
+        let co: i32 = cluster
+            .iter()
+            .map(|p| {
+                if crate::net::ae2_name(&blocks[p]) == Some("crafting_accelerator") {
+                    1
+                } else if let Some(crate::api::hosts::CpuRole::Accelerator { threads }) = crate::api::hosts::cpu_role(&blocks[p]) {
+                    threads
+                } else {
+                    0
+                }
+            })
+            .sum();
         seen.insert(key);
         let restore = with_state(|s| if s.cpus.contains_key(&(dim, key)) { None } else { s.pending.remove(&(dim, key)) });
         with_state(|s| {
@@ -1152,6 +1170,7 @@ fn run_cpus(host: &mut dyn ServerHost, dim: &'static str, tick: u64) {
     }
     for (craft_id, done) in ended {
         crate::craft_cards::job_ended(craft_id, done);
+        crate::api::crafting::job_ended(craft_id, done);
     }
     // fixD: what no CPU here took, for the CPUs of the grid's other levels.
     log.retain(|(_, n)| n.3 > 0);
@@ -1640,6 +1659,26 @@ pub(crate) fn running_jobs() -> HashSet<u128> {
     with_state(|s| s.cpus.values().filter_map(|c| c.cpu.job().map(|j| j.craft_id)).collect())
 }
 
+/// Remaining and total final output of a running job (`api::crafting::status`).
+#[allow(dead_code)]
+pub(crate) fn job_progress(craft_id: u128) -> Option<(i64, i64)> {
+    with_state(|s| {
+        s.cpus.values().find_map(|c| {
+            let j = c.cpu.job()?;
+            (j.craft_id == craft_id).then_some((j.remaining_amount, j.final_output.amount))
+        })
+    })
+}
+
+/// Cancels the CPU running `craft_id` (`api::crafting::cancel`).
+#[allow(dead_code)]
+pub(crate) fn cancel_job(host: &mut dyn ServerHost, craft_id: u128) -> bool {
+    let key = with_state(|s| s.cpus.iter().find_map(|(k, c)| c.cpu.job().is_some_and(|j| j.craft_id == craft_id).then_some(*k)));
+    let Some(key) = key else { return false };
+    cancel_cpu(host, key);
+    true
+}
+
 // ---- Screens' updates
 
 fn hash_of(s: &str) -> u64 {
@@ -1912,7 +1951,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
 
 /// A pattern provider's tick: what machines put in its return slots goes into the network (PatternProviderReturnInventory);
 /// its blocking mode for the screen.
-pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
+pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
     if fields.data.is_empty() {
         fields.data.resize(4, 0);
     }
@@ -1923,7 +1962,8 @@ pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fi
     fields.data[3] = nbt_i64(&fields.nbt, "pat_hide").clamp(0, 1) as i32;
     let dim = host.dimension();
     let mut returned = false;
-    for slot in 9..18 {
+    let n = crate::api::hosts::provider_slots(block);
+    for slot in n..n + 9 {
         let Some(stack) = fields.items.get(slot).cloned().flatten() else { continue };
         let key = key_of(&*host, &stack);
         let stored = storage::insert(host, Scope::Grid(pos), None, &key, i64::from(stack.count()));
@@ -2186,8 +2226,9 @@ fn restore_cpu(host: &dyn Host, dim: &'static str, key: Pos, text: &str) {
 /// encoder's blank and encoded pattern slots.
 pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: &mut bool, max_stack: &mut u32) {
     let id = sid(stack);
+    let (menu, pat) = crate::api::menu::menu_base(menu).unwrap_or((menu, 9));
     match (menu, slot) {
-        ("ae2:pattern_provider", 0..9) => {
+        ("ae2:pattern_provider", s) if s < pat => {
             *may_place = is_pattern(id);
             *max_stack = 1;
         }

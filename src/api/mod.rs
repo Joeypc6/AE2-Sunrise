@@ -168,3 +168,76 @@ mod tests {
         assert_eq!(n, 1);
     }
 }
+
+// ---- The addon seams (docs/addon-api.md)
+//
+// What follows is frozen by the seams spec (s0-seams-spec). The seam lanes fill in the six submodules and never
+// edit this file: s0-seam-storage owns `storage`, `crafting` and `device`; s0-seam-keys owns `keys`; s0-seam-hosts
+// owns `hosts` and `menu`. Everything above this line is Joeypc6's API and stays as it is.
+
+/// Network storage and energy at a grid node: IStorageService, MEStorage, StorageHelper, IEnergyService.
+pub mod storage;
+/// Crafting requests: ICraftingService, ICraftingRequester, ICraftingLink.
+pub mod crafting;
+/// A full grid device node another mod's block is: GridHelper.createManagedNode, IManagedGridNode, GridFlags.
+pub mod device;
+/// The open key-type registry: AEKeyType, AEKeyTypes.register, the capability strategies, AEKeyRendering.
+pub mod keys;
+/// Host registration: pattern provider and interface variants, bus parts, cell handlers, crafting CPU blocks,
+/// processing-pattern extensions.
+pub mod hosts;
+/// Menu and screen helpers: AE-style slots, amounts, keys and widgets, and opening AE2's own screens.
+pub mod menu;
+
+pub use crate::core::{Actionable, AeKey, AmountFormat, FuzzyMode, GenericStack, KeyType};
+
+/// A block position in a level: x, y, z.
+pub type Pos = [i32; 3];
+
+/// The addon API's version: major, minor. A minor bump only adds; a major bump may change or remove. An addon
+/// checks it with `api_version()` when it needs something added in a later minor.
+pub const API_VERSION: (u16, u16) = (1, 0);
+
+/// `API_VERSION`, as a function an optional dependency can call through `mod_api::if_installed!`.
+pub fn api_version() -> (u16, u16) {
+    API_VERSION
+}
+
+/// Why a seam call was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApiError {
+    /// No grid node at the position (or the grid has no controller and no path, AE2's "not on a grid").
+    NotOnGrid,
+    /// The grid is there but offline (no power, or the controller is in conflict).
+    Offline,
+    /// Nothing on the grid can make the key (ICraftingService.isCraftable is false).
+    NotCraftable,
+    /// No crafting CPU is free and big enough.
+    NoCpu,
+    /// The plan is missing ingredients (CraftingPlan.simulation).
+    MissingIngredients,
+    /// The grid already crafts the key as a job's final output (one request a key a grid, as AE2's machines).
+    AlreadyCrafting,
+    /// An id, block or item was registered already, by another call with different values.
+    AlreadyRegistered(String),
+    /// Registration came too late (after the registry was sealed at the first world load) or with bad values.
+    Invalid(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotOnGrid => write!(f, "not on a grid"),
+            Self::Offline => write!(f, "network offline"),
+            Self::NotCraftable => write!(f, "not craftable"),
+            Self::NoCpu => write!(f, "no CPU is free and big enough"),
+            Self::MissingIngredients => write!(f, "missing ingredients"),
+            Self::AlreadyCrafting => write!(f, "already crafting"),
+            Self::AlreadyRegistered(what) => write!(f, "already registered: {what}"),
+            Self::Invalid(why) => write!(f, "invalid: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
