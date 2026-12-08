@@ -124,7 +124,9 @@ test = {
     "tinted": lambda r, g, b: g > 70 and g > r * 1.3 and g >= b * 0.9,
     "quantum": lambda r, g, b: b > 80 and b > r * 1.4 and b > g * 1.6 and r >= g,
     "missing": lambda r, g, b: r > 90 and g < 20 and abs(r - b) < 12,
+    "magenta": lambda r, g, b: r > 90 and g < 6 and abs(r - b) < 6,
     "epic": lambda r, g, b: r > 230 and 60 < g < 110 and b > 230,
+    "rare": lambda r, g, b: r < 110 and g > 230 and b > 230,
 }[mode]
 im = Image.open(path).convert("RGB")
 print(sum(1 for x in range(x0, x1) for y in range(y0, y1) if test(*im.getpixel((x, y)))))
@@ -824,7 +826,8 @@ import sys
 from PIL import Image
 shape = Image.open(sys.argv[1]).convert("RGBA")
 a, b = (Image.open(p).convert("RGB") for p in sys.argv[2:4])
-k, left = a.width / 534.0, 179 + 20 * int(sys.argv[4])
+# The GUI scale is a whole number; the reported GUI width is rounded up, so dividing by it drifts by half a texel.
+k, left = round(a.width / 534.0), 179 + 20 * int(sys.argv[4])
 n = 0
 for x in range(int(left * k) + 1, int((left + 16) * k) - 1):
     for y in range(int(281 * k) + 1, int(297 * k) - 1):
@@ -918,9 +921,386 @@ skip "slice 3: advanced_ae:small_adv_pattern_provider and adv_pattern_provider j
 skip "slice 3: advanced_ae:adv_pattern_encoder assigns input faces and the provider pushes each input to its face"
 skip "slice 3: advanced provider patterns and face assignments persist across kit_relaunch"
 
-section "advanced_ae: slice 4 (quantum computer multiblock)"
-skip "slice 4: the advanced_ae quantum blocks form a Quantum Computer that appears as a crafting CPU"
-skip "slice 4: the formed Quantum Computer completes a crafting job and re-forms after kit_relaunch"
+QNS=advanced_ae
+QCORE=$QNS:quantum_core
+QUNIT=$QNS:quantum_unit
+QGLASS=$QNS:quantum_structure
+QKINDS="quantum_unit quantum_core quantum_storage_128 quantum_storage_256 data_entangler quantum_accelerator quantum_multi_threader quantum_structure"
+# The 5x5x5 of slices/aae4.md §5.3 and its CPU line.
+QBOX="299 100 3 303 104 7"
+QFULL="bytes=4294967296 co=96 blocks=125"
+# The formed box's south face in qc_view's 1600x900 frame.
+QC_VIEW="570 220 1030 680"
+aae_cpus(){ ae2say ae2debug cpus ${*:-301 100 2}; }
+# The CPUs of the fixture's grid as "bytes= co= blocks=" lines, or "no grid".
+aae_caps(){ aae_cpus | sed 's/^cpu [0-9]* //; s/ busy=.*//'; }
+aae_ncpus(){ local out; out=$(aae_cpus); case "$out" in *"no grid"*) echo "no grid";; *) echo "$out" | grep -c '^cpu ';; esac; }
+aae_busy(){ aae_cpus | sed -n 's/.* busy=\([01]\) .*/\1/p' | paste -sd' '; }
+# X0 Y0 Z0 X1 Y1 Z1 PROP=VALUE: how many blocks of the box have that state.
+aae_count(){
+  python3 - "$CTL" "$SOCK" "$@" <<'PY'
+import itertools, json, subprocess, sys
+ctl, sock, box, want = sys.argv[1], sys.argv[2], [int(v) for v in sys.argv[3:9]], sys.argv[9]
+n = 0
+for p in itertools.product(*(range(box[i], box[i + 3] + 1) for i in range(3))):
+    out = subprocess.run([ctl, "--socket", sock, "--timeout", "90", "block", *map(str, p)], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    state = json.loads(out)["state"]
+    n += want in state.partition("[")[2].rstrip("]").split(",")
+print(n)
+PY
+}
+# X Y Z PROP...: the named state properties of a block as "prop=value" words.
+aae_props(){
+  local x=$1 y=$2 z=$3; shift 3
+  aae_state $x $y $z | python3 -c '
+import sys
+state = sys.stdin.read().strip().partition("[")[2].rstrip("]")
+props = dict(p.split("=") for p in state.split(",") if p)
+print(" ".join("%s=%s" % (k, props.get(k, "?")) for k in sys.argv[1:]))' "$@"
+}
+aae_light(){ c light $1 $2 $3 $1 $2 $3 | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["block"], 16))'; }
+qc_clear(){ cmd "fill 296 100 3 308 106 9 minecraft:air"; w 25; }
+qc_shell(){ cmd "fill $1 $2 $3 $4 $5 $6 $QGLASS"; }
+qc_build(){
+  qc_shell $QBOX
+  cmd "fill 300 101 4 302 103 6 $QUNIT"
+  local e
+  for e in "301 102 5 quantum_core" "300 101 4 data_entangler" "302 101 4 quantum_multi_threader" \
+    "300 101 6 quantum_storage_256" "302 101 6 quantum_storage_256" "300 103 4 quantum_storage_128" "302 103 4 quantum_storage_128" \
+    "300 103 6 quantum_accelerator" "302 103 6 quantum_accelerator"; do
+    set -- $e; cmd "setblock $1 $2 $3 $QNS:$4"
+  done
+}
+qc_view(){ aae_cam 301.5 102.5 14 180 0 "$1"; }
+qc_use(){ cmd "clear @s"; face 301 101 7; c interact 301 101 7 >/dev/null; w 10; }
+qc_home(){ c tp 297.5 100 14.5 >/dev/null; w 10; }
+qc_reload(){ kit_relaunch; c options-set tutorialStep none >/dev/null; qc_home; w 100; }
+
+section "advanced_ae: slice 4 (1) a lone core is a crafting CPU, lit while powered"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+pad 286 -8 316 24 100
+qc_home; w 30
+me_network 300 100 0
+me_online "slice 4 fixture controller is online" $ME_CONTROLLER
+same "control: with no quantum blocks the grid has no CPU" "$(aae_ncpus)" 0
+same "control: the core's place is dark before it is placed" "$(aae_light 301 100 3)" 0
+# A block whose texture is missing draws magenta (a missing item texture draws nothing), so the detector can fail.
+PACK=$GAME_DIR/resourcepacks/aae-missing-control
+mkdir -p "$PACK/assets/minecraft/models/block"
+echo '{"pack":{"description":"missing-texture control","min_format":[1,0],"max_format":[999,0]}}' > "$PACK/pack.mcmeta"
+echo '{"parent":"minecraft:block/cube_all","textures":{"all":"aae_control:block/no_such_texture"}}' > "$PACK/assets/minecraft/models/block/gold_block.json"
+c options-set resourcePacks '["vanilla","file/aae-missing-control"]' >/dev/null; w 100
+cmd "setblock 301 100 3 minecraft:gold_block"
+aae_cam 301.5 100.5 6 180 0 missing-control
+aae_over "control: the missing-texture detector sees a missing block texture" "$(aae_px "$(aae_png missing-control)" magenta 660 310 940 590)" 5000
+c options-set resourcePacks '[]' >/dev/null; w 100
+rm -rf "$PACK"
+cmd "setblock 301 100 3 minecraft:air"; w 10
+cmd "setblock 301 100 3 $QCORE"
+eventually "the lone core is formed" 10 10 "^structure=true powered=true$" aae_props 301 100 3 structure powered
+eventually "the lone core is one CPU: 256 MiB, 8 co-processors" 10 10 "^cpu 1 bytes=268435456 co=8 blocks=1 busy=0 mode=0 at=301,100,3$" aae_cpus
+check "the cable connects to the core" "$(aae_state 301 100 2)" "south=true"
+same "the formed, powered core emits light 12, 11 above it" "$(aae_light 301 100 3) $(aae_light 301 101 3)" "12 11"
+aae_cam 301.5 100.5 6 180 0 qc-core-lit
+w 7
+aae_cam 301.5 100.5 6 180 0 qc-core-lit-later
+aae_over "the nucleus animates" "$(aae_diff "$(aae_png qc-core-lit)" "$(aae_png qc-core-lit-later)" 710 360 890 540)" 200
+face 301 100 3; c interact 301 100 3 >/dev/null; w 10
+same "using the lone core opens the CPU screen under its name" "$(aae_title)" "Quantum Computer Core"
+shot qc-core-screen
+c close >/dev/null; w 5
+cmd "setblock $ME_ENERGY minecraft:air"
+eventually "without power the core stays formed but unpowered" 20 10 "^structure=true powered=false$" aae_props 301 100 3 structure powered
+w 10
+same "and goes dark" "$(aae_light 301 100 3) $(aae_light 301 101 3)" "0 0"
+aae_cam 301.5 100.5 6 180 0 qc-core-unpowered
+face 301 100 3; c interact 301 100 3 >/dev/null; w 10
+same "an unpowered computer opens no screen" "$(aae_title)" ""
+c close >/dev/null; w 3
+aae_over "the powered core draws the nucleus model, unlike the unpowered one" "$(aae_diff "$(aae_png qc-core-lit)" "$(aae_png qc-core-unpowered)" 660 310 940 590)" 500
+same "the core draws no missing-texture pixels" "$(aae_px "$(aae_png qc-core-lit)" magenta 660 310 940 590)" 0
+cmd "setblock $ME_ENERGY ae2:creative_energy_cell"
+eventually "with power back the core lights again" 20 10 "^structure=true powered=true$" aae_props 301 100 3 structure powered
+cmd "setblock 301 100 3 $QUNIT"; w 30
+same "control: a lone Quantum Crafting Unit is no CPU" "$(aae_ncpus) $(aae_props 301 100 3 structure)" "0 structure=false"
+
+section "advanced_ae: slice 4 (2) the minimum 3x3x3 shell and the size limit"
+qc_clear
+qc_shell 299 100 3 301 102 5
+w 25
+same "a glass shell with no core inside is no CPU" "$(aae_ncpus)" 0
+cmd "setblock 300 101 4 $QCORE"
+eventually "3x3x3 glass around a core is one CPU of 27 blocks" 10 10 "^bytes=268435456 co=8 blocks=27$" aae_caps
+same "all 27 blocks are formed and powered" "$(aae_count 299 100 3 301 102 5 structure=true) $(aae_count 299 100 3 301 102 5 powered=true)" "27 27"
+same "the corner glass connects to its three cluster neighbours only" \
+  "$(aae_props 299 100 3 side_down side_up side_north side_south side_west side_east)" \
+  "side_down=false side_up=true side_north=false side_south=true side_west=false side_east=true"
+same "the core connects on all six sides" "$(aae_props 300 101 4 side_down side_up side_north side_south side_west side_east)" \
+  "side_down=true side_up=true side_north=true side_south=true side_west=true side_east=true"
+qc_clear
+qc_shell 299 100 3 305 102 5
+cmd "fill 300 101 4 304 101 4 $QUNIT"; cmd "setblock 302 101 4 $QCORE"
+eventually "a 7x3x3 computer forms" 10 10 "^bytes=268435456 co=8 blocks=63$" aae_caps
+cmd "setblock 305 101 4 $QUNIT"; qc_shell 306 100 3 306 102 5
+eventually "an 8x3x3 one does not" 10 10 "^0$" aae_ncpus
+same "none of its blocks is formed" "$(aae_count 299 100 3 306 102 5 structure=true)" 0
+cmd "fill 306 100 3 306 102 5 minecraft:air"; cmd "setblock 305 101 4 $QGLASS"
+eventually "cut back to 7 it forms again" 10 10 "^bytes=268435456 co=8 blocks=63$" aae_caps
+
+section "advanced_ae: slice 4 (3) the 5x5x5 with all eight blocks: bytes, co-processors, one channel"
+qc_clear
+qc_build
+eventually "the 5x5x5 is one CPU: (256 + 2x256 + 2x128) MiB x4 and (8 + 2x8) x4 co-processors" 20 10 "^$QFULL$" aae_caps
+same "all 125 blocks are formed and powered" "$(aae_count $QBOX structure=true) $(aae_count $QBOX powered=true)" "125 125"
+me_online "the computer's glass is online" 301 100 3
+check "the 125 blocks take one channel" "$(me_node 301 100 2)" "channels=1 "
+same "face glass connects to its neighbours and not outwards" "$(aae_props 301 102 7 side_down side_up side_north side_south side_west side_east)" \
+  "side_down=true side_up=true side_north=true side_south=false side_west=true side_east=true"
+cmd "setblock 300 101 4 $QUNIT"
+eventually "without the Data Entangler the storage is a quarter: 1 GiB" 20 10 "^bytes=1073741824 co=96 blocks=125$" aae_caps
+cmd "setblock 302 101 4 $QUNIT"
+eventually "without the Multi-Threader too: 24 co-processors" 20 10 "^bytes=1073741824 co=24 blocks=125$" aae_caps
+cmd "setblock 300 101 4 $QNS:data_entangler"
+eventually "the Data Entangler alone multiplies only the storage" 20 10 "^bytes=4294967296 co=24 blocks=125$" aae_caps
+cmd "setblock 302 101 4 $QNS:quantum_multi_threader"
+eventually "with both back the full capacity returns" 20 10 "^$QFULL$" aae_caps
+
+section "advanced_ae: slice 4 (4) shapes the computer refuses, each undone again"
+# NAME POS BLOCK: BLOCK at POS unforms the 5x5x5, and putting the old block back forms it.
+qc_refuse(){
+  local name=$1 pos=$2 block=$3 old; old=$(aae_state $pos); old=${old%%[*}
+  cmd "setblock $pos $block"
+  eventually "$name: no CPU" 20 10 "^0$" aae_ncpus
+  eventually "$name: the core unforms" 10 10 "^structure=false$" aae_props 301 102 5 structure
+  cmd "setblock $pos $old"
+  eventually "$name undone: it forms again" 20 10 "^$QFULL$" aae_caps
+}
+qc_refuse "glass inside" "301 101 5" $QGLASS
+qc_refuse "a unit on the shell" "299 102 5" $QUNIT
+qc_refuse "a second core" "301 103 5" $QCORE
+qc_refuse "a second Data Entangler" "301 101 6" $QNS:data_entangler
+qc_refuse "a second Multi-Threader" "301 101 6" $QNS:quantum_multi_threader
+qc_refuse "a hole in the shell" "299 102 5" minecraft:air
+cmd "setblock 301 102 5 $QUNIT"
+eventually "no core: no CPU" 20 10 "^0$" aae_ncpus
+cmd "setblock 301 102 5 $QCORE"
+eventually "the core back: it forms again" 20 10 "^$QFULL$" aae_caps
+
+section "advanced_ae: slice 4 (5) an AE2 CPU touching the shell stays its own"
+cmd "setblock 304 100 5 ae2:1k_crafting_storage"
+eventually "the grid has two CPUs: the quantum one unchanged and the 1k one" 20 10 "^$QFULL|bytes=1024 co=0 blocks=1|$" eval 'aae_caps | tr "\n" "|"'
+same "both are formed" "$(aae_props 304 100 5 structure) $(aae_props 303 100 5 structure)" "structure=true structure=true"
+check "they take one channel each" "$(me_node 301 100 2)" "channels=2 "
+cmd "setblock 304 100 5 minecraft:air"
+eventually "without it the quantum CPU is as before" 20 10 "^$QFULL$" aae_caps
+
+section "advanced_ae: slice 4 (6) using the glass opens the CPU screen"
+qc_use
+same "the screen is titled after the used block" "$(aae_title)" "Quantum Computer Structural Glass"
+shot qc-cpu-screen
+c close >/dev/null; w 5
+
+section "advanced_ae: slice 4 (7) a crafting job runs on the computer"
+cmd "setblock 302 100 1 ae2:pattern_provider"; cmd "setblock 303 100 1 ae2:molecular_assembler"
+w 20
+cmd 'item replace block 302 100 1 container.0 with ae2:crafting_pattern[minecraft:custom_data={"ae2:pattern":{in:["1*minecraft:oak_log|0|0|"],out:["4*minecraft:oak_planks|0|0|"]}}] 1'
+w 25
+me_online "the computer's pattern provider is online" 302 100 1
+me_insert minecraft:oak_log 4
+plan_begin 301 100 3 minecraft:oak_planks 16 >/dev/null
+check "a plan for 16 planks is ready" "$(plan_wait 301 100 3 400)" "ready amount=16 .*simulation=0"
+same "it starts on CPU 1" "$(ae2say ae2debug plan 301 100 3 start)" "started 1"
+eventually "16 planks arrive and the computer is free again" 30 10 "^0$" aae_busy
+same "16 planks are in the network, no logs left" "$(me_count minecraft:oak_planks) $(me_count minecraft:oak_log)" "16 0"
+
+section "advanced_ae: slice 4 (8) a waiting job survives kit_relaunch and finishes"
+cmd "setblock 300 100 1 ae2:pattern_provider"; cmd "setblock 299 100 1 minecraft:chest"
+w 20
+put_pattern "300 100 1" 0 "1*minecraft:oak_log" "1*minecraft:diamond"
+put_pattern "300 100 1" 1 "1*minecraft:diamond 4*minecraft:cobblestone" "1*minecraft:emerald"
+w 25
+qc_job(){
+  me_insert minecraft:oak_log 1; me_insert minecraft:cobblestone 4
+  plan_begin 301 100 3 minecraft:emerald 1 >/dev/null
+  check "a two-step plan for an emerald is ready" "$(plan_wait 301 100 3 400)" "ready amount=1 .*simulation=0"
+  same "it starts on CPU 1" "$(ae2say ae2debug plan 301 100 3 start)" "started 1"
+  eventually "its first step puts the log in the chest" 20 10 "^0=minecraft:oak_log\*1$" aae_items 299 100 1
+}
+qc_job
+same "the computer is busy and holds the cobblestone" "$(aae_busy) $(me_count minecraft:cobblestone)" "1 0"
+me_insert minecraft:oak_log 1; me_insert minecraft:cobblestone 4
+plan_begin 301 100 3 minecraft:emerald 1 >/dev/null; plan_wait 301 100 3 400 >/dev/null
+check "a busy computer takes no second job (one job per computer)" "$(ae2say ae2debug plan 301 100 3 start)" "^error "
+eventually "the job is saved on the computer's lowest block" 20 10 "ae2:cpu" aae_data 299 100 3
+qc_use; shot qc-cpu-screen-job; c close >/dev/null; w 5
+qc_reload
+eventually "after a restart the same computer is back, still busy" 20 10 "^cpu 1 $QFULL busy=1 mode=0 at=299,100,3$" aae_cpus
+same "all 125 blocks are formed and powered again" "$(aae_count $QBOX structure=true) $(aae_count $QBOX powered=true)" "125 125"
+qc_use
+same "the screen still opens" "$(aae_title)" "Quantum Computer Structural Glass"
+shot qc-cpu-screen-reloaded; c close >/dev/null; w 5
+cmd "item replace block 299 100 1 container.0 with minecraft:air"
+me_insert minecraft:diamond 1
+eventually "the restored job takes the diamond and pushes the second step" 30 10 "minecraft:diamond\*1" aae_items 299 100 1
+check "with the cobblestone it held across the restart" "$(aae_items 299 100 1)" "minecraft:cobblestone\*4"
+me_insert minecraft:emerald 1
+eventually "the emerald finishes the job" 20 10 "^0$" aae_busy
+same "the emerald is in the network" "$(me_count minecraft:emerald)" 1
+
+section "advanced_ae: slice 4 (9) a torn-down CPU gives back what it holds once, and its job stays gone"
+# LABEL POS BLOCK: break a busy CPU at POS, repair it and break it again; its 4 held cobblestone come back only once.
+qc_torn(){
+  local label=$1 pos=$2 block=$3
+  cmd "item replace block 299 100 1 container.0 with minecraft:air"; cmd "item replace block 299 100 1 container.1 with minecraft:air"
+  me_insert minecraft:oak_log 1
+  plan_begin 301 100 3 minecraft:emerald 1 >/dev/null
+  check "$label: another emerald plan is ready" "$(plan_wait 301 100 3 400)" "ready amount=1 .*simulation=0"
+  same "$label: it starts" "$(ae2say ae2debug plan 301 100 3 start)" "started 1"
+  eventually "$label: the log is pushed" 20 10 "^0=minecraft:oak_log\*1$" aae_items 299 100 1
+  same "$label: the CPU holds the cobblestone" "$(me_count minecraft:cobblestone)" 0
+  cmd "setblock $pos minecraft:air"
+  eventually "$label: broken, the CPU is gone" 20 10 "^0$" aae_ncpus
+  same "$label: the held cobblestone is back in the network" "$(me_count minecraft:cobblestone)" 4
+  cmd "setblock $pos $block"
+  eventually "$label: repaired, the CPU is back" 20 10 "^1$" aae_ncpus
+  w 40
+  same "$label: the repaired CPU has no job" "$(aae_busy)" 0
+  cmd "setblock $pos minecraft:air"
+  eventually "$label: broken again" 20 10 "^0$" aae_ncpus
+  w 40
+  same "$label: breaking it again gives back nothing more" "$(me_count minecraft:cobblestone)" 4
+  cmd "setblock $pos $block"
+  eventually "$label: repaired again" 20 10 "^1$" aae_ncpus
+}
+cmd "gamemode creative"
+qc_torn "the Quantum Computer" "303 104 7" $QGLASS
+eventually "the repaired computer has its full capacity" 20 10 "^$QFULL$" aae_caps
+qc_clear
+cmd "setblock 301 100 3 ae2:crafting_unit"; cmd "setblock 301 101 3 ae2:1k_crafting_storage"
+eventually "a two-block AE2 CPU forms in its place" 20 10 "^bytes=1024 co=0 blocks=2$" aae_caps
+qc_torn "an AE2 CPU" "301 101 3" ae2:1k_crafting_storage
+qc_clear
+qc_build
+eventually "the 5x5x5 is built again" 20 10 "^$QFULL$" aae_caps
+
+section "advanced_ae: slice 4 the CPU screen's Cancel button ends the job"
+cmd "item replace block 299 100 1 container.0 with minecraft:air"; cmd "item replace block 299 100 1 container.1 with minecraft:air"
+me_insert minecraft:oak_log 1
+plan_begin 301 100 3 minecraft:emerald 1 >/dev/null
+check "an emerald plan is ready" "$(plan_wait 301 100 3 400)" "ready amount=1 .*simulation=0"
+same "it starts" "$(ae2say ae2debug plan 301 100 3 start)" "started 1"
+eventually "the log is pushed" 20 10 "^0=minecraft:oak_log\*1$" aae_items 299 100 1
+qc_use
+c click-at 336 227 >/dev/null; w 20
+shot qc-cpu-screen-cancelled
+c close >/dev/null; w 5
+eventually "Cancel frees the computer" 20 10 "^0$" aae_busy
+same "and returns its cobblestone" "$(me_count minecraft:cobblestone)" 4
+
+section "advanced_ae: slice 4 (10) formed, unpowered and broken looks"
+cmd "gamemode creative"; cmd "clear @s"; w 20
+qc_view qc-formed-powered
+w 60
+qc_view qc-formed-powered-later
+aae_over "the glass glow animates" "$(aae_diff "$(aae_png qc-formed-powered)" "$(aae_png qc-formed-powered-later)" $QC_VIEW)" 1000
+cmd "setblock $ME_ENERGY minecraft:air"
+eventually "unpowered, the glass stays formed" 20 10 "^structure=true powered=false$" aae_props 301 102 7 structure powered
+w 20; qc_view qc-formed-unpowered
+cmd "setblock $ME_ENERGY ae2:creative_energy_cell"
+eventually "power returns" 20 10 "^structure=true powered=true$" aae_props 301 102 7 structure powered
+cmd "setblock 303 104 7 minecraft:air"
+eventually "broken, the glass shows unformed" 20 10 "^structure=false$" aae_props 301 102 7 structure
+w 20; qc_view qc-broken
+cmd "setblock 303 104 7 $QGLASS"
+aae_over "the formed glass looks unlike the unformed (connected textures)" "$(aae_diff "$(aae_png qc-formed-powered)" "$(aae_png qc-broken)" $QC_VIEW)" 5000
+aae_over "the powered glow shows" "$(aae_diff "$(aae_png qc-formed-powered)" "$(aae_png qc-formed-unpowered)" $QC_VIEW)" 1000
+for s in qc-formed-powered qc-formed-unpowered qc-broken; do
+  same "$s has no missing-texture pixels" "$(aae_px "$(aae_png $s)" magenta $QC_VIEW)" 0
+done
+eventually "repaired once more" 20 10 "^$QFULL$" aae_caps
+aae_cam 306.5 106 12 135 25 qc-formed-corner
+
+section "advanced_ae: slice 4 names, item icons, rarity colours and tooltips"
+for e in "quantum_unit:Quantum Crafting Unit" "quantum_core:Quantum Computer Core" "quantum_storage_128:128M Quantum Computer Storage" \
+  "quantum_storage_256:256M Quantum Computer Storage" "data_entangler:Quantum Data Entangler" "quantum_accelerator:Quantum Computer Accelerator" \
+  "quantum_multi_threader:Quantum Computer Multi-Threader" "quantum_structure:Quantum Computer Structural Glass"; do
+  check "advanced_ae:${e%%:*} is named ${e#*:}" "$(ae2say give @s advanced_ae:${e%%:*})" "\[${e#*:}\]"
+done
+qc_home
+aae_hud quantum $QKINDS
+# PNG: the colour of the held item's name, drawn above the hotbar.
+aae_name_colour(){
+  local k mode; k=$(aae_scale "$1")
+  for mode in epic rare white; do
+    [ "$(aae_px "$1" $mode 150 250 384 267 $k)" -gt 50 ] && { echo $mode; return; }
+  done
+  echo none
+}
+qc_names(){
+  local i=1 e
+  cmd "clear @s"
+  for e in $QKINDS; do cmd "item replace entity @s hotbar.$i with advanced_ae:$e"; i=$((i + 1)); done
+  w 220
+  i=2
+  for e in quantum_unit:white quantum_core:epic quantum_storage_128:white quantum_storage_256:rare data_entangler:epic \
+    quantum_accelerator:white quantum_multi_threader:epic quantum_structure:white; do
+    c select $i >/dev/null; w 5; shot name-${e%%:*}
+    same "${e%%:*}'s held name draws ${e#*:}" "$(aae_name_colour "$(aae_png name-${e%%:*})")" ${e#*:}
+    i=$((i + 1))
+  done
+}
+qc_names
+# SLOT: the GUI centre of a slot of the open screen.
+aae_slot_xy(){ c ui | python3 -c '
+import json, sys
+for w in json.load(sys.stdin)["widgets"]:
+    if w["id"] == "slot-" + sys.argv[1]:
+        x, y, width, height = w["bounds"]
+        print(int(x + width / 2), int(y + height / 2))' "$1"; }
+cmd "clear @s"
+i=0
+for b in quantum_core quantum_accelerator quantum_multi_threader data_entangler quantum_structure; do cmd "item replace entity @s hotbar.$i with advanced_ae:$b"; i=$((i + 1)); done
+cmd "gamemode survival"; w 5
+c open-inventory >/dev/null; w 10
+shot tooltip-none
+i=0
+for b in quantum_core quantum_accelerator quantum_multi_threader data_entangler quantum_structure; do
+  read -r x y <<< "$(aae_slot_xy $i)"
+  c drag-at $x $((y - 22)) $x $y >/dev/null; w 5
+  shot tooltip-$b
+  K=$(aae_scale "$(aae_png tooltip-$b)")
+  aae_over "$b shows a tooltip" "$(aae_diff "$(aae_png tooltip-none)" "$(aae_png tooltip-$b)" 0 0 533 270 $K)" 1000
+  i=$((i + 1))
+done
+c close >/dev/null; w 5; cmd "gamemode creative"; cmd "clear @s"
+
+section "advanced_ae: slice 4 placing by hand, breaking and the eight recipes"
+x=290
+for b in $QKINDS; do
+  c tp $x.5 100 19.5 >/dev/null; w 10; c look-at $x.5 100.0 16.5 >/dev/null; w 3
+  hand advanced_ae:$b
+  c interact $x 99 16 up >/dev/null; w 5
+  check "$b places by hand" "$(aae_state $x 100 16)" "^advanced_ae:$b\["
+  x=$((x + 2))
+done
+cmd "clear @s"; w 30
+aae_cam 297.5 100.5 24 180 0 qc-unformed-row
+same "the unformed blocks draw no missing-texture pixels" "$(aae_px "$(aae_png qc-unformed-row)" magenta 0 0 1600 900)" 0
+for b in $QKINDS; do aae_break advanced_ae:$b minecraft:iron_pickaxe "advanced_ae:$b*1"; done
+cmd "gamemode creative"; cmd "kill @e[type=item]"; cmd "clear @s"
+c tp 28 101 8 >/dev/null; w 40
+S=advanced_ae:shattered_singularity; SG=ae2:singularity; QP=advanced_ae:quantum_processor; SC=advanced_ae:quantum_storage_component
+U=$QUNIT; A=advanced_ae:quantum_accelerator; T128=advanced_ae:quantum_storage_128; T256=advanced_ae:quantum_storage_256
+QG=ae2:quartz_glass; SS=ae2:sky_stone_block
+aae_craft quantumunit $U 1 ae2:crafting_unit $SG $QP $QP - - - - -
+aae_craft quantumcore $QCORE 1 $SG $S $SG $A $U $T256 $SG $S $SG
+aae_craft quantumstorage128 $T128 1 $S $SC $S $SC $U $SC $S $SC $S
+aae_craft quantumstorage256 $T256 1 $S $T128 $T128 $U - - - - -
+aae_craft quantumdataentangler advanced_ae:data_entangler 1 $T256 $T256 $T256 $S $U $S $S $QCORE $S
+aae_craft quantumaccel $A 1 $S $QP $S $QP $U $QP $S $QP $S
+aae_craft quantummultithreader advanced_ae:quantum_multi_threader 1 $QP $QP $QP $A $U $A $A $QCORE $A
+aae_craft quantumstructure $QGLASS 1 $QG $SS $QG $SS - $SS $QG $SS $QG
+cmd "setblock 30 100 10 minecraft:air"; cmd "kill @e[type=item]"
 
 section "advanced_ae: slice 5 (quantum armor and upgrades)"
 skip "slice 5: the advanced_ae quantum armor pieces equip and take upgrade cards"
