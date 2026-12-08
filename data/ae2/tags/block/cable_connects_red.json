@@ -919,6 +919,14 @@
     "extendedae:active_formation_plane",
     "extendedae:precise_export_bus",
     "extendedae:precise_storage_bus",
-    "extendedae:threshold_export_bus"
+    "extendedae:threshold_export_bus",
+    "extendedae:ex_drive",
+    "extendedae:ex_molecular_assembler",
+    "extendedae:ex_inscriber",
+    "extendedae:ex_charger",
+    "extendedae:ex_io_port",
+    "extendedae:crystal_fixer",
+    "extendedae:caner",
+    "extendedae:circuit_cutter"
   ]
 }
