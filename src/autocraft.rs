@@ -58,7 +58,7 @@ const TERM_JOB_KEYS: usize = 16;
 pub(crate) const PP_PRIORITY: i32 = ENC | 64;
 pub(crate) const ENC_SUBS: i32 = ENC | 3;
 pub(crate) const ENC_FLUID_SUBS: i32 = ENC | 4;
-/// `PAT_SLOT | provider << 4 | slot`: a pattern access terminal's slot.
+/// The pattern access terminal's slot clicks from here up (`access_term::slot_button`).
 pub(crate) const PAT_SLOT: i32 = ENC | (1 << 16);
 /// Server to client: the pattern access terminal's providers.
 pub(crate) const NET_PAT: &str = "ae2:pat";
@@ -86,9 +86,15 @@ pub(crate) fn is_provider(block: &str) -> bool {
     matches!(crate::api::hosts::base_of(block), "ae2:pattern_provider" | "ae2:cable_pattern_provider")
 }
 
+/// AE2's pattern access terminal or a variant with its own menu (a `TerminalPart` shares the base id and has none).
+pub(crate) fn is_access_terminal(block: &str) -> bool {
+    block == "ae2:pattern_access_terminal"
+        || (crate::api::hosts::base_of(block) == "ae2:pattern_access_terminal" && crate::api::hosts::menu_of(block).is_some())
+}
+
 /// Blocks whose screen this module serves.
 pub(crate) fn has_screen(block: &str) -> bool {
-    is_provider(block) || crate::net::is_crafting(block) || matches!(block, "ae2:molecular_assembler" | "ae2:pattern_access_terminal")
+    is_provider(block) || crate::net::is_crafting(block) || block == "ae2:molecular_assembler" || is_access_terminal(block)
 }
 
 /// MolecularAssemblerBlockEntity: ticks a craft and AE a tick by acceleration cards (0 to 5).
@@ -1883,7 +1889,7 @@ fn send_screens(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
             (NET_CPU, cpu_status(dim, pos, left, None) + &extra)
         } else if block == "ae2:pattern_encoding_terminal" {
             (NET_ENC, crate::encoder::view(host, level, dim, pos))
-        } else if block == "ae2:pattern_access_terminal" {
+        } else if is_access_terminal(&block) {
             (NET_PAT, crate::access_term::view(host, level, dim, player, pos))
         } else if block == "ae2:molecular_assembler" {
             (NET_ASM, with_state(|s| {
@@ -2122,7 +2128,7 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             let hide = nbt_i64(&fields.nbt, "pat_hide") == 0;
             set_nbt_i64(&mut fields.nbt, "pat_hide", i64::from(hide));
         }
-        _ if block == "ae2:pattern_access_terminal" => crate::access_term::button(host, player, id, fields, carried),
+        _ if is_access_terminal(block) => crate::access_term::button(host, player, id, fields, carried),
         CPU_CANCEL if crate::net::is_crafting(block) => {
             let Some(key) = cpu_at(dim, pos) else { return true };
             cancel_cpu(host, (dim, key));

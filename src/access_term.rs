@@ -4,16 +4,17 @@
 //!   mode shows (ShowPatternProviders: the visible ones, the visible ones with an empty slot, all of them; a provider
 //!   is visible unless its own "show in pattern access terminal" is off), each with its group (PatternContainerGroup:
 //!   the machine it faces, by its item; facing several, the provider itself and the machines in its tooltip; facing
-//!   none, the provider), its sort value and its nine slots. In the "not full" mode a provider shown once stays
-//!   while the terminal is open (pinnedHosts), so it doesn't vanish as its last slot fills.
+//!   none, the provider), its sort value, its position and its slots. In the "not full" mode a provider shown once
+//!   stays while the terminal is open (pinnedHosts), so it doesn't vanish as its last slot fills.
 //! - **Clicks** (PatternAccessTermMenu.doAction), all checked on the server: the provider is one the player was
 //!   sent, still a provider on the terminal's online grid; only an encoded pattern goes in, one to a slot; Shift
 //!   moves a slot's pattern into the inventory (in the player's tick, only when it fits); the creative duplicate
 //!   needs creative mode and an empty cursor.
-//! - **Client**: the groups sorted by name, a header row each (icon, name, the count) and a row of slots per
+//! - **Client**: the groups sorted by name, a header row each (icon, name, the count) and rows of nine slots per
 //!   provider, the terminal style's rows, the scroll bar, the search box (a pattern's outputs' names or the group's
 //!   name), the toolbar's terminal style and display mode buttons, tooltips (the group's machines, the patterns).
 
+use crate::api::menu::{PatternClick, PatternProviderView};
 use crate::autocraft::{ENC, NET_PAT, PAT_SLOT, is_pattern, is_provider};
 use crate::cells::*;
 use crate::core::AeKey;
@@ -25,16 +26,27 @@ use std::sync::Mutex;
 /// The display mode button (Settings.TERMINAL_SHOW_PATTERN_PROVIDERS), on and back.
 pub(crate) const PAT_SHOW: i32 = ENC | 35;
 pub(crate) const PAT_SHOW_BACK: i32 = ENC | 36;
-/// `PAT_SLOT | provider << 6 | slot << 2 | action`.
-const ACT_PICKUP: i32 = 0;
-const ACT_SPLIT: i32 = 1;
-const ACT_SHIFT: i32 = 2;
-const ACT_DUPLICATE: i32 = 3;
 /// The most providers sent (and clicked) at once.
 const MAX_PROVIDERS: usize = 1023;
-const SLOTS: usize = 9;
+/// The most slots of one provider the client keeps.
+const MAX_SLOTS: usize = 36;
+/// A provider's slots in one row.
+const COLS: usize = 9;
 
 // ---- Pure rules
+
+/// The button of a slot click: `PAT_SLOT + (provider << 8 | slot << 2 | click)`.
+pub(crate) fn slot_button(provider: usize, slot: usize, click: PatternClick) -> i32 {
+    debug_assert!(provider <= MAX_PROVIDERS && slot < 64);
+    PAT_SLOT + (((provider as i32) << 8) | ((slot as i32) << 2) | click as i32)
+}
+
+/// `slot_button` back; None below the slot range.
+fn button_slot(id: i32) -> Option<(usize, usize, PatternClick)> {
+    let n = id.checked_sub(PAT_SLOT).filter(|n| *n >= 0)?;
+    let click = [PatternClick::Pickup, PatternClick::Split, PatternClick::Shift, PatternClick::Duplicate][(n & 3) as usize];
+    Some(((n >> 8) as usize, ((n >> 2) & 63) as usize, click))
+}
 
 /// ShowPatternProviders: whether a provider is listed. `mode` 0 visible, 1 visible with an empty slot (or pinned),
 /// 2 all.
@@ -70,18 +82,19 @@ pub(crate) fn group_word(own: &str, machines: &[String]) -> String {
 /// What a slot click does (doAction): the slot's new content and the cursor's, or None for no change.
 /// `put_one`: the cursor's stack with one taken off (None when it was one).
 pub(crate) fn slot_action<T: Clone>(
-    action: i32,
+    click: PatternClick,
     slot: Option<T>,
     carried: Option<(T, u32)>,
     carried_is_pattern: bool,
     creative: bool,
 ) -> Option<(Option<T>, Option<(T, u32)>)> {
-    match (action, slot, carried) {
-        (ACT_PICKUP, None, Some((c, n))) if carried_is_pattern => Some((Some(c.clone()), (n > 1).then(|| (c, n - 1)))),
-        (ACT_PICKUP, Some(s), Some((c, 1))) if carried_is_pattern => Some((Some(c), Some((s, 1)))),
-        (ACT_PICKUP | ACT_SPLIT, Some(s), None) => Some((None, Some((s, 1)))),
-        (ACT_SPLIT, None, Some((c, n))) if carried_is_pattern => Some((Some(c.clone()), (n > 1).then(|| (c, n - 1)))),
-        (ACT_DUPLICATE, Some(s), None) if creative => Some((Some(s.clone()), Some((s, 1)))),
+    use PatternClick::{Duplicate, Pickup, Split};
+    match (click, slot, carried) {
+        (Pickup, None, Some((c, n))) if carried_is_pattern => Some((Some(c.clone()), (n > 1).then(|| (c, n - 1)))),
+        (Pickup, Some(s), Some((c, 1))) if carried_is_pattern => Some((Some(c), Some((s, 1)))),
+        (Pickup | Split, Some(s), None) => Some((None, Some((s, 1)))),
+        (Split, None, Some((c, n))) if carried_is_pattern => Some((Some(c.clone()), (n > 1).then(|| (c, n - 1)))),
+        (Duplicate, Some(s), None) if creative => Some((Some(s.clone()), Some((s, 1)))),
         _ => None,
     }
 }
@@ -139,8 +152,15 @@ fn machines(host: &mut dyn ServerHost, level: LevelRef, at: Pos, block: &str) ->
     out
 }
 
-/// PatternAccessTermMenu's update for a viewer: `#s <display mode>`, then for each provider shown `#p <group> <sort>`
-/// and its nine slots (a pattern's key, or `-`); `#off` without an online grid.
+/// A provider's line, `#p <group> <sort> <x> <y> <z> <side>`: where it is in the world, `-` for a block's side.
+fn provider_line(group: &str, node: Pos) -> String {
+    let [x, y, z] = real(node);
+    let side = if is_hosted(node) { host_cell(node).1.to_string() } else { "-".to_owned() };
+    format!("#p {group} {} {x} {y} {z} {side}\n", sort_value(node))
+}
+
+/// PatternAccessTermMenu's update for a viewer: `#s <display mode>`, then for each provider shown its `provider_line`
+/// and its slots (a pattern's key, or `-`); `#off` without an online grid.
 pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, player: u128, pos: Pos) -> String {
     let mode = crate::bus::nbt_at(&*host, level, pos).map_or(0, |n| nbt_i64(&n, "show").clamp(0, 2));
     let Some(grid) = online_grid(dim, pos) else {
@@ -178,7 +198,7 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
         }
         let own = if crate::api::hosts::base_of(b) == "ae2:cable_pattern_provider" { "ae2:cable_pattern_provider" } else { "ae2:pattern_provider" };
         let group = group_word(own, &machines(host, level, *p, b));
-        out.push_str(&format!("#p {group} {}\n", sort_value(*p)));
+        out.push_str(&provider_line(&group, *p));
         for st in slots {
             match st {
                 Some(st) => out.push_str(&format!("{}\n", key_to_string(&key_of(&*host, &st)))),
@@ -205,11 +225,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
         resend(player);
         return;
     }
-    if id < PAT_SLOT {
-        return;
-    }
-    let n = id - PAT_SLOT;
-    let (index, slot, action) = ((n >> 6) as usize, ((n >> 2) & 15) as usize, n & 3);
+    let Some((index, slot, click)) = button_slot(id) else { return };
     let Some(at) = with_server(|s| s.sent.get(&player).and_then(|l| l.get(index).copied())) else { return };
     let Some(level) = here(&*host) else { return };
     let dim = host.dimension();
@@ -218,7 +234,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
     if !is_provider(&block) || slot >= crate::api::hosts::provider_slots(&block) || online_grid(dim, at).is_none() || online_grid(dim, at) != online_grid(dim, term) {
         return;
     }
-    if action == ACT_SHIFT {
+    if click == PatternClick::Shift {
         // Into the inventory in the player's tick (Inventory.add), only if it fits there.
         with_server(|s| {
             if s.shifts.len() < 256 {
@@ -234,10 +250,10 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
         (c, n)
     });
     let pattern = carried.as_ref().is_some_and(|c| is_pattern(sid(c)));
-    let Some((into, back)) = slot_action(action, held.clone(), cursor, pattern, creative) else { return };
+    let Some((into, back)) = slot_action(click, held.clone(), cursor, pattern, creative) else { return };
     let into = into.and_then(|s| with_count(&s, 1));
     let back = back.and_then(|(s, n)| with_count(&s, n));
-    if action == ACT_DUPLICATE {
+    if click == PatternClick::Duplicate {
         *carried = back;
     } else if crate::bus::set_item_slot(host, level, at, slot, into) {
         *carried = back;
@@ -307,26 +323,19 @@ const TOOLBAR: [[f32; 2]; 2] = [[-20.0, 8.0], [-20.0, 28.0]];
 pub(crate) const BOTTOM: f32 = 97.0;
 const TEX: &str = "ae2:gui/patternaccessterminal";
 
-#[derive(Clone)]
-struct Record {
-    group: String,
-    sort: i64,
-    slots: Vec<Option<AeKey>>,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    /// A group's header: its word and how many providers it has.
-    Header(String, usize),
-    /// A provider's slots (its index in the server's list).
-    Slots(usize),
+    /// A group's header: its first provider and how many providers it has.
+    Header(usize, usize),
+    /// Up to nine of a provider's slots: its index in the server's list and the row's first slot.
+    Slots(usize, usize),
 }
 
 #[derive(Default)]
 struct Client {
     mode: i64,
     online: bool,
-    records: Vec<Record>,
+    records: Vec<PatternProviderView>,
     search: String,
     focus: bool,
     scroll: usize,
@@ -364,15 +373,27 @@ fn item_name(host: &dyn ClientHost, id: &str) -> String {
     }
 }
 
-fn group_name(host: &dyn ClientHost, word: &str) -> String {
-    item_name(host, group_parts(word).0)
+/// The providers as the server last sent them, in its order.
+pub(crate) fn client_providers() -> Vec<PatternProviderView> {
+    with(|c| c.records.clone())
+}
+
+/// The display mode and whether the grid is online.
+pub(crate) fn client_state() -> (i64, bool) {
+    with(|c| (c.mode, c.online))
+}
+
+/// An encoded pattern's inputs and outputs as written.
+pub(crate) fn pattern_io(host: &dyn ClientHost, pattern: &AeKey) -> Option<(Vec<AeKey>, Vec<AeKey>)> {
+    let (inputs, outputs, _) = crate::autocraft::pattern_lists(&stack_of(host, pattern, 1)?)?;
+    Some((inputs.into_iter().map(|(k, _)| k).collect(), outputs.into_iter().map(|(k, _)| k).collect()))
 }
 
 /// The rows the search keeps (refreshList): records matching by a pattern's outputs' names or the group's name;
-/// groups by name (lower case), providers in a group by their sort value.
-fn rows_of(records: &[Record], search: &str, name_of: &dyn Fn(&str) -> String, outputs_of: &dyn Fn(&AeKey) -> Vec<String>) -> Vec<Row> {
+/// groups by name (lower case), providers in a group by their sort value, nine slots a row.
+fn rows_of(records: &[PatternProviderView], search: &str, name_of: &dyn Fn(&str) -> String, outputs_of: &dyn Fn(&AeKey) -> Vec<String>) -> Vec<Row> {
     let search = search.to_lowercase();
-    let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (i, r) in records.iter().enumerate() {
         let name = name_of(&r.group).to_lowercase();
         let hit =
@@ -380,28 +401,37 @@ fn rows_of(records: &[Record], search: &str, name_of: &dyn Fn(&str) -> String, o
         if !hit {
             continue;
         }
-        match groups.iter_mut().find(|g| g.0 == r.group) {
-            Some(g) => g.2.push(i),
-            None => groups.push((r.group.clone(), name, vec![i])),
+        match groups.iter_mut().find(|g| records[g.1[0]].group == r.group && records[g.1[0]].machines == r.machines) {
+            Some(g) => g.1.push(i),
+            None => groups.push((name, vec![i])),
         }
     }
-    groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let word = |i: usize| (&records[i].group, &records[i].machines);
+    groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| word(a.1[0]).cmp(&word(b.1[0]))));
     let mut rows = Vec::new();
-    for (word, _, mut members) in groups {
+    for (_, mut members) in groups {
         members.sort_by_key(|i| (records[*i].sort, *i));
-        rows.push(Row::Header(word, members.len()));
-        rows.extend(members.into_iter().map(Row::Slots));
+        rows.push(Row::Header(members[0], members.len()));
+        for i in members {
+            rows.extend((0..records[i].slots.len()).step_by(COLS).map(|offset| Row::Slots(i, offset)));
+        }
     }
     rows
 }
 
-fn current_rows(host: &dyn ClientHost) -> Vec<Row> {
+/// The provider and slot in column `col` of `row`; None on a header or past the provider's last slot.
+fn slot_of(records: &[PatternProviderView], row: Option<&Row>, col: usize) -> Option<(usize, usize)> {
+    let Some(Row::Slots(r, offset)) = row else { return None };
+    let slot = offset + col;
+    (col < COLS && slot < records.get(*r)?.slots.len()).then_some((*r, slot))
+}
+
+/// The rows shown and the records they index, from one snapshot (the network thread replaces the records).
+fn current_rows(host: &dyn ClientHost) -> (Vec<PatternProviderView>, Vec<Row>) {
     let (records, search) = with(|c| (c.records.clone(), c.search.clone()));
-    let outputs = |k: &AeKey| -> Vec<String> {
-        let Some(st) = stack_of(host, k, 1) else { return Vec::new() };
-        crate::autocraft::pattern_lists(&st).map(|(_, out, _)| out.iter().map(|(o, _)| crate::screens::key_name(host, o)).collect()).unwrap_or_default()
-    };
-    rows_of(&records, &search, &|w| group_name(host, w), &outputs)
+    let outputs = |k: &AeKey| -> Vec<String> { pattern_io(host, k).map(|(_, out)| out.iter().map(|o| crate::screens::key_name(host, o)).collect()).unwrap_or_default() };
+    let rows = rows_of(&records, &search, &|id| item_name(host, id), &outputs);
+    (records, rows)
 }
 
 /// The visible rows for the terminal style (laid out as the screen opens).
@@ -428,10 +458,10 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
         false,
     );
     d.text(&crate::screens::tr(host, "container.inventory", "Inventory"), [o[0] + 8.0, o[1] + foot + 4.0], TEXT, false);
-    let all = current_rows(host);
-    let (scroll, records, online, mode, search, focus) = with(|c| {
+    let (records, all) = current_rows(host);
+    let (scroll, online, mode, search, focus) = with(|c| {
         c.scroll = c.scroll.min(all.len().saturating_sub(rows));
-        (c.scroll, c.records.clone(), c.online, c.mode, c.search.clone(), c.focus)
+        (c.scroll, c.online, c.mode, c.search.clone(), c.focus)
     });
     for i in 0..rows {
         let y = 17.0 + 18.0 * i as f32;
@@ -445,7 +475,7 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
         };
         spr(d, [0.0, y], [0.0, text_src, 195.0, 18.0]);
         match all.get(scroll + i) {
-            Some(Row::Slots(r)) => {
+            Some(Row::Slots(r, offset)) => {
                 let inv_src = if first {
                     35.0
                 } else if last {
@@ -453,24 +483,23 @@ pub(crate) fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2], 
                 } else {
                     71.0
                 };
-                spr(d, [0.0, y], [0.0, inv_src, 8.0 + 18.0 * SLOTS as f32 - 1.0, 18.0]);
-                for (n, k) in records[*r].slots.iter().enumerate().take(SLOTS) {
+                let cols = records[*r].slots.len().saturating_sub(*offset).min(COLS);
+                spr(d, [0.0, y], [0.0, inv_src, 8.0 + 18.0 * cols as f32 - 1.0, 18.0]);
+                for (n, k) in records[*r].slots.iter().skip(*offset).take(COLS).enumerate() {
                     let Some(k) = k else { continue };
                     let at = [o[0] + 8.0 + 18.0 * n as f32, o[1] + y + 1.0];
-                    let valid =
-                        stack_of(host, k, 1).is_some_and(|st| crate::autocraft::pattern_lists(&st).is_some_and(|(i, out, _)| !i.is_empty() && !out.is_empty()));
-                    if !valid {
+                    if !pattern_io(host, k).is_some_and(|(i, out)| !i.is_empty() && !out.is_empty()) {
                         d.fill([at[0], at[1], 16.0, 16.0], 0x7FFF_0000);
                     }
                     crate::craft_screens::draw_key(host, d, k, at, None);
                 }
             }
-            Some(Row::Header(word, count)) => {
-                let (icon, _) = group_parts(word);
+            Some(Row::Header(first_member, count)) => {
+                let icon = records[*first_member].group.as_str();
                 if let Some(st) = new_stack(host, icon, 1) {
                     d.item_stack(&st, [o[0] + 10.0, o[1] + y + 6.0], 8.0);
                 }
-                let mut name = group_name(host, word);
+                let mut name = item_name(host, icon);
                 if *count > 1 {
                     name.push_str(&format!(" ({count})"));
                 }
@@ -540,42 +569,45 @@ pub(crate) fn click(host: &dyn ClientHost, at: [f32; 2], right: bool) -> Option<
         return Some(Some(if right { PAT_SHOW_BACK } else { PAT_SHOW }));
     }
     let rows = visible_rows();
-    let all = current_rows(host);
+    let (records, all) = current_rows(host);
     if inside(at, [SCROLL_X, 18.0, 12.0, 18.0 * rows as f32 - 2.0]) {
         with(|c| c.drag = true);
         scroll_to(at[1], all.len());
         return Some(None);
     }
-    if at[0] >= 8.0 && at[0] < 8.0 + 18.0 * SLOTS as f32 && at[1] >= 18.0 && at[1] < 18.0 + 18.0 * rows as f32 {
-        let scroll = with(|c| c.scroll);
-        let row = scroll + ((at[1] - 18.0) / 18.0) as usize;
-        if let Some(Row::Slots(r)) = all.get(row) {
-            let slot = ((at[0] - 8.0) / 18.0) as i32;
-            let shift = host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift");
-            let action = match (shift, right) {
-                (true, false) => ACT_SHIFT,
-                (true, true) => return Some(None),
-                (false, true) => ACT_SPLIT,
-                (false, false) => ACT_PICKUP,
-            };
-            return Some(Some(PAT_SLOT | ((*r as i32) << 6) | (slot << 2) | action));
-        }
-        return Some(None);
+    if in_slot_columns(at, rows) {
+        let Some((provider, slot)) = hovered_slot(&records, &all, at) else { return Some(None) };
+        let shift = host.is_key_down("key.keyboard.left.shift") || host.is_key_down("key.keyboard.right.shift");
+        let click = match (shift, right) {
+            (true, false) => PatternClick::Shift,
+            (true, true) => return Some(None),
+            (false, true) => PatternClick::Split,
+            (false, false) => PatternClick::Pickup,
+        };
+        return Some(Some(slot_button(provider, slot, click)));
     }
     None
 }
 
+fn in_slot_columns(at: [f32; 2], rows: usize) -> bool {
+    inside(at, [8.0, 18.0, 18.0 * COLS as f32, 18.0 * rows as f32])
+}
+
+/// The provider and slot under `at`, which is in the slot columns.
+fn hovered_slot(records: &[PatternProviderView], all: &[Row], at: [f32; 2]) -> Option<(usize, usize)> {
+    let col = ((at[0] - 8.0) / 18.0) as usize;
+    let row = with(|c| c.scroll) + ((at[1] - 18.0) / 18.0) as usize;
+    slot_of(records, all.get(row), col)
+}
+
 /// The middle button on a slot (creative: a copy of its pattern on the cursor).
 pub(crate) fn middle_click(host: &dyn ClientHost, at: [f32; 2]) -> Option<i32> {
-    let rows = visible_rows();
-    if !(at[0] >= 8.0 && at[0] < 8.0 + 18.0 * SLOTS as f32 && at[1] >= 18.0 && at[1] < 18.0 + 18.0 * rows as f32) {
+    if !in_slot_columns(at, visible_rows()) {
         return None;
     }
-    let all = current_rows(host);
-    let row = with(|c| c.scroll) + ((at[1] - 18.0) / 18.0) as usize;
-    let Some(Row::Slots(r)) = all.get(row) else { return None };
-    let slot = ((at[0] - 8.0) / 18.0) as i32;
-    Some(PAT_SLOT | ((*r as i32) << 6) | (slot << 2) | ACT_DUPLICATE)
+    let (records, all) = current_rows(host);
+    let (provider, slot) = hovered_slot(&records, &all, at)?;
+    Some(slot_button(provider, slot, PatternClick::Duplicate))
 }
 
 pub(crate) fn tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec<String>) -> bool {
@@ -605,30 +637,32 @@ pub(crate) fn tooltip(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec<Strin
     if at[0] < 8.0 || at[0] >= 170.0 || at[1] < 18.0 || at[1] >= 18.0 + 18.0 * rows as f32 {
         return inside(at, [0.0, 0.0, 195.0, 17.0 + 18.0 * rows as f32]);
     }
-    let all = current_rows(host);
+    let (records, all) = current_rows(host);
     let row = with(|c| c.scroll) + ((at[1] - 18.0) / 18.0) as usize;
     match all.get(row) {
-        Some(Row::Header(word, _)) => {
-            let (_, tips) = group_parts(word);
+        Some(Row::Header(first_member, _)) => {
+            let tips = &records[*first_member].machines;
             if !tips.is_empty() {
                 lines.push(tr("gui.ae2.AdjacentToDifferentMachines", "Adjacent to Different Machines"));
                 lines.extend(tips.iter().map(|t| format!("§7{}", item_name(host, t))));
             }
         }
-        Some(Row::Slots(r)) => {
-            let n = ((at[0] - 8.0) / 18.0) as usize;
-            if n < SLOTS
-                && let Some(Some(k)) = with(|c| c.records.get(*r).and_then(|rec| rec.slots.get(n).cloned()))
+        Some(Row::Slots(..)) => {
+            if let Some((provider, slot)) = hovered_slot(&records, &all, at)
+                && let Some(k) = &records[provider].slots[slot]
             {
-                lines.push(crate::screens::key_name(host, &k));
-                if let Some(st) = stack_of(host, &k, 1) {
-                    lines.extend(crate::autocraft::pattern_tooltip(host, &st).into_iter().map(|l| format!("§7{l}")));
-                }
+                lines.push(crate::screens::key_name(host, k));
+                lines.extend(pattern_tooltip(host, k).into_iter().map(|l| format!("§7{l}")));
             }
         }
         None => {}
     }
     true
+}
+
+/// AE2's tooltip lines of an encoded pattern's key.
+pub(crate) fn pattern_tooltip(host: &dyn ClientHost, pattern: &AeKey) -> Vec<String> {
+    stack_of(host, pattern, 1).map(|st| crate::autocraft::pattern_tooltip(host, &st)).unwrap_or_default()
 }
 
 /// Whether the open screen is the access terminal.
@@ -640,7 +674,7 @@ pub(crate) fn scrolled(host: &dyn ClientHost, screen: &ScreenView<'_>, dy: f64) 
     if !is_open(screen) || dy == 0.0 {
         return false;
     }
-    let total = current_rows(host).len();
+    let total = current_rows(host).1.len();
     let rows = visible_rows();
     with(|c| c.scroll = if dy > 0.0 { c.scroll.saturating_sub(1) } else { (c.scroll + 1).min(total.saturating_sub(rows)) });
     true
@@ -650,7 +684,7 @@ pub(crate) fn dragged(host: &dyn ClientHost, screen: &ScreenView<'_>) -> bool {
     if !is_open(screen) || !with(|c| c.drag) {
         return false;
     }
-    let total = current_rows(host).len();
+    let total = current_rows(host).1.len();
     scroll_to(screen.mouse[1] - screen.rect[1], total);
     true
 }
@@ -700,9 +734,21 @@ pub(crate) fn closing() {
     });
 }
 
+/// A `#p` line's fields after the tag; a line with only the group and sort has no position.
+fn provider_of(rest: &str) -> PatternProviderView {
+    let mut w = rest.split(' ');
+    let (group, machines) = group_parts(w.next().unwrap_or("ae2:pattern_provider"));
+    let (group, machines) = (group.to_owned(), machines.into_iter().map(str::to_owned).collect());
+    let sort = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut coordinate = || w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let pos = [coordinate(), coordinate(), coordinate()];
+    let side = w.next().and_then(|s| s.parse().ok()).filter(|s| *s < 6);
+    PatternProviderView { group, machines, sort, pos, side, slots: Vec::new() }
+}
+
 /// The server's `ae2:pat` (see `view`).
 pub(crate) fn from_server(text: &str) {
-    let mut records: Vec<Record> = Vec::new();
+    let mut records: Vec<PatternProviderView> = Vec::new();
     let (mut mode, mut online) = (0, true);
     for l in text.lines() {
         if let Some(m) = l.strip_prefix("#s ") {
@@ -710,12 +756,9 @@ pub(crate) fn from_server(text: &str) {
         } else if l == "#off" {
             online = false;
         } else if let Some(rest) = l.strip_prefix("#p ") {
-            let mut w = rest.split(' ');
-            let group = w.next().unwrap_or("ae2:pattern_provider").to_owned();
-            let sort = w.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-            records.push(Record { group, sort, slots: Vec::new() });
+            records.push(provider_of(rest));
         } else if let Some(r) = records.last_mut()
-            && r.slots.len() < SLOTS
+            && r.slots.len() < MAX_SLOTS
         {
             r.slots.push(if l == "-" { None } else { key_from_string(l) });
         }
@@ -756,41 +799,101 @@ mod tests {
     #[test]
     fn slot_clicks() {
         // A pattern into an empty slot: one of it; the rest stays on the cursor.
-        assert_eq!(slot_action(ACT_PICKUP, None, Some(("p", 1)), true, false), Some((Some("p"), None)));
-        assert_eq!(slot_action(ACT_PICKUP, None, Some(("p", 3)), true, false), Some((Some("p"), Some(("p", 2)))));
+        use PatternClick::{Duplicate, Pickup, Split};
+        assert_eq!(slot_action(Pickup, None, Some(("p", 1)), true, false), Some((Some("p"), None)));
+        assert_eq!(slot_action(Pickup, None, Some(("p", 3)), true, false), Some((Some("p"), Some(("p", 2)))));
         // A swap with one on the cursor; several on the cursor can't swap.
-        assert_eq!(slot_action(ACT_PICKUP, Some("q"), Some(("p", 1)), true, false), Some((Some("p"), Some(("q", 1)))));
-        assert_eq!(slot_action(ACT_PICKUP, Some("q"), Some(("p", 2)), true, false), None);
+        assert_eq!(slot_action(Pickup, Some("q"), Some(("p", 1)), true, false), Some((Some("p"), Some(("q", 1)))));
+        assert_eq!(slot_action(Pickup, Some("q"), Some(("p", 2)), true, false), None);
         // Anything but an encoded pattern stays out.
-        assert_eq!(slot_action(ACT_PICKUP, None, Some(("dirt", 1)), false, false), None);
+        assert_eq!(slot_action(Pickup, None, Some(("dirt", 1)), false, false), None);
         // An empty cursor takes the pattern (left or right).
-        assert_eq!(slot_action::<&str>(ACT_PICKUP, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
-        assert_eq!(slot_action::<&str>(ACT_SPLIT, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
+        assert_eq!(slot_action::<&str>(Pickup, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
+        assert_eq!(slot_action::<&str>(Split, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
         // The creative copy needs creative mode and an empty cursor.
-        assert_eq!(slot_action::<&str>(ACT_DUPLICATE, Some("q"), None, false, false), None);
-        assert_eq!(slot_action::<&str>(ACT_DUPLICATE, Some("q"), None, false, true), Some((Some("q"), Some(("q", 1)))));
-        assert_eq!(slot_action(ACT_DUPLICATE, Some("q"), Some(("p", 1)), true, true), None);
+        assert_eq!(slot_action::<&str>(Duplicate, Some("q"), None, false, false), None);
+        assert_eq!(slot_action::<&str>(Duplicate, Some("q"), None, false, true), Some((Some("q"), Some(("q", 1)))));
+        assert_eq!(slot_action(Duplicate, Some("q"), Some(("p", 1)), true, true), None);
+    }
+
+    fn record(group: &str, sort: i64, slots: Vec<Option<AeKey>>) -> PatternProviderView {
+        PatternProviderView { group: group.into(), machines: Vec::new(), sort, pos: [0; 3], side: None, slots }
+    }
+
+    #[test]
+    fn slot_buttons_round_trip() {
+        use PatternClick::{Duplicate, Pickup, Shift, Split};
+        assert_eq!(slot_button(0, 0, Pickup), PAT_SLOT);
+        assert_eq!(slot_button(1023, 35, Duplicate), PAT_SLOT + ((1023 << 8) | (35 << 2) | 3));
+        for provider in [0, 1, 255, 256, 767, 1023] {
+            for slot in [0, 8, 9, 35, 63] {
+                for click in [Pickup, Split, Shift, Duplicate] {
+                    assert_eq!(button_slot(slot_button(provider, slot, click)), Some((provider, slot, click)));
+                }
+            }
+        }
+        assert_eq!(button_slot(PAT_SHOW), None);
+        assert!(slot_button(MAX_PROVIDERS, 63, Duplicate) < ENC + (1 << 16) + (1 << 18));
+    }
+
+    #[test]
+    fn provider_lines_carry_the_position() {
+        assert_eq!(provider_line("minecraft:furnace", [1, 2, 3]), format!("#p minecraft:furnace {} 1 2 3 -\n", sort_value([1, 2, 3])));
+        let part = hosted([-4, 70, 9], 5);
+        assert_eq!(provider_line("minecraft:furnace", part), format!("#p minecraft:furnace {} -4 70 9 5\n", sort_value(part)));
+    }
+
+    /// The one test that touches the client's records.
+    #[test]
+    fn from_server_keeps_every_slot_and_the_position() {
+        let mut text = "#s 2\n#p ae2:pattern_provider|minecraft:furnace,minecraft:chest 7 -4 70 9 5\n".to_owned();
+        text.push_str(&"-\n".repeat(35));
+        text.push_str("minecraft:diamond|0|0|\n-\n#p minecraft:furnace 9\n-\n");
+        from_server(&text);
+        assert_eq!(client_state(), (2, true));
+        let records = client_providers();
+        assert_eq!(records.len(), 2);
+        assert_eq!((records[0].group.as_str(), records[0].sort, records[0].pos, records[0].side), ("ae2:pattern_provider", 7, [-4, 70, 9], Some(5)));
+        assert_eq!(records[0].machines, ["minecraft:furnace", "minecraft:chest"]);
+        assert_eq!(records[0].slots.len(), 36);
+        assert_eq!(records[0].slots[35], Some(AeKey::item("minecraft:diamond", "", 0, 0)));
+        // The two-field line of before.
+        assert_eq!(records[1], record("minecraft:furnace", 9, vec![None]));
+    }
+
+    #[test]
+    fn nine_slots_a_row() {
+        let name = |w: &str| w.to_owned();
+        let none = |_: &AeKey| Vec::new();
+        let big = [record("a", 0, vec![None; 36])];
+        let rows = rows_of(&big, "", &name, &none);
+        assert_eq!(rows, vec![Row::Header(0, 1), Row::Slots(0, 0), Row::Slots(0, 9), Row::Slots(0, 18), Row::Slots(0, 27)]);
+        assert_eq!(slot_of(&big, rows.get(4), 8), Some((0, 35)));
+        assert_eq!(slot_of(&big, rows.first(), 0), None);
+        assert_eq!(rows_of(&[record("a", 0, vec![None; 9])], "", &name, &none), vec![Row::Header(0, 1), Row::Slots(0, 0)]);
+        let short = [record("a", 0, vec![None; 12])];
+        let rows = rows_of(&short, "", &name, &none);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(slot_of(&short, rows.get(2), 2), Some((0, 11)));
+        assert_eq!(slot_of(&short, rows.get(2), 3), None);
     }
 
     #[test]
     fn rows_by_group_and_search() {
         let k = |id: &str| AeKey::item(id, "", 0, 0);
         let records = vec![
-            Record { group: "minecraft:smoker".into(), sort: 5, slots: vec![Some(k("p:a"))] },
-            Record { group: "minecraft:furnace".into(), sort: 9, slots: vec![Some(k("p:b"))] },
-            Record { group: "minecraft:furnace".into(), sort: 2, slots: vec![None] },
+            record("minecraft:smoker", 5, vec![Some(k("p:a"))]),
+            record("minecraft:furnace", 9, vec![Some(k("p:b"))]),
+            record("minecraft:furnace", 2, vec![None]),
         ];
-        let name = |w: &str| group_parts(w).0.trim_start_matches("minecraft:").to_owned();
+        let name = |w: &str| w.trim_start_matches("minecraft:").to_owned();
         let outputs = |key: &AeKey| if key.id() == "p:b" { vec!["Iron Ingot".to_owned()] } else { vec!["Cooked Beef".to_owned()] };
         let rows = rows_of(&records, "", &name, &outputs);
-        assert_eq!(
-            rows,
-            vec![Row::Header("minecraft:furnace".into(), 2), Row::Slots(2), Row::Slots(1), Row::Header("minecraft:smoker".into(), 1), Row::Slots(0)]
-        );
+        assert_eq!(rows, vec![Row::Header(2, 2), Row::Slots(2, 0), Row::Slots(1, 0), Row::Header(0, 1), Row::Slots(0, 0)]);
         // By an output's name: only that provider, under its group.
-        assert_eq!(rows_of(&records, "iron", &name, &outputs), vec![Row::Header("minecraft:furnace".into(), 1), Row::Slots(1)]);
+        assert_eq!(rows_of(&records, "iron", &name, &outputs), vec![Row::Header(1, 1), Row::Slots(1, 0)]);
         // By the group's name.
-        assert_eq!(rows_of(&records, "SMOK", &name, &outputs), vec![Row::Header("minecraft:smoker".into(), 1), Row::Slots(0)]);
+        assert_eq!(rows_of(&records, "SMOK", &name, &outputs), vec![Row::Header(0, 1), Row::Slots(0, 0)]);
     }
 
     #[test]
