@@ -12,7 +12,9 @@ use crate::grid::{ControllerState, Network, NodeKind};
 use crate::util::*;
 use mod_api::*;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Mutex;
+use crate::api::hosts::{MatrixRole, MatrixRule};
+use crate::matrix::Matrix;
+use std::sync::{Arc, Mutex};
 
 // ---- AE2's blocks by name
 
@@ -46,7 +48,7 @@ pub(crate) const DEVICES: &[&str] = &[
 ];
 
 pub(crate) fn is_device(block: &str) -> bool {
-    ae2_name(block).is_some_and(|n| DEVICES.contains(&n))
+    ae2_name(block).is_some_and(|n| DEVICES.contains(&n)) || crate::api::hosts::matrix_role(block).is_some()
 }
 
 /// A cable's colour (`fluix` for AE2's transparent one) and whether it is dense.
@@ -272,12 +274,15 @@ pub(crate) fn is_crafting(block: &str) -> bool {
 }
 
 /// The formed assembler matrix a block belongs to, as the last rebuild found it; None for any other block.
-pub(crate) fn matrix_of(_dim: &'static str, _pos: Pos) -> Option<std::sync::Arc<crate::matrix::Matrix>> {
-    None
+pub(crate) fn matrix_of(dim: &'static str, pos: Pos) -> Option<Arc<Matrix>> {
+    with_net(dim, |n| n.matrices.get(&pos).cloned())
 }
 
 /// The grid node each block is (AE2's IGridNode flags and idle draw, AE a tick).
 pub(crate) fn node_kind(block: &str) -> NodeKind {
+    if let Some((_, idle)) = crate::api::hosts::matrix_role(block) {
+        return NodeKind::device(idle);
+    }
     if let Some((_, dense)) = cable(block) {
         return if dense { NodeKind::DENSE_CABLE } else { NodeKind::CABLE };
     }
@@ -478,6 +483,7 @@ pub(crate) struct Topo {
     /// Each grid's idle draw from its nodes' kinds (what changes on its own is `dynamic_idle`).
     base_idle: Vec<f64>,
     walked: u64,
+    matrices: HashMap<Pos, Arc<Matrix>>,
 }
 
 /// The part of a grid's idle draw that changes without a grid change: each drive's and chest's cells'
@@ -538,6 +544,8 @@ pub(crate) struct LevelNet {
     pub(crate) powered: HashMap<Pos, bool>,
     /// Block states to set at the end of the tick (a block entity is out of the world during its own tick).
     pub(crate) prop_sets: Vec<(Pos, &'static str, String)>,
+    /// Every member of a formed assembler matrix, as the last rebuild found it, with its matrix.
+    pub(crate) matrices: HashMap<Pos, Arc<Matrix>>,
     /// A block joined or left since the last rebuild.
     dirty: bool,
     /// P2P tunnels as their block entities last reported (stage 4): frequency, output, kind, tick seen.
@@ -1003,6 +1011,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         let full = net.dirty;
         net.dirty = false;
         let powered_before = net.powered.clone();
+        let formed = FormedScope::begin();
         // Put back first: the walk's block writes can run hooks that read this level's state.
         let changes = rebuild(host, level, &mut net, tick, full);
         // Sleeping devices and cached cable looks only follow a pass that changed something (a walk, a grid's power
@@ -1013,6 +1022,7 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
         }
         NETS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(dim, net);
         apply_looks(host, level, dim, changes);
+        drop(formed);
         write_store_shares(host, level, dim);
         return;
     }
@@ -1074,6 +1084,10 @@ fn side_closed(host: &dyn Host, level: LevelRef, p: Pos, block: &str, d: Pos) ->
     if crate::qnb::is_qnb(block) {
         let role = level.block_property(host, p, "qnb").map(str::to_owned);
         return crate::qnb::side_closed(role.as_deref(), &block_id(host, level, add(p, d)));
+    }
+    // An assembler matrix block has no grid sides until it is part of a formed matrix, then all six.
+    if crate::api::hosts::matrix_role(block).is_some() {
+        return matrix_at(host, level, p).is_none();
     }
     let name = ae2_name(block).unwrap_or("");
     if matches!(name, "condenser" | "cell_workbench") {
@@ -1185,10 +1199,138 @@ pub(crate) fn crafting_clusters(blocks: &HashMap<Pos, String>) -> (HashMap<Pos, 
     (out, clusters)
 }
 
+// ---- Assembler matrices (ExtendedAE's `CalculatorAssemblerMatrix`, through `api::hosts::MatrixRule`)
+
+/// What a flood fill found: every matrix block it visited and, when they form a working matrix, the matrix.
+struct Formation {
+    visited: Vec<Pos>,
+    matrix: Option<Matrix>,
+}
+
+/// The matrix `start` is in: the face-connected blocks that share its rule (the fill gives up once the box passes
+/// the rule's `max_edge`), judged by the rule's `valid`. `block_at` is the world's block id at a position.
+fn form_matrix(start: Pos, block_at: &mut dyn FnMut(Pos) -> String, role_of: &dyn Fn(&str) -> Option<MatrixRole>, rule_of: &dyn Fn(&str) -> Option<&'static dyn MatrixRule>) -> Formation {
+    let first = block_at(start);
+    let Some(rule) = rule_of(&first).filter(|_| role_of(&first).is_some()) else { return Formation { visited: vec![start], matrix: None } };
+    let max_edge = rule.max_edge();
+    let mut members: Vec<(Pos, String)> = vec![(start, first)];
+    let mut seen: HashSet<Pos> = HashSet::from([start]);
+    let (mut lo, mut hi) = (start, start);
+    let mut i = 0;
+    while i < members.len() {
+        let p = members[i].0;
+        i += 1;
+        for d in SIDES {
+            let q = add(p, d);
+            if !seen.insert(q) {
+                continue;
+            }
+            let id = block_at(q);
+            if role_of(&id).is_none() || !rule_of(&id).is_some_and(|r| std::ptr::addr_eq(r, rule)) {
+                continue;
+            }
+            lo = std::array::from_fn(|k| lo[k].min(q[k]));
+            hi = std::array::from_fn(|k| hi[k].max(q[k]));
+            members.push((q, id));
+            if (0..3).any(|k| hi[k] - lo[k] + 1 > max_edge) {
+                return Formation { visited: members.into_iter().map(|m| m.0).collect(), matrix: None };
+            }
+        }
+    }
+    members.sort();
+    let visited: Vec<Pos> = members.iter().map(|m| m.0).collect();
+    let ids: Vec<(Pos, &str)> = members.iter().map(|(p, id)| (*p, id.as_str())).collect();
+    if !rule.valid(&ids) {
+        return Formation { visited, matrix: None };
+    }
+    let (mut patterns, mut crafters, mut speed_cores) = (Vec::new(), Vec::new(), 0);
+    for (p, id) in &members {
+        match role_of(id) {
+            Some(MatrixRole::Pattern { slots }) => patterns.push((*p, slots)),
+            Some(MatrixRole::Crafter { threads }) => crafters.push((*p, threads)),
+            Some(MatrixRole::Speed) => speed_cores += 1,
+            _ => {}
+        }
+    }
+    let matrix = Matrix { min: lo, max: hi, members: visited.clone(), patterns, crafters, speed_cores, rule };
+    Formation { visited, matrix: Some(matrix) }
+}
+
+type FormedMemo = HashMap<(&'static str, Pos), Option<Arc<Matrix>>>;
+
+thread_local! {
+    /// The matrices worked out in this level pass (one fill per component); None outside a pass, where every ask fills.
+    static FORMED: std::cell::RefCell<Option<FormedMemo>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps the formed matrices of one level pass (`level_tick`: the walk and the looks) for its length.
+struct FormedScope;
+
+impl FormedScope {
+    fn begin() -> Self {
+        FORMED.with(|m| *m.borrow_mut() = Some(HashMap::new()));
+        FormedScope
+    }
+}
+
+impl Drop for FormedScope {
+    fn drop(&mut self) {
+        FORMED.with(|m| *m.borrow_mut() = None);
+    }
+}
+
+/// The formed matrix the matrix block at `p` is part of; None when not formed (or not a matrix block).
+fn matrix_at(host: &dyn Host, level: LevelRef, p: Pos) -> Option<Arc<Matrix>> {
+    let dim = host.dimension();
+    if let Some(hit) = FORMED.with(|m| m.borrow().as_ref().and_then(|m| m.get(&(dim, p)).cloned())) {
+        return hit;
+    }
+    let found = form_matrix(
+        p,
+        &mut |q| block_id(host, level, q),
+        &|b| crate::api::hosts::matrix_role(b).map(|(r, _)| r),
+        &crate::api::hosts::matrix_rule,
+    );
+    let matrix = found.matrix.map(Arc::new);
+    FORMED.with(|m| {
+        if let Some(m) = m.borrow_mut().as_mut() {
+            m.extend(found.visited.into_iter().map(|q| ((dim, q), matrix.clone())));
+        }
+    });
+    matrix
+}
+
+/// Every member of each formed matrix among the walked `blocks`, with its matrix.
+fn formed_matrices(host: &dyn Host, level: LevelRef, blocks: &HashMap<Pos, String>) -> HashMap<Pos, Arc<Matrix>> {
+    let mut out: HashMap<Pos, Arc<Matrix>> = HashMap::new();
+    for (p, name) in blocks {
+        if out.contains_key(p) || crate::api::hosts::matrix_role(name).is_none() {
+            continue;
+        }
+        if let Some(m) = matrix_at(host, level, *p) {
+            out.extend(m.members.iter().map(|q| (*q, m.clone())));
+        }
+    }
+    out
+}
+
+/// A formed matrix is one multiblock: its walked nodes share one channel (GridFlags.MULTIBLOCK).
+fn set_matrix_channels(graph: &mut Network, matrices: &HashMap<Pos, Arc<Matrix>>) {
+    for m in matrices.values().filter(|m| matrices.get(&m.members[0]).is_some_and(|f| Arc::ptr_eq(f, m))) {
+        let nodes: Vec<Pos> = m.members.iter().copied().filter(|p| graph.position(pack(*p)).is_some()).collect();
+        let Some(group) = nodes.iter().copied().map(pack).min() else { continue };
+        for p in nodes {
+            graph.set_multiblock(pack(p), group);
+        }
+    }
+}
+
 /// What the looks pass sets after a rebuild.
 pub(crate) struct Looks {
     blocks: HashMap<Pos, String>,
     lit: Vec<(Pos, bool, bool)>,
+    /// Each matrix block's `formed` and `powered` (its grid online).
+    matrix: Vec<(Pos, bool, bool)>,
 }
 
 /// The grids worked out again from every device seen in the last two seconds, and a second's power paid.
@@ -1207,13 +1349,13 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     let start_set: HashSet<Pos> = starts.iter().copied().collect();
     let stale = net.topo.as_ref().is_none_or(|t| t.blocks.len() < 256 || tick.saturating_sub(t.walked) >= 1200);
     let cached = if full || stale { None } else { net.topo.take().filter(|t| t.starts == start_set) };
-    let (blocks, mut grids, grid_of) = if let Some(t) = cached {
+    let (blocks, mut grids, grid_of, matrices) = if let Some(t) = cached {
         let _cached_span = crate::perf::sub("rb.cached");
         let mut grids = t.grids.clone();
         for (g, base) in grids.iter_mut().zip(&t.base_idle) {
             g.idle = base + dynamic_idle(&*host, level, dim, &g.nodes, &t.blocks);
         }
-        let out = (t.blocks.clone(), grids, t.grid_of.clone());
+        let out = (t.blocks.clone(), grids, t.grid_of.clone(), t.matrices.clone());
         net.topo = Some(t);
         out
     } else {
@@ -1328,6 +1470,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     drop(rb_span);
     let rb_span = crate::perf::sub("rb.cpus");
     let by_id: HashMap<u64, Pos> = positions.iter().map(|p| (pack(*p), *p)).collect();
+    let matrices = formed_matrices(&*host, level, &blocks);
+    set_matrix_channels(&mut graph, &matrices);
     // A CPU's blocks, and a spatial structure's pylons: one channel between them.
     {
         let wanted = |name: &str| is_crafting(name) || ae2_name(name) == Some("spatial_pylon");
@@ -1422,9 +1566,9 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
             g.power_group = root.filter(|r| Some(*r) != g.root());
         }
     }
-    net.topo = Some(Topo { starts: start_set, blocks: blocks.clone(), grids: grids.clone(), grid_of: grid_of.clone(), base_idle, walked: tick });
+    net.topo = Some(Topo { starts: start_set, blocks: blocks.clone(), grids: grids.clone(), grid_of: grid_of.clone(), base_idle, walked: tick, matrices: matrices.clone() });
     drop(rb_span);
-    (blocks, grids, grid_of)
+    (blocks, grids, grid_of, matrices)
     };
     let rb_span = crate::perf::sub("rb.power");
     // The energy cells (no tick): seen here; one the networks don't hold yet is read from its block entity.
@@ -1573,11 +1717,17 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
         lit.push((*p, lit_now, powered));
     }
     net.powered.retain(|p, _| blocks.contains_key(p));
+    let matrix: Vec<(Pos, bool, bool)> = blocks
+        .iter()
+        .filter(|(_, name)| crate::api::hosts::matrix_role(name).is_some())
+        .map(|(p, _)| (*p, matrices.contains_key(p), matrices.contains_key(p) && grid_of.get(p).is_some_and(|&g| grids[g].online)))
+        .collect();
+    net.matrices = matrices;
     net.grids = grids;
     net.grid_of = grid_of;
     net.caps.borrow_mut().clear();
     net.links_cache.borrow_mut().clear();
-    Looks { blocks, lit }
+    Looks { blocks, lit, matrix }
 }
 
 /// An energy cell's (stored, capacity) for its look: its grid's fill, or its own beside a creative cell.
@@ -1603,6 +1753,10 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
         let want = if on || (channel.is_some() && powered) { "true" } else { "false" };
         set(host, p, "powered", want, 3);
         set(host, p, "with_channel", if on { "true" } else { "false" }, 3);
+    }
+    for (p, formed, powered) in looks.matrix {
+        set(host, p, "formed", if formed { "true" } else { "false" }, 3);
+        set(host, p, "powered", if powered { "true" } else { "false" }, 3);
     }
     // fixB: the smart cables' channels are read below, side by side (cable_lights).
     let (controllers, cells): (Vec<(Pos, &'static str)>, Vec<(Pos, i32)>) = with_net(dim, |n| {
@@ -2011,5 +2165,277 @@ mod matrix_seam_tests {
     fn nothing_is_in_a_matrix_with_no_matrix_registered() {
         assert!(matrix_of("eae3c:seam", [0, 64, 0]).is_none());
         assert!(crate::api::hosts::matrix_role("ae2:crafting_unit").is_none());
+    }
+}
+
+#[cfg(test)]
+mod matrix_formation_tests {
+    use super::*;
+
+    struct FakeRule;
+    static FAKE: FakeRule = FakeRule;
+
+    fn role(block: &str) -> Option<MatrixRole> {
+        match block {
+            "t:frame" | "t:wall" | "t:glass" => Some(MatrixRole::Casing),
+            "t:pattern" => Some(MatrixRole::Pattern { slots: 36 }),
+            "t:crafter" => Some(MatrixRole::Crafter { threads: 8 }),
+            "t:speed" => Some(MatrixRole::Speed),
+            _ => None,
+        }
+    }
+
+    fn rule(block: &str) -> Option<&'static dyn MatrixRule> {
+        role(block).map(|_| &FAKE as &dyn MatrixRule)
+    }
+
+    impl MatrixRule for FakeRule {
+        fn owns(&self, block: &str) -> bool {
+            role(block).is_some()
+        }
+        fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+            let (lo, hi) = blocks.iter().fold(([i32::MAX; 3], [i32::MIN; 3]), |(lo, hi), (p, _)| {
+                (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+            });
+            let volume: i64 = (0..3).map(|k| i64::from(hi[k] - lo[k] + 1)).product();
+            let count = |id: &str| blocks.iter().filter(|(_, b)| *b == id).count();
+            volume == blocks.len() as i64
+                && count("t:pattern") >= 1
+                && count("t:crafter") >= 1
+                && blocks.iter().all(|(p, b)| {
+                    let on_bounds = (0..3).filter(|&k| p[k] == lo[k] || p[k] == hi[k]).count();
+                    match on_bounds {
+                        2.. => *b == "t:frame",
+                        1 => matches!(*b, "t:wall" | "t:glass"),
+                        _ => matches!(*b, "t:pattern" | "t:crafter" | "t:speed"),
+                    }
+                })
+        }
+        fn max_edge(&self) -> i32 {
+            7
+        }
+        fn pace(&self, speed_cores: usize) -> (usize, u32) {
+            (speed_cores.min(5), 2)
+        }
+        fn menu(&self) -> &'static str {
+            "t:menu"
+        }
+    }
+
+    /// A box of `size` at `origin`: frames on its edges, walls on its faces, `inner` inside (by interior index).
+    fn cuboid(origin: Pos, size: Pos, inner: &dyn Fn(usize) -> &'static str) -> HashMap<Pos, String> {
+        let mut world = HashMap::new();
+        let mut n = 0;
+        for x in 0..size[0] {
+            for y in 0..size[1] {
+                for z in 0..size[2] {
+                    let at = [x, y, z];
+                    let bounds = (0..3).filter(|&k| at[k] == 0 || at[k] == size[k] - 1).count();
+                    let id = match bounds {
+                        2.. => "t:frame",
+                        1 => "t:wall",
+                        _ => {
+                            n += 1;
+                            inner(n - 1)
+                        }
+                    };
+                    world.insert([origin[0] + x, origin[1] + y, origin[2] + z], id.to_owned());
+                }
+            }
+        }
+        world
+    }
+
+    fn pattern_then_crafter(i: usize) -> &'static str {
+        if i == 0 { "t:pattern" } else { "t:crafter" }
+    }
+
+    fn form(world: &HashMap<Pos, String>, start: Pos) -> Formation {
+        form_matrix(start, &mut |q| world.get(&q).cloned().unwrap_or_default(), &role, &rule)
+    }
+
+    #[test]
+    fn a_3x3x4_box_forms_from_any_member() {
+        let world = cuboid([10, 64, 10], [3, 3, 4], &pattern_then_crafter);
+        for start in [[10, 64, 10], [11, 65, 10], [12, 66, 13]] {
+            let f = form(&world, start);
+            let m = f.matrix.expect("forms");
+            assert_eq!(m.members.len(), 36);
+            assert_eq!(f.visited.len(), 36);
+            assert_eq!((m.min, m.max), ([10, 64, 10], [12, 66, 13]));
+            assert_eq!(m.patterns, vec![([11, 65, 11], 36)]);
+            assert_eq!(m.crafters, vec![([11, 65, 12], 8)]);
+            assert_eq!(m.speed_cores, 0);
+            assert!(m.members.windows(2).all(|w| w[0] < w[1]), "sorted");
+            assert_eq!(m.pace(), (0, 2));
+        }
+    }
+
+    #[test]
+    fn speed_cores_are_counted_and_the_rule_caps_them() {
+        let world = cuboid([0, 64, 0], [5, 5, 5], &|i| match i {
+            0 => "t:pattern",
+            1 => "t:crafter",
+            _ => "t:speed",
+        });
+        let m = form(&world, [0, 64, 0]).matrix.expect("forms");
+        assert_eq!(m.speed_cores, 25);
+        assert_eq!(m.pace(), (5, 2));
+    }
+
+    #[test]
+    fn a_3x3x3_box_never_forms() {
+        for core in ["t:pattern", "t:crafter", "t:speed"] {
+            let world = cuboid([0, 64, 0], [3, 3, 3], &|_| core);
+            let f = form(&world, [0, 64, 0]);
+            assert!(f.matrix.is_none(), "{core}");
+            assert_eq!(f.visited.len(), 27);
+        }
+    }
+
+    #[test]
+    fn a_hollow_box_or_one_missing_block_fails() {
+        let mut world = cuboid([0, 64, 0], [4, 4, 4], &pattern_then_crafter);
+        assert!(form(&world, [0, 64, 0]).matrix.is_some());
+        for interior in [[1, 65, 1], [2, 65, 1], [1, 66, 1], [2, 66, 1], [1, 65, 2], [2, 65, 2], [1, 66, 2], [2, 66, 2]] {
+            world.remove(&interior);
+        }
+        assert!(form(&world, [0, 64, 0]).matrix.is_none(), "hollow");
+        let mut gap = cuboid([0, 64, 0], [3, 3, 4], &pattern_then_crafter);
+        gap.remove(&[1, 64, 1]);
+        assert!(form(&gap, [0, 64, 0]).matrix.is_none(), "a hole in a face");
+        let mut wrong = cuboid([0, 64, 0], [3, 3, 4], &pattern_then_crafter);
+        wrong.insert([1, 65, 0], "t:crafter".to_owned());
+        assert!(form(&wrong, [0, 64, 0]).matrix.is_none(), "a core on a face");
+    }
+
+    #[test]
+    fn a_box_past_the_max_edge_fails_without_walking_on() {
+        let mut world = cuboid([0, 64, 0], [8, 3, 3], &pattern_then_crafter);
+        let f = form(&world, [0, 64, 0]);
+        assert!(f.matrix.is_none(), "8 long");
+        assert!(f.visited.len() < 72, "gave up before the whole box");
+        // A line twenty long, started in the middle: the fill stops once the box passes 7, never walking its length.
+        world = (0..20).map(|x| ([x, 64, 0], "t:frame".to_owned())).collect();
+        let mut asked: Vec<Pos> = Vec::new();
+        let f = form_matrix(
+            [10, 64, 0],
+            &mut |q| {
+                asked.push(q);
+                world.get(&q).cloned().unwrap_or_default()
+            },
+            &role,
+            &rule,
+        );
+        assert!(f.matrix.is_none());
+        let extent = |ps: &[Pos]| ps.iter().map(|p| p[0]).max().unwrap() - ps.iter().map(|p| p[0]).min().unwrap() + 1;
+        assert_eq!(extent(&f.visited), 8, "max_edge + 1 along the line");
+        assert!(extent(&asked) <= 9, "asked about {} blocks along it", extent(&asked));
+        // 7 long (the most the rule allows) is judged, not given up on.
+        let seven: HashMap<Pos, String> = (0..7).map(|x| ([x, 64, 0], "t:frame".to_owned())).collect();
+        assert_eq!(form(&seven, [0, 64, 0]).visited.len(), 7);
+    }
+
+    #[test]
+    fn a_7x7x7_box_forms() {
+        let world = cuboid([0, 64, 0], [7, 7, 7], &pattern_then_crafter);
+        let f = form(&world, [3, 64, 3]);
+        assert_eq!(f.matrix.expect("7x7x7 forms").members.len(), 343);
+    }
+
+    #[test]
+    fn two_matrices_side_by_side_are_one_component_and_fail() {
+        let mut world = cuboid([0, 64, 0], [3, 3, 4], &pattern_then_crafter);
+        world.extend(cuboid([3, 64, 0], [3, 3, 4], &pattern_then_crafter));
+        assert!(form(&world, [0, 64, 0]).matrix.is_none());
+        let apart = {
+            let mut w = cuboid([0, 64, 0], [3, 3, 4], &pattern_then_crafter);
+            w.extend(cuboid([4, 64, 0], [3, 3, 4], &pattern_then_crafter));
+            w
+        };
+        assert!(form(&apart, [0, 64, 0]).matrix.is_some() && form(&apart, [4, 64, 0]).matrix.is_some());
+    }
+
+    #[test]
+    fn a_matrix_block_by_another_block_or_with_no_matrix_registered_forms_nothing() {
+        let world = cuboid([0, 64, 0], [3, 3, 4], &pattern_then_crafter);
+        let f = form_matrix([0, 64, 0], &mut |q| world.get(&q).cloned().unwrap_or_default(), &|_| None, &|_| None);
+        assert!(f.matrix.is_none());
+        assert_eq!(f.visited, vec![[0, 64, 0]], "an empty registry looks at nothing but the block itself");
+        let mut asked = 0;
+        let f = form_matrix([50, 64, 0], &mut |_| { asked += 1; "minecraft:stone".to_owned() }, &role, &rule);
+        assert!(f.matrix.is_none() && asked == 1);
+        assert!(is_device("ae2:crafting_unit") && is_device("ae2:controller") && !is_device("minecraft:stone"));
+        assert!(!is_device("t:frame"), "nothing registered: not a device");
+        assert!(matrix_of("eae3c:formation", [0, 64, 0]).is_none());
+        assert_eq!(node_kind("ae2:drive"), NodeKind::device(2.0));
+    }
+
+    fn graph_of(world: &HashMap<Pos, String>, controller: Option<Pos>) -> (Network, HashMap<Pos, Arc<Matrix>>) {
+        let mut graph = Network::new();
+        let kind = |b: &str| if role(b) == Some(MatrixRole::Casing) { NodeKind::device(0.5) } else { NodeKind::device(1.0) };
+        for (p, b) in world {
+            graph.add_node(pack(*p), kind(b), *p);
+        }
+        if let Some(c) = controller {
+            graph.add_node(pack(c), NodeKind::CONTROLLER, c);
+        }
+        let all: Vec<Pos> = world.keys().copied().chain(controller).collect();
+        for p in &all {
+            for d in SIDES {
+                let q = add(*p, d);
+                if q > *p && all.contains(&q) {
+                    graph.connect(pack(*p), pack(q));
+                }
+            }
+        }
+        let mut matrices = HashMap::new();
+        for p in world.keys() {
+            if !matrices.contains_key(p)
+                && let Some(m) = form(world, *p).matrix.map(Arc::new)
+            {
+                matrices.extend(m.members.iter().map(|q| (*q, m.clone())));
+            }
+        }
+        (graph, matrices)
+    }
+
+    #[test]
+    fn a_formed_matrix_beside_a_controller_wants_one_channel() {
+        let world = cuboid([10, 64, 10], [3, 3, 4], &pattern_then_crafter);
+        let controller = [9, 64, 10];
+        let (mut graph, matrices) = graph_of(&world, Some(controller));
+        assert_eq!(matrices.len(), 36);
+        let nodes: Vec<u64> = graph.grids()[0].nodes.iter().copied().collect();
+        assert_eq!(graph.channels_wanted(&nodes), 36, "36 devices each ask one channel before the matrix is a multiblock");
+        set_matrix_channels(&mut graph, &matrices);
+        let nodes: Vec<u64> = graph.grids()[0].nodes.iter().copied().collect();
+        assert_eq!(graph.channels_wanted(&nodes), 1);
+        let grid = &graph.grids()[0];
+        assert_eq!(grid.controller_state, ControllerState::ControllerOnline);
+        assert_eq!(grid.with_channel.len(), 36, "every member has the matrix's channel");
+        assert!(world.keys().all(|p| grid.is_active(pack(*p), graph.kinds())));
+    }
+
+    #[test]
+    fn matrices_apart_each_take_a_channel_and_idle_is_half_a_casing_one_a_core() {
+        let mut world = cuboid([10, 64, 10], [3, 3, 4], &pattern_then_crafter);
+        world.extend(cuboid([20, 64, 10], [3, 3, 4], &pattern_then_crafter));
+        let (mut graph, matrices) = graph_of(&world, None);
+        set_matrix_channels(&mut graph, &matrices);
+        let ids: Vec<u64> = world.keys().map(|p| pack(*p)).collect();
+        assert_eq!(graph.channels_wanted(&ids), 2);
+        let idle: f64 = ids.iter().map(|n| graph.kinds()[n].idle_power).sum();
+        assert_eq!(idle, 2.0 * (34.0 * 0.5 + 2.0 * 1.0));
+    }
+
+    #[test]
+    fn an_unformed_matrix_keeps_a_channel_for_each_block() {
+        let world = cuboid([0, 64, 0], [3, 3, 3], &|_| "t:pattern");
+        let (mut graph, matrices) = graph_of(&world, None);
+        assert!(matrices.is_empty());
+        set_matrix_channels(&mut graph, &matrices);
+        let ids: Vec<u64> = world.keys().map(|p| pack(*p)).collect();
+        assert_eq!(graph.channels_wanted(&ids), 27);
     }
 }
