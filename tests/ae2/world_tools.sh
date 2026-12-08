@@ -302,6 +302,7 @@ same "and the chest's 17 emeralds" "$(count_in 203 101 202)" 17
 
 # ---------------------------------------------------------------- 8 developer commands
 section "row 8: test commands exist only with unsupportedDeveloperTools"
+ae2_config general unsupportedDeveloperTools false; ae2say ae2 reloadconfig >/dev/null; w 20
 check "off: setuptestworld is not a command" "$(typed ae2 setuptestworld)" "Unknown or incomplete command\|Incorrect argument"
 ae2_config general unsupportedDeveloperTools true; ae2say ae2 reloadconfig >/dev/null; w 20
 check "on: setuptestworld refuses a world that is not superflat" "$(typed ae2 setuptestworld)" "NotInSuperflat\|uperflat\|super flat"
@@ -311,8 +312,17 @@ section "row 2: meteorites generate in a new default world (a game started witho
 eval "$(declare -f kit_launch | sed 's/^kit_launch /gen_launch /; s/--test-terrain//')"
 kit_shutdown
 WORLD="${WORLD}Gen" gen_launch --seed 12345
-check "control: /locate finds a vanilla village in this world" "$(typed locate structure '#minecraft:village')" "blocks away"
-LOCATE=$(typed locate structure ae2:meteorite)
+# STRUCTURE: /locate's answer line, waited for (the search takes a while).
+locate(){
+  local out _
+  c chat "/clear @s" >/dev/null; c chat "/locate structure $1" >/dev/null
+  for _ in $(seq 1 60); do
+    w 20; out=$(chat | grep -F -m1 "$1"); [ -n "$out" ] && break
+  done
+  echo "$out"
+}
+check "control: /locate finds a vanilla village in this world" "$(locate '#minecraft:village')" "blocks away"
+LOCATE=$(locate ae2:meteorite)
 echo "$LOCATE" | grep -i meteorite | head -1 | sed 's/^/    /'
 read -r MX MZ <<< "$(echo "$LOCATE" | python3 -c 'import re, sys; m = re.search(r"\[(-?\d+), ?~, ?(-?\d+)\]|(-?\d+), ~, (-?\d+)", sys.stdin.read()); g = [v for v in m.groups() if v] if m else []; print(*g)')"
 check "/locate finds an ae2:meteorite" "${MX:-none} ${MZ:-none}" "^-\?[0-9]* -\?[0-9]*$"
@@ -405,6 +415,7 @@ check "an unknown plot id is refused" "$OUT" "no_such_plot"
 cmd "gamemode creative"
 typed ae2 setuptestworld >/dev/null; w 200; c --timeout 200 wait-ready >/dev/null
 check "setuptestworld with every plot completes" "$(chat)" "TestWorldSetupComplete\|setup completed\|Setup complete\|complete"
+c tp 30 -45 30 >/dev/null; c --timeout 200 wait-ready >/dev/null; w 40
 for b in ae2:controller ae2:quantum_link ae2:inscriber ae2:64k_crafting_storage ae2:spatial_pylon minecraft:oak_sign; do
   n=$(have_blocks "$b"); echo "  $b within 64: $n"
   same "all plots: $b is there" "$(yes_if "$n > 0")" yes
