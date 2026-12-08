@@ -12,7 +12,7 @@ Sunrise port of **ExtendedAE**, bundled in the AE2-Sunrise fork under the `exten
 ## Planned Slices
 
 1. **Slice 1 — Extended blocks and buses:** `extendedae:ex_pattern_provider` (36-slot block), `extendedae:ex_interface` (36-slot block), and the Extended Import and Export Buses (`extendedae:ex_import_bus_part`, `extendedae:ex_export_bus_part`, 8x the throughput of the AE2 buses), via `crate::api::{device, storage, crafting, menu}`, with content (recipes, loot tables, models, textures, lang).
-2. **Slice 2 — Infinity cells and pattern access:** `extendedae:infinity_water_cell` and `extendedae:infinity_cobblestone_cell`, and the Extended Pattern Access Terminal (`extendedae:ex_pattern_access_part`).
+2. **Slice 2 — Infinity cells and pattern access:** `extendedae:infinity_cell` (water and cobblestone records in NBT) and the Extended Pattern Access Terminal (`extendedae:ex_pattern_access_part`).
 3. **Slice 3 — Remaining `1.20.1-forge` features:** the rest of upstream's blocks, parts and items, each one listed in `PARITY.md` as it lands.
 
 ## Release Gating

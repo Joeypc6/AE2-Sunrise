@@ -153,7 +153,11 @@ fn cards(block: &str, fields: &Fields, card: &str) -> usize {
 
 /// `menu_slot_rules`: cards in the upgrade slots (one a slot), cells in the workbench's cell slot.
 pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: &mut bool, max_stack: &mut u32) {
-    let id = sid(stack);
+    slot_rules_id(menu, slot, sid(stack), may_place, max_stack);
+}
+
+fn slot_rules_id(menu: &str, slot: usize, id: &str, may_place: &mut bool, max_stack: &mut u32) {
+    let (menu, custom_slots) = crate::api::menu::menu_base(menu).unwrap_or((menu, 0));
     let block = match menu {
         "ae2:io_bus" => "ae2:import_bus",
         "ae2:storage_bus" => "ae2:storage_bus",
@@ -168,7 +172,7 @@ pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: 
         *max_stack = 1;
         return;
     }
-    let (from, n) = upgrade_slots(block);
+    let (from, n) = if menu == "ae2:interface" && custom_slots > 0 { (custom_slots, 1) } else { upgrade_slots(block) };
     if slot >= from && slot < from + n {
         let any_bus = menu == "ae2:io_bus" && (card_limit("ae2:import_bus", id) > 0 || card_limit("ae2:export_bus", id) > 0);
         *may_place = if menu == "ae2:cell_workbench" { is_cell_card(id) } else { any_bus || card_limit(block, id) > 0 };
@@ -2319,4 +2323,32 @@ pub(crate) fn opened(player: u128) {
     with_state(|s| {
         s.sent.remove(&player);
     });
+}
+
+#[cfg(test)]
+mod slot_rule_tests {
+    use super::*;
+    use crate::api::hosts::{HostKind, HostSpec};
+
+    #[test]
+    fn custom_interface_menu_enforces_upgrade_slot_rules() {
+        let spec = HostSpec::new("test_ext:slot_rules_interface", HostKind::Interface { slots: 36 })
+            .with_menu("test_ext:slot_rules_interface");
+        crate::api::hosts::record_host(spec).expect("record test interface");
+
+        let (mut may_place, mut max_stack) = (true, 64);
+        slot_rules_id("test_ext:slot_rules_interface", 36, "ae2:fuzzy_card", &mut may_place, &mut max_stack);
+        assert!(may_place);
+        assert_eq!(max_stack, 1);
+
+        let (mut may_place, mut max_stack) = (true, 64);
+        slot_rules_id("test_ext:slot_rules_interface", 36, "minecraft:stone", &mut may_place, &mut max_stack);
+        assert!(!may_place);
+        assert_eq!(max_stack, 1);
+
+        let (mut may_place, mut max_stack) = (true, 64);
+        slot_rules_id("test_ext:slot_rules_interface", 35, "minecraft:stone", &mut may_place, &mut max_stack);
+        assert!(may_place);
+        assert_eq!(max_stack, 64);
+    }
 }

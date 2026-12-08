@@ -86,8 +86,8 @@ fn layout() -> MenuScreenLayout {
 fn show_page(host: &dyn ClientHost, page: usize) {
     PAGE.store(page, Ordering::Relaxed);
     for slot in 0..INTERFACE_SLOTS {
-        if let Err(e) = host.set_screen_slot(EX_INTERFACE_MENU, slot, Some(storage_position(page, slot))) {
-            panic!("extendedae: set_screen_slot {EX_INTERFACE_MENU} {slot}: {e}");
+        if host.set_screen_slot(EX_INTERFACE_MENU, slot, Some(storage_position(page, slot))).is_err() {
+            return;
         }
     }
 }
