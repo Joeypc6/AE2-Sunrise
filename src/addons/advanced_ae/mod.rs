@@ -2,10 +2,14 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod encoder;
 pub(crate) mod fluid;
+pub(crate) mod pattern;
+pub(crate) mod provider;
 pub(crate) mod reaction;
 pub(crate) mod recipes;
 pub(crate) mod ui;
+pub(crate) mod upgrades;
 pub(crate) mod wire;
 
 /// Manifest namespace for AdvancedAE blocks, items, fluids, menus, and assets.
@@ -171,6 +175,7 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
 }
 
 pub(crate) fn forget_all() {
+    encoder::forget_all();
     reaction::forget_all();
     recipes::forget_all();
 }
@@ -189,7 +194,12 @@ fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
     fluid::register(r, cx);
 }
 
-fn register_slice3(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    pattern::register(r, cx);
+    provider::register(r, cx);
+    upgrades::register(r, cx);
+    encoder::register(r, cx);
+}
 
 fn register_slice4(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 

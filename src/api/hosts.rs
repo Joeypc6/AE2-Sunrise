@@ -18,14 +18,16 @@
 //! `ICraftingUnitType` (getStorageBytes, getAcceleratorThreads), `appeng.me.cluster.implementations.CraftingCPUCalculator`
 //! (the cluster rule), `appeng.api.crafting.PatternDetailsHelper.registerDecoder` / `IPatternDetailsDecoder`
 //! (a pattern item AE2 decodes), `appeng.api.crafting.IPatternDetails.pushInputsToExternalInventory` (where inputs go).
+//! Amendment aae3's mirrors are in docs/addon-api.md §12.
 
 use super::{Actionable, AeKey, ApiError, Pos};
 use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
-use mod_api::{BlockClick, Direction, Host, ItemStack, Registrar, ServerHost};
+use mod_api::{BlockClick, BlockKey, ClientHost, Direction, Host, ItemStack, Registrar, ServerHost};
 use std::sync::Mutex;
 
 static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
 static PART_USES: Mutex<Vec<(&'static str, PartUseFn)>> = Mutex::new(Vec::new());
+static ADVANCED_BLOCKS: Mutex<Vec<(BlockKey, &'static str)>> = Mutex::new(Vec::new());
 static CPU_BLOCKS: Mutex<Vec<(&'static str, CpuRole)>> = Mutex::new(Vec::new());
 static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new());
 static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
@@ -140,6 +142,9 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
         && (!p.is_finite() || p < 0.0)
     {
         return Err(ApiError::Invalid(format!("host {} idle_power must be finite and non-negative", spec.id)));
+    }
+    if spec.advanced && !matches!(spec.kind, HostKind::PatternProvider { .. } | HostKind::PatternProviderPart { .. }) {
+        return Err(ApiError::Invalid(format!("host {} has the advanced logic but is no pattern provider", spec.id)));
     }
     match spec.kind {
         HostKind::PatternProviderPart { slots } | HostKind::InterfacePart { slots } => {
@@ -305,12 +310,14 @@ pub struct HostSpec {
     pub speed: u32,
     /// Cards it takes beyond AE2's host's, and how many of each (Upgrades.add).
     pub extra_cards: &'static [(&'static str, usize)],
+    /// AdvPatternProviderLogic (input faces, Filtered Import); pattern provider blocks and parts only.
+    pub advanced: bool,
 }
 
 impl HostSpec {
     /// `id` as a `kind`, with AE2's menu (only valid with 9 slots), idle power and pace, and no extra cards.
     pub fn new(id: &'static str, kind: HostKind) -> Self {
-        Self { id, kind, menu: None, idle_power: None, speed: 1, extra_cards: &[] }
+        Self { id, kind, menu: None, idle_power: None, speed: 1, extra_cards: &[], advanced: false }
     }
 
     pub fn with_menu(self, menu: &'static str) -> Self {
@@ -328,13 +335,17 @@ impl HostSpec {
     pub fn with_extra_cards(self, cards: &'static [(&'static str, usize)]) -> Self {
         Self { extra_cards: cards, ..self }
     }
+
+    pub fn with_advanced_logic(self) -> Self {
+        Self { advanced: true, ..self }
+    }
 }
 
 /// Makes `spec.id` an AE2 host of its kind: for a block, AE2's block entity Part, storage (container, tanks, FE) and
 /// capabilities on a block entity type of the addon's (`r`); for a part item, AE2's cable bus placement; for a
 /// terminal part, both its flat block's Part and cable bus placement. Call it from the addon's `register` hook, after
 /// registering the block or item. Refused for a taken id, a part with more than 9 slots, a slot count other than 9
-/// without a menu, a terminal part with a menu, or a speed of 0.
+/// without a menu, a terminal part with a menu, a speed of 0, or the advanced logic on anything but a provider.
 pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiError> {
     if !record_host(spec)? {
         return Ok(());
@@ -342,6 +353,9 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
     if spec.kind.has_block() {
         let kind = spec.id.split_once(':').map_or(spec.id, |(_, path)| path);
         crate::devices::register_device_blocks(r, kind, &[spec.id]);
+        if spec.advanced {
+            ADVANCED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).push((r.block_key(spec.id), spec.id));
+        }
     }
     if spec.kind.is_part() {
         crate::devices::register_part_items(r, &[spec.id]);
@@ -701,6 +715,10 @@ pub trait PatternExtension: Send + Sync {
     /// The face of the machine input `input` (its index in the pattern; `key` what goes) goes into; `default` is the
     /// face AE2 would use. `definition` is the pattern's key: its components carry the extension's data.
     fn input_face(&self, definition: &AeKey, input: usize, key: &AeKey, default: Direction) -> Direction;
+    /// The terminal re-encodes over `previous` (this extension's item): the new item, or None for AE2's `encoded`.
+    fn reencode(&self, _host: &dyn Host, _previous: &ItemStack, _encoded: &ItemStack) -> Option<ItemStack> {
+        None
+    }
 }
 
 /// PatternDetailsHelper.registerDecoder: providers take and push this extension's pattern items.
@@ -718,6 +736,28 @@ pub fn register_pattern_extension(ext: &'static dyn PatternExtension) -> Result<
     }
     exts.push(ext);
     Ok(())
+}
+
+/// A decodable pattern's inputs and outputs, merged by key in the order written; None for any other item.
+pub fn pattern_lists(stack: &ItemStack) -> Option<(Vec<(AeKey, i64)>, Vec<(AeKey, i64)>)> {
+    let (inputs, outputs, _) = crate::autocraft::pattern_lists(stack)?;
+    Some((crate::encoder::condense(inputs), crate::encoder::condense(outputs)))
+}
+
+/// `stack` as processing pattern item `to`, with AE2's encoded data only; None unless both are processing patterns.
+pub fn retag_pattern(host: &dyn Host, stack: &ItemStack, to: &str) -> Option<ItemStack> {
+    crate::autocraft::retag_pattern(host, stack, to)
+}
+
+/// AE2's tooltip lines (outputs, then inputs); AE2 shows them on its own patterns only, so an extension adds them.
+pub fn pattern_tooltip(host: &dyn ClientHost, stack: &ItemStack) -> Vec<String> {
+    crate::cells::ids(host);
+    crate::autocraft::pattern_tooltip(host, stack)
+}
+
+/// AE2's encoded pattern look for an extension's `item` (shift shows what it makes). Call it from `register`.
+pub fn register_pattern_look(r: &mut dyn Registrar, item: &'static str) {
+    crate::encoder::register_look(r, item);
 }
 
 // ---- Hooks: AE2's own code calls these (s0-seam-hooks puts the calls in). With nothing registered each answers
@@ -760,6 +800,16 @@ pub(crate) fn block_for_menu(menu_id: &str) -> Option<&'static str> {
 /// A registered terminal part's use (bus and devices' uses and predictions); None: AE2's answer stands.
 pub(crate) fn part_use(id: &str) -> Option<PartUseFn> {
     PART_USES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, f)| *f)
+}
+
+/// Whether `id` (a block or part item) is a provider with the advanced logic.
+pub(crate) fn is_advanced(id: &str) -> bool {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == id && h.advanced)
+}
+
+/// The advanced provider block `block` is, for hooks that have no Host to name it (`can_place_item`).
+pub(crate) fn advanced_block(block: BlockKey) -> Option<&'static str> {
+    ADVANCED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == block).map(|(_, id)| *id)
 }
 
 /// A provider's pattern slots (9 for AE2's).
@@ -874,9 +924,11 @@ pub(crate) fn pattern_item(item: &str) -> Option<bool> {
     exts.iter().find(|e| e.item() == item).map(|e| e.processing())
 }
 
-/// The face a processing pattern's input goes into (autocraft's push): `default` for AE2's patterns.
-#[allow(dead_code)] // Called once s0-seam-hooks lands.
-pub(crate) fn input_face(definition: &AeKey, input: usize, key: &AeKey, default: Direction) -> Direction {
+/// An input's face (autocraft's push): `default` for AE2's patterns and providers without the advanced logic.
+pub(crate) fn input_face(provider: &str, definition: &AeKey, input: usize, key: &AeKey, default: Direction) -> Direction {
+    if !is_advanced(provider) {
+        return default;
+    }
     let exts = PATTERN_EXTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     exts.iter()
         .find(|e| e.item() == definition.id())
@@ -884,20 +936,24 @@ pub(crate) fn input_face(definition: &AeKey, input: usize, key: &AeKey, default:
 }
 
 /// A registered part's logic; None for AE2's own parts.
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn bus_logic(block: &str) -> Option<&'static dyn BusLogic> {
     BUS_LOGICS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == block).map(|(_, l)| *l)
 }
 
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn part_view<'a>(block: &'a str, fields: &'a crate::util::Fields) -> PartView<'a> {
     PartView { block, fields }
 }
 
 /// Whether `block`'s logic declares setting `key` (the server's check before it writes a setting).
-#[allow(dead_code)] // Called once the core bus lanes land.
 pub(crate) fn setting_declared(block: &str, key: &str) -> bool {
     bus_logic(block).is_some_and(|l| l.settings().contains(&key))
+}
+
+/// The item the extension of `previous` makes of the encoding terminal's newly `encoded` processing pattern.
+pub(crate) fn reencode(host: &dyn Host, previous: &ItemStack, encoded: &ItemStack) -> Option<ItemStack> {
+    let exts = PATTERN_EXTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let item = crate::cells::sid(previous);
+    exts.iter().find(|e| e.item() == item).and_then(|e| e.reencode(host, previous, encoded))
 }
 
 #[cfg(test)]
@@ -927,7 +983,9 @@ mod tests {
         assert_eq!(pattern_item("unreg:pattern"), None);
         let def = AeKey::item("ae2:processing_pattern", "", 0, 0);
         let ing = AeKey::item("minecraft:iron_ingot", "", 0, 0);
-        assert_eq!(input_face(&def, 0, &ing, Direction::Up), Direction::Up);
+        assert_eq!(input_face("ae2:pattern_provider", &def, 0, &ing, Direction::Up), Direction::Up);
+        assert!(!is_advanced("ae2:pattern_provider"));
+        assert!(!is_advanced("ae2:cable_pattern_provider"));
         assert_eq!(host_slots("ae2:pattern_provider"), Some(9));
         assert_eq!(host_slots("ae2:cable_pattern_provider"), Some(9));
         assert_eq!(host_slots("ae2:interface"), Some(9));
@@ -1207,8 +1265,26 @@ mod tests {
 
         let def = AeKey::item("thost:dir_pattern", "", 0, 0);
         let ing = AeKey::item("minecraft:iron_ingot", "", 0, 0);
-        assert_eq!(input_face(&def, 0, &ing, Direction::Up), Direction::North);
-        assert_eq!(input_face(&def, 1, &ing, Direction::Up), Direction::Up);
+        let advanced = HostSpec::new("thost:dir_provider", HostKind::PatternProvider { slots: 9 }).with_advanced_logic();
+        assert_eq!(record_host(advanced), Ok(true));
+        assert_eq!(input_face("thost:dir_provider", &def, 0, &ing, Direction::Up), Direction::North);
+        assert_eq!(input_face("thost:dir_provider", &def, 1, &ing, Direction::Up), Direction::Up);
+        assert_eq!(input_face("ae2:pattern_provider", &def, 0, &ing, Direction::Up), Direction::Up);
+    }
+
+    #[test]
+    fn advanced_logic_is_for_pattern_providers_only() {
+        for kind in [HostKind::Interface { slots: 9 }, HostKind::InterfacePart { slots: 9 }, HostKind::ImportBus, HostKind::ExportBus, HostKind::TerminalPart] {
+            let spec = HostSpec::new("thost:not_advanced", kind).with_advanced_logic();
+            assert!(matches!(validate_host_spec(&spec), Err(ApiError::Invalid(_))), "{kind:?}");
+        }
+        for kind in [HostKind::PatternProvider { slots: 9 }, HostKind::PatternProviderPart { slots: 9 }] {
+            assert!(validate_host_spec(&HostSpec::new("thost:adv", kind).with_advanced_logic()).is_ok());
+        }
+        let plain = HostSpec::new("thost:plain_provider", HostKind::PatternProvider { slots: 9 });
+        assert_eq!(record_host(plain), Ok(true));
+        assert!(!is_advanced("thost:plain_provider"));
+        assert!(matches!(record_host(plain.with_advanced_logic()), Err(ApiError::AlreadyRegistered(_))));
     }
 
     struct TestLogic(&'static [&'static str]);

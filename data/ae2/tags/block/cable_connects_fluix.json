@@ -994,6 +994,9 @@
     "extendedae:active_formation_plane",
     "extendedae:precise_export_bus",
     "extendedae:precise_storage_bus",
-    "extendedae:threshold_export_bus"
+    "extendedae:threshold_export_bus",
+    "advanced_ae:small_adv_pattern_provider",
+    "advanced_ae:adv_pattern_provider",
+    "advanced_ae:small_adv_pattern_provider_part"
   ]
 }

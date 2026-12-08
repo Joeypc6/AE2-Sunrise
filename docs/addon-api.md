@@ -396,3 +396,29 @@ Additions for ExtendedAE's specialized buses (`docs/addons/extendedae/slices/eae
 - In-fork only (`pub(crate)`): `hosts::{bus_logic, part_view, setting_declared}`, which AE2's part code calls.
   `eae3-core-bus`, `eae3-core-plane` and `eae3-core-screens` wire them in; until then the three stubs
   `planes::active_plane_tick`, `part_screens::client_setting` and `craft_screens::screen_data` answer AE2's value.
+
+## 13. Amendment aae3 (API 1.4)
+
+Additions for AdvancedAE's pattern providers and directional processing pattern
+(`docs/addons/advanced_ae/slices/aae3.md` §2). `API_VERSION` is `(1, 4)`. With nothing registered AE2 behaves as
+before.
+
+| Seam | Item | Java |
+|---|---|---|
+| `hosts` | `HostSpec::advanced`, `HostSpec::with_advanced_logic` | AdvancedAE `AdvPatternProviderLogic` |
+| `hosts` | `pattern_lists`, `retag_pattern` | `appeng.api.crafting.PatternDetailsHelper`, `AEProcessingPattern.getSparseInputs` |
+| `hosts` | `pattern_tooltip`, `register_pattern_look` | `appeng.crafting.pattern.EncodedPatternItem.appendHoverText`, `EncodedPatternBakedModel` |
+| `hosts` | `PatternExtension::reencode` (defaulted) | `appeng.menu.me.items.PatternEncodingTermMenu.encodeProcessingPattern` |
+| `menu` | `PROVIDER_FILTERED_IMPORT` | AdvancedAE `AAESettings.FILTERED_IMPORT` |
+| `menu` | `client_screen_data` | `AbstractContainerMenu.dataSlots` as the screen reads them (`MenuScreens`, client side) |
+
+- Only a provider registered `with_advanced_logic` asks `PatternExtension::input_face`. AE2's providers and other
+  variants push an extension's pattern as a plain processing pattern. This replaces §3.5's "every provider asks".
+- An advanced provider tries the pattern's faces first and, if an input is refused there, puts all inputs into the
+  touching face of the same machine. Leftovers keep their face; a face with no handler gets the touching face.
+- A saved send-list line is `<n> <key>`, followed by the face's name only when it is not the touching face.
+- `menu::client_screen_data() -> Vec<i32>` returns the open part or host screen's menu data slots as last drawn (a
+  provider's Filtered Import is slot 4). Client side; it keeps the last draw's slots after the screen closes.
+- Filtered Import covers item returns. Fluid return tanks are not filtered: the SDK has no tank admission hook.
+- AE2 adds its pattern tooltip lines to its own patterns only. An extension's item draws its own, with
+  `pattern_tooltip` for AE2's lines.

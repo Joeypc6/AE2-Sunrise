@@ -1,6 +1,6 @@
 {
   "title": "Advanced AE",
-  "icon": "advanced_ae:reaction_chamber",
+  "icon": "advanced_ae:adv_pattern_provider",
   "items": [
     "advanced_ae:reaction_chamber",
     "advanced_ae:quantum_alloy_block",
@@ -15,6 +15,13 @@
     "advanced_ae:printed_quantum_processor",
     "advanced_ae:quantum_processor",
     "advanced_ae:quantum_storage_component",
-    "advanced_ae:quantum_infusion_bucket"
+    "advanced_ae:quantum_infusion_bucket",
+    "advanced_ae:small_adv_pattern_provider",
+    "advanced_ae:adv_pattern_provider",
+    "advanced_ae:small_adv_pattern_provider_part",
+    "advanced_ae:adv_pattern_provider_upgrade",
+    "advanced_ae:adv_pattern_provider_capacity_upgrade",
+    "advanced_ae:adv_processing_pattern",
+    "advanced_ae:adv_pattern_encoder"
   ]
 }

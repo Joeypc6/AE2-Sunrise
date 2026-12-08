@@ -1107,7 +1107,7 @@ impl Hooks for Mod {
         cells::ids(host);
         let Some(stack) = event.stack.project() else { return };
         let stack = &stack;
-        for line in autocraft::pattern_tooltip(host, stack) {
+        for line in api::hosts::pattern_item(cells::sid(stack)).is_none().then(|| autocraft::pattern_tooltip(host, stack)).into_iter().flatten() {
             let _ = event.lines.push(Text::literal(line), 0xFFAA_AAAA);
         }
         for line in cells::cell_tooltip(stack) {

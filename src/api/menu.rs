@@ -30,6 +30,8 @@ pub const PROVIDER_LOCK: i32 = crate::autocraft::PP_LOCK;
 pub const PROVIDER_SHOW_IN_ACCESS_TERMINAL: i32 = crate::autocraft::PP_PAT_SHOW;
 /// The priority buttons: `PROVIDER_PRIORITY + i` for the i-th of AE2's eight.
 pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
+/// Toggles Filtered Import on a provider with the advanced logic (AAESettings.FILTERED_IMPORT); its menu's data 4.
+pub const PROVIDER_FILTERED_IMPORT: i32 = crate::autocraft::PP_FILTERED_IMPORT;
 
 /// A config cell's click on an interface (or bus) screen, as AE2's own screen sends it:
 /// `CONFIG_CELL | cell << 3 | action` (action 0 left, 1 right, 2 wheel up, 3 wheel down).
@@ -74,7 +76,6 @@ fn setting_message(key: &str, value: &str) -> Option<String> {
 pub fn client_part_setting(key: &str) -> Option<String> {
     crate::part_screens::client_setting(key)
 }
-
 /// The open part screen's menu data slots as last drawn (a storage or I/O bus's nine, an emitter's five). Client side.
 pub fn client_screen_data() -> Vec<i32> {
     crate::craft_screens::screen_data()
@@ -427,6 +428,8 @@ mod tests {
         assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
         assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
         assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+        assert_eq!(PROVIDER_FILTERED_IMPORT, crate::autocraft::PP_FILTERED_IMPORT);
+        assert_eq!(PROVIDER_FILTERED_IMPORT, crate::autocraft::ENC | 37);
     }
 
     #[test]
