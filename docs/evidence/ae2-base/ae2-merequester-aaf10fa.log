@@ -1,0 +1,14 @@
+== ae2-merequester in game: commit aaf10fa, 2026-12-08T02:33Z, Linux x86_64, Sunrise 814d486, world AE2Ingame
+== suite tests/addons/merequester/ingame.sh
+== merequester: ME network fixture
+PASS merequester fixture controller is online
+PASS merequester fixture drive is online
+== merequester: slice 1 (requester block)
+SKIP slice 1: merequester:requester joins the ME network at ME_PORT
+SKIP slice 1: requester dispatches autocrafting to maintain threshold and batch
+SKIP slice 1: requester config and state persist across kit_relaunch
+== merequester: slice 2 (requester terminal)
+SKIP slice 2: merequester:requester_terminal lists and edits grid requesters
+RESULT pass=2 fail=0 skip=4
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.

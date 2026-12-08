@@ -27,9 +27,13 @@ type Tank = (Option<String>, i64);
 // ---- The tanks as saved (the mod tanks' `fluids` list: `Fluid`, `Amount`)
 
 pub(crate) fn read_tanks(nbt: &Compound) -> Vec<Tank> {
-    let mut out = vec![(None, 0); TANKS];
+    read_tanks_n(nbt, TANKS)
+}
+
+fn read_tanks_n(nbt: &Compound, count: usize) -> Vec<Tank> {
+    let mut out = vec![(None, 0); count];
     if let Some(Tag::List(list)) = nbt.get(&java("fluids")) {
-        for (i, t) in list.iter().take(TANKS).enumerate() {
+        for (i, t) in list.iter().take(count).enumerate() {
             let Tag::Compound(c) = t else { continue };
             let fluid = match c.get(&java("Fluid")) {
                 Some(Tag::String(f)) => Some(f.to_string_lossy()).filter(|f| !f.is_empty() && f != "minecraft:empty"),
@@ -52,10 +56,10 @@ pub(crate) fn write_tanks(nbt: &mut Compound, tanks: &[Tank]) {
         Some(Tag::List(l)) => l.clone(),
         _ => Vec::new(),
     };
-    while list.len() < TANKS {
+    while list.len() < tanks.len() {
         list.push(Tag::Compound(Compound::new()));
     }
-    for (i, (fluid, amount)) in tanks.iter().enumerate().take(TANKS) {
+    for (i, (fluid, amount)) in tanks.iter().enumerate() {
         let mut c = match &list[i] {
             Tag::Compound(c) => c.clone(),
             _ => Compound::new(),
@@ -100,17 +104,18 @@ pub(crate) fn missing(tank: &Tank, want: &Option<(String, i64)>) -> i64 {
 // ---- The server
 
 /// InterfaceLogic.updateStorage for fluids, on the interface's fields (a cable bus side's are its own run of tanks).
-pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, _block: &str, fields: &mut Fields) {
-    let config = crate::parts::ghosts(&fields.nbt, TANKS);
+pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
+    let n = crate::api::hosts::interface_slots(block);
+    let config = crate::parts::ghosts(&fields.nbt, n);
     let wants: Vec<Option<(String, i64)>> = config.iter().map(wanted).collect();
-    let mut tanks = read_tanks(&fields.nbt);
+    let mut tanks = read_tanks_n(&fields.nbt, n);
     if wants.iter().all(Option::is_none) && tanks.iter().all(|t| t.0.is_none()) {
         return;
     }
     let scope = Scope::Grid(pos);
-    let crafting = crate::machines::cards(&fields.items, CARD_SLOT, 1, "ae2:crafting_card") > 0;
+    let crafting = crate::machines::cards(&fields.items, n, 1, "ae2:crafting_card") > 0;
     let before = tanks.clone();
-    for i in 0..TANKS {
+    for i in 0..n {
         let back = excess(&tanks[i], &wants[i]);
         if back > 0
             && let Some(f) = tanks[i].0.clone()
@@ -158,7 +163,7 @@ impl InterfaceFluids {
 
 impl ResourceHandler<FluidResource> for InterfaceFluids {
     fn size(&self, host: &mut dyn ServerHost) -> usize {
-        self.inner.size(host).min(TANKS)
+        self.inner.size(host).min(self.config.len())
     }
     fn resource(&self, host: &mut dyn ServerHost, index: usize) -> Option<FluidResource> {
         self.inner.resource(host, index)
@@ -170,17 +175,17 @@ impl ResourceHandler<FluidResource> for InterfaceFluids {
         self.inner.capacity(host, index, resource).min(TANK_MB as u32)
     }
     fn is_valid(&self, host: &mut dyn ServerHost, index: usize, resource: &FluidResource) -> bool {
-        index < TANKS && self.allows(&*host, index, resource) && self.inner.is_valid(host, index, resource)
+        index < self.config.len() && self.allows(&*host, index, resource) && self.inner.is_valid(host, index, resource)
     }
     fn insert_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &FluidResource, amount: u32) -> Result<u32, TransactionError<Overanswered>> {
-        if index >= TANKS || !self.allows(&*host, index, resource) {
+        if index >= self.config.len() || !self.allows(&*host, index, resource) {
             return Ok(0);
         }
         let room = (TANK_MB as u32).saturating_sub(self.inner.amount(host, index));
         self.inner.insert_at(host, tx, index, resource, amount.min(room)).map(|n| n.min(amount))
     }
     fn extract_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &FluidResource, amount: u32) -> Result<u32, TransactionError<Overanswered>> {
-        if index >= TANKS {
+        if index >= self.config.len() {
             return Ok(0);
         }
         self.inner.extract_at(host, tx, index, resource, amount).map(|n| n.min(amount))
@@ -191,13 +196,15 @@ impl ResourceHandler<FluidResource> for InterfaceFluids {
 pub(crate) fn interface_fluids(host: &mut dyn ServerHost, at: BlockSide) -> Option<Box<dyn ResourceHandler<FluidResource>>> {
     at.side?;
     let inner = at.level.capability(host, &FLUIDS, at.pos, None)?;
-    fluids_over(host, at.level, at.pos, Box::new(crate::bus::Slice { inner, base: 0, len: TANKS }))
+    let n = crate::api::hosts::interface_slots(&crate::net::block_id(&*host, at.level, at.pos));
+    fluids_over(host, at.level, at.pos, Box::new(crate::bus::Slice { inner, base: 0, len: n }))
 }
 
 /// An interface's tanks over `inner` (its block's, or its side's run of a cable bus's), with its config.
 pub(crate) fn fluids_over(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, inner: Box<dyn ResourceHandler<FluidResource>>) -> Option<Box<dyn ResourceHandler<FluidResource>>> {
     let nbt = crate::bus::nbt_at(&*host, level, pos)?;
-    let config = crate::parts::ghosts(&nbt, TANKS).iter().map(|c| wanted(c).map(|(f, _)| f)).collect();
+    let n = crate::api::hosts::interface_slots(&crate::net::block_id(&*host, level, pos));
+    let config = crate::parts::ghosts(&nbt, n).iter().map(|c| wanted(c).map(|(f, _)| f)).collect();
     Some(Box::new(InterfaceFluids { inner, config }))
 }
 

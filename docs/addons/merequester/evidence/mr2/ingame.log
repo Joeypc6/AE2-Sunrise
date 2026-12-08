@@ -1,0 +1,85 @@
+== mr2 in game: commit fd6e16b, 2026-12-08T07:31Z, Linux x86_64, Sunrise 814d486, world AE2TestMR2
+== suite tests/addons/merequester/ingame.sh
+== merequester: ME network fixture
+PASS merequester fixture controller is online
+PASS merequester fixture drive is online
+== merequester: slice 1 (requester block)
+SKIP slice 1: merequester:requester joins the ME network at ME_PORT
+SKIP slice 1: requester dispatches autocrafting to maintain threshold and batch
+SKIP slice 1: requester config and state persist across kit_relaunch
+== merequester: slice 2 (1) fixture
+PASS slice 2 crafting CPU is online
+PASS slice 2 pattern provider is online
+PASS slice 2: 8 oak logs are in ME storage
+== merequester: slice 2 (2) two requesters, one named Beta Stock
+PASS default-named requester is online
+PASS Beta Stock requester is online
+PASS the second requester's block data holds the name
+== merequester: slice 2 (3) flat terminal placed beside a cable
+PASS the terminal item is named ME Requester Terminal
+PASS the requester terminal was placed on the cable
+PASS flat terminal is online
+PASS flat terminal uses 1 channel
+  screenshot mr2-fd6e16b-terminal-placed.png
+== merequester: slice 2 (4) the terminal opens and lists requesters by name
+PASS the requester terminal screen opens
+  screenshot mr2-fd6e16b-terminal-two-requesters.png
+  screenshot mr2-fd6e16b-terminal-default-group.png
+PASS row 1 is Beta Stock's first slot (toggled off)
+PASS the default-named requester was not touched
+PASS Beta Stock's first slot toggled back on
+== merequester: slice 2 (5) name search, remote edit drives autocrafting
+PASS remote ghost key reached the default-named requester
+PASS remote amount reached it
+PASS remote batch reached it
+PASS Beta Stock was hidden by the search and not edited
+  screenshot mr2-fd6e16b-terminal-search-edit.png
+PASS autocrafting reaches at least 8 oak planks
+PASS default-named requester returns to active=false
+== merequester: slice 2 (6) right-click clears the search, name search, MISSING status
+PASS the slot's status icon is green before the edit
+PASS remote ghost key reached Beta Stock
+PASS remote amount and batch reached Beta Stock
+PASS the default-named requester did not get the birch edit
+PASS Beta Stock goes active=true with birch logs absent
+PASS the open terminal shows the MISSING icon (red)
+  screenshot mr2-fd6e16b-terminal-missing-status.png
+== merequester: slice 2 (7) item name search, toggle, Enter submit, no match
+PASS toggle in the terminal disables the oak slot
+PASS a second toggle enables it again
+PASS Enter submits the focused amount field
+  screenshot mr2-fd6e16b-terminal-no-match.png
+== merequester: slice 2 (8) offline
+PASS the terminal is open before the cable is cut
+PASS flat terminal goes offline
+PASS the screen stays open while offline
+  screenshot mr2-fd6e16b-terminal-offline.png
+PASS flat terminal is back online
+  screenshot mr2-fd6e16b-terminal-back-online.png
+== merequester: slice 2 (9) out of reach closes the screen
+PASS the terminal is open before leaving reach
+PASS the screen closes out of reach
+== merequester: slice 2 (10) cable bus form
+PASS hosted terminal online
+PASS hosted terminal uses 1 channel
+PASS the hosted terminal's screen opens
+  screenshot mr2-fd6e16b-terminal-on-cable-bus.png
+PASS the empty cable bus has no west node
+PASS the item used on a cable bus side places an online part there
+  screenshot mr2-fd6e16b-terminal-bus-placed.png
+PASS flat terminal is online after restoring the cable
+== merequester: slice 2 order by position within a name, item-placed name
+PASS a named requester item was placed
+PASS the item-placed requester is online
+PASS its block data holds the item's name
+  screenshot mr2-fd6e16b-terminal-name-order.png
+PASS under one name the lower position lists first (row 1 is now 46 100 3)
+PASS the lower-position requester was not toggled
+PASS 46 100 3 slot 0 toggled back on
+== merequester: slice 2 (11) removing the terminal closes the screen
+PASS the terminal is open before removal
+PASS the screen closes when the terminal is removed
+PASS the removed terminal has no node
+RESULT pass=52 fail=0 skip=3
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.

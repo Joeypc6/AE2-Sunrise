@@ -1,0 +1,187 @@
+== ae2-world-tools in game: commit 1406262, 2026-12-08T05:11Z, Linux x86_64, Sunrise 814d486, world AE2TestWorld
+== suite tests/ae2/world_tools.sh
+== row 1: paint balls fired by a matter cannon leave splotches; lumen paint lights
+PASS the cannon in hand holds 8 red paint balls
+PASS a red paint ball leaves a paint block on the face hit
+PASS its splotch is red and on the wall's side (side 2, colour 14)
+PASS each further shot paints where it hits
+PASS the cannon used 3 of the 8 paint balls
+PASS no block light before the lumen shot
+PASS one lumen splotch: light_level=1
+PASS one lumen splotch gives block light 12
+PASS two lumen splotches: light_level=2
+PASS two lumen splotches give block light 15
+  screenshot ae2-world-tools-1406262-paint-splotches.png
+PASS removing the painted block removes its splotch
+== row 1: the colour applicator recolours cables and blocks, and its snowball cleans
+PASS red dye turns a fluix glass cable red
+PASS red dye turns a cable bus's cable red
+PASS red dye turns white wool red
+PASS three uses took 3 dye and 300 AE
+  screenshot ae2-world-tools-1406262-painted-cables-and-wool.png
+PASS a sneaking use cycles the applicator to the snowball
+PASS the snowball takes the cable bus's colour off
+PASS there is still paint on the wall
+PASS the snowball cleans the splotch off the face used on
+== row 3: the cutting knife makes a name press, and the inscriber prints the name
+PASS using the knife opens its screen
+PASS with an ingot but no name the output gives nothing
+  screenshot ae2-world-tools-1406262-knife-screen.png
+PASS with a name typed the output gives a name press
+FAIL the press carries the typed name: 5 ae2:name_press 1 {"minecraft:custom_data":{InscribeName:"Spark"}}
+PASS it took one iron ingot
+FAIL and wore the knife by one (Java: 50 uses): Player61291 has the following entity data: {count: 1, Slot: 0b, id: "ae2:certus_quartz_cutting_knife"}
+FAIL the inscriber gives a diamond named Sparky: 70, 101, 4 has the following block data: {x: 70, y: 101, Items: [{components: {"minecraft:custom_data": {InscribeName: "Spark"}}, count: 1, Slot: 0b, id: "ae2:name_press"}, {components: {"minecraft:custom_name": "Spark"}, count: 1, Slot: 3b, id: "minecraft:diamond"}], z: 4, smash: 0L, id: "ae2:inscriber", look: "ae2:name_press,,,minecraft:diamond,0", processingTime: 0L, smash_at: 862L}
+FAIL the name press stays in the inscriber: 70, 101, 4 has the following block data: {x: 70, y: 101, Items: [{components: {"minecraft:custom_data": {InscribeName: "Spark"}}, count: 1, Slot: 0b, id: "ae2:name_press"}, {components: {"minecraft:custom_name": "Spark"}, count: 1, Slot: 3b, id: "minecraft:diamond"}], z: 4, smash: 0L, id: "ae2:inscriber", look: "ae2:name_press,,,minecraft:diamond,0", processingTime: 0L, smash_at: 862L}
+== row 4: the light detector's redstone follows the light
+PASS open sky by day: signal 9 (light 15 less 6)
+PASS open sky at midnight: signal 0
+PASS day again: signal 9
+PASS closed in a stone box by day: signal 0
+PASS a quartz fixture in the box lights it: signal 6 (14 two blocks away, less 6)
+PASS the quartz fixture gives block light 14
+== row 4: sparks (a powered growth accelerator is the control that the camera sees AE2's lightning)
+  frames with particles, nothing there: 0 of 40
+PASS control: an empty scene shows no particles
+PASS the growth accelerator is powered
+  frames with particles, growth accelerator: 9 of 40
+PASS control: the powered growth accelerator's lightning is seen
+PASS the quartz fixture stands in the same place
+  frames with particles, quartz fixture: 0 of 40
+FAIL the quartz fixture throws sparks, as Java's animateTick does: got [no], want [yes]
+== rows 5 and 7: a spatial anchor keeps its network's chunks loaded; /ae2 chunklogger logs them
+PASS the anchor on the powered network is lit
+PASS it holds the two chunks its network is in
+  screenshot ae2-world-tools-1406262-spatial-anchor-screen.png
+PASS chunklogger turns on
+PASS far away: the anchored network's own chunk (62 62) is loaded
+PASS far away: the anchored network's second chunk (63 62) is loaded
+PASS far away: the control network without an anchor (63 75) is not loaded
+  hopper moved while away: anchored 76 items, control 3 items (one per 8 ticks; away 600 ticks)
+PASS the anchored chunk kept ticking while away
+PASS the control chunk stopped
+  chunklogger: 997 lines; for the control chunk and the anchored ones:
+    [AE2] Unloaded chunk 63 75 in minecraft:overworld
+    [AE2] Loaded chunk 63 75 in minecraft:overworld
+PASS chunklogger logged the control chunk unloading
+PASS chunklogger logged it loading again
+PASS chunklogger never saw the anchored chunk 63 62 unload
+PASS with the anchor broken, the same chunk unloads
+PASS chunklogger turns off
+== row 6: AE2's own advancement triggers (8 channels in use, a spatial transition)
+PASS network_apprentice is not earned yet
+PASS spatial_explorer is not earned yet
+PASS a network using 8 channels earns Network Apprentice
+== row 7: a real spatial plot, then /ae2 spatial, info, tp, tpback and givecell
+PASS before any transition there are no plots
+  screenshot ae2-world-tools-1406262-spatial-before.png
+PASS the transition took the diamond block out of the pylon volume
+PASS and the chest
+PASS the cell moved to the output slot
+PASS holding plot 1
+  screenshot ae2-world-tools-1406262-spatial-after.png
+PASS the spatial transition earns Spatial Explorer
+    Plot #1 Size: 2x2x2 Origin: 8,64,8
+    200, 100, 200 has the following block data: {rs: 0L, x: 200, y: 100, Items: [{components: {"minecraft:custom_data": {"ae2:spatial_size": [I; 2, 2, 2], "ae2:plot_id": 1}}, count: 1, Slot: 1b, id: "ae2:spatial_storage_cell_2"}], z: 200, id: "ae2:spatial_io_port"}
+    200, 100, 200 has the following block data: {rs: 0L, x: 200, y: 100, Items: [{components: {"minecraft:custom_data": {"ae2:spatial_size": [I; 2, 2, 2], "ae2:plot_id": 1}}, count: 1, Slot: 1b, id: "ae2:spatial_storage_cell_2"}], z: 200, id: "ae2:spatial_io_port"}
+PASS /ae2 spatial lists plot #1
+    When: 2026-12-08T05:15:13.522Z
+    Source: minecraft:overworld - 202,101,201 to 203,102,202
+    Last Transition:
+    Region file: r.0.0.mca
+    Origin: 8,64,8
+    Size: 2x2x2
+    Owner: Unknown
+    Plot ID: 1
+    Plot #1 Size: 2x2x2 Origin: 8,64,8
+    Test passed. Count: 1
+    Set own game mode to Creative Mode
+    Set own game mode to Spectator Mode
+PASS info: the size
+PASS info: the origin in the spatial level
+PASS info: the region file
+PASS info: the source box
+  screenshot ae2-world-tools-1406262-spatial-info.png
+PASS info on a plot never given out is refused
+PASS tp: the player is in the spatial level
+  tp put the player at 8 65 8
+PASS tp: at the plot's origin
+PASS the plot holds the diamond block
+PASS and the gold block
+PASS and the chest
+PASS with its 17 emeralds
+  screenshot ae2-world-tools-1406262-spatial-in-plot.png
+PASS tpback: the player is in the overworld again
+  tpback put the player at 202 103 201
+PASS tpback: at the source of the transition
+PASS givecell: a 2x2x2 cell holding plot 1
+PASS the given cell brings the diamond block back
+PASS and the chest's 17 emeralds
+== row 8: test commands exist only with unsupportedDeveloperTools
+PASS off: setuptestworld is not a command
+PASS on: setuptestworld refuses a world that is not superflat
+== row 2: meteorites generate in a new default world (a game started without --test-terrain)
+PASS control: /locate finds a vanilla village in this world
+    The nearest ae2:meteorite is at [336, ~, -400] (432 blocks away)
+PASS /locate finds an ae2:meteorite
+  find-block: {"block":"ae2:mysterious_cube","count":1,"nearest":[{"distance":33.97873452211808,"pos":[350,120,-390]}]}
+PASS the generated meteorite holds a mysterious cube
+  sky stone blocks within 32: 2227
+PASS with sky stone around it
+  screenshot ae2-world-tools-1406262-meteorite.png
+== row 2: the meteorite compass
+PASS the cube is on the compass's list
+  screenshot ae2-world-tools-1406262-compass-facing-meteorite.png
+  screenshot ae2-world-tools-1406262-compass-facing-away.png
+PASS the needle holds still while the player does
+PASS the needle turns when the player turns around
+== rows 2 and 6: breaking the cube drops the four presses, and picking them up earns Presses
+PASS Presses is not earned yet
+PASS the root advancement is not earned yet
+PASS a copper ingot earns the AE2 root advancement
+PASS the cube is there before mining
+  inventory after mining and collecting: ae2:calculation_processor_pressx1 ae2:engineering_processor_pressx1 ae2:logic_processor_pressx1 ae2:silicon_pressx1 minecraft:diamond_pickaxex1
+PASS the cube dropped a calculation_processor_press
+PASS the cube dropped a engineering_processor_press
+PASS the cube dropped a logic_processor_press
+PASS the cube dropped a silicon_press
+PASS picking up a press earns Presses
+PASS getting a charger earns the Charger advancement
+PASS an advancement not triggered stays unearned (controller)
+PASS the mined cube leaves the compass's list
+== row 8: /ae2 testmeteorites, /ae2 compass and the debug meteorite placer
+    Meteorite at 575 55 -484 (radius 6.9), 243 blocks away
+    Meteorite at 350 120 -390 (radius 7.5), 0 blocks away
+PASS testmeteorites reports the generated meteorite
+PASS compass reports each section of the chunk
+  placer used from 471 104 -389
+    Replaced 1 slot(s) on Player61291 with [Dev.MeteoritePlacer]
+  sky stone blocks within 32 of the placer's spot: 45
+PASS the debug meteorite placer builds a meteorite
+== row 8: /ae2 setuptestworld in a superflat world
+  world: AE2TestWorldFlat creative
+PASS the superflat world is open
+PASS setuptestworld ae2:inscriber completes
+PASS without a failure message
+  inscribers within 64: 9
+PASS the inscriber plot has its inscribers
+PASS the player was given a colour applicator
+  screenshot ae2-world-tools-1406262-testplot-inscriber.png
+PASS an unknown plot id is refused
+PASS setuptestworld with every plot completes
+  ae2:controller within 64: 23
+PASS all plots: ae2:controller is there
+  ae2:quantum_link within 64: 2
+PASS all plots: ae2:quantum_link is there
+  ae2:inscriber within 64: 9
+PASS all plots: ae2:inscriber is there
+  ae2:64k_crafting_storage within 64: 27
+PASS all plots: ae2:64k_crafting_storage is there
+  ae2:spatial_pylon within 64: 60
+PASS all plots: ae2:spatial_pylon is there
+  minecraft:oak_sign within 64: 5
+PASS all plots: minecraft:oak_sign is there
+  screenshot ae2-world-tools-1406262-testplots-all.png
+RESULT pass=109 fail=5 skip=0
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.

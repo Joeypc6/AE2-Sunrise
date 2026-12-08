@@ -1,0 +1,62 @@
+== ae2-planner in game: commit aaf10fa, 2026-12-08T02:28Z, Linux x86_64, Sunrise 814d486, world AE2Ingame
+== suite tests/ae2/planner.sh
+== planner: fixture (pad, ME network, provider with its patterns, one 1k crafting storage)
+PASS the controller is online
+PASS the pattern provider is on the network
+PASS the crafting storage is on the network
+PASS the chain pattern is known to the planner
+PASS the planks pattern is known to the planner
+PASS no calculation is left in flight
+== planner 7.1: craftingCalculationTimePerTick spreads a huge plan over ticks
+PASS the config starts at 5 ms
+PASS beginning answers calculating (the server did not block)
+PASS plans lists the calculation, Waiting or Running
+  steps after 1 tick: 4992, after 11 ticks: 52608
+PASS steps keep growing across ticks
+PASS the poll still answers calculating: the plan is not done in one call
+  default 5 ms: 237 ready amount=600000 bytes=2400024 simulation=1 used= missing=minecraft:bucket|0|0|:1,minecraft:iron_ingot|0|0|:600000
+PASS the plan is ready, with the missing ingredients
+PASS the plan needs 2400024 bytes (the cap is the planner's, not the old 1,000,000 steps)
+PASS a finished calculation leaves nothing in flight
+== planner 7.1: cancelling
+PASS cancel answers cancelled
+PASS within 2 ticks plans lists nothing
+PASS and the poll answers none
+PASS cancelling again finds nothing
+== planner 7.2: craftingSimulatedExtraction with an insert-only storage bus that shows all
+PASS the storage bus was placed on the cable's east side
+PASS the storage bus screen is open
+  screenshot ae2-planner-aaf10fa-storage-bus-insert-only-show-all.png
+PASS the storage bus is on the network
+PASS default false: the plan counts the 4 logs the bus lists (simulation=0)
+PASS starting it fails on the missing logs
+PASS the chest still holds its 4 logs
+PASS true: the bus's logs cannot be extracted, so the plan is partial
+PASS back to false: the first answer returns
+== planner: a small plan starts a job on the one-block CPU
+PASS 16 birch planks from the 4 logs in storage is a complete plan
+PASS starting it takes the one-block CPU
+== planner 7.1: craftingCalculationTimePerTick governs the pace
+  1 ms: 1210 ready amount=600000 bytes=2400024 simulation=1 used= missing=minecraft:bucket|0|0|:1,minecraft:iron_ingot|0|0|:600000
+  20 ms: 61 ready amount=600000 bytes=2400024 simulation=1 used= missing=minecraft:bucket|0|0|:1,minecraft:iron_ingot|0|0|:600000
+  ticks to ready: 1 ms 1210, 5 ms 237, 20 ms 61
+PASS 1 ms still finishes the same plan
+PASS 20 ms still finishes the same plan
+PASS 1 ms takes more ticks than 20 ms (1210 > 61)
+PASS 1 ms > 5 ms >= 20 ms (1210 > 237 >= 61)
+== planner 7.1: AE2's own tick time stays small while a plan runs (evidence)
+  [AE2] tick monitor: 0.770 ms over 20 level ticks (0.038 ms each)
+  [AE2] tick monitor: 0.774 ms over 20 level ticks (0.039 ms each)
+  [AE2] tick monitor: 0.822 ms over 20 level ticks (0.041 ms each)
+  [AE2] tick monitor: 0.714 ms over 20 level ticks (0.036 ms each)
+PASS the tick monitor logged lines before and during the plan
+  worst AE2 time per level tick: 0.041 ms (the plan's slice is 20 ms and not spent on the server thread)
+PASS AE2's time per tick stays below the 20 ms slice
+== planner 7.1: a calculation in flight does not stop the game from stopping
+PASS a calculation is in flight
+PASS after the relaunch no calculation is left
+PASS after the relaunch the provider is online again
+PASS after the relaunch the planner answers again
+RESULT pass=38 fail=0 skip=0
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.

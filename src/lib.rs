@@ -17,8 +17,10 @@ mod commands_menu;
 mod perf;
 mod ticks;
 mod autocraft;
+mod planner;
 // ETA (agent eta): AE2's API for other mods (`register_machine`) and `/ae2debug eta`.
 pub mod api;
+mod addons;
 mod ae2debug;
 mod blocks_gen;
 mod bus;
@@ -108,19 +110,28 @@ use mod_api::*;
 #[derive(Default)]
 pub(crate) struct Mod;
 
+/// Every payload registrar's version: bump it when any payload grammar, menu `extra` or `ModMenuOpen.data` changes.
+pub const PROTOCOL: &str = "ae2-mr2-1";
+
 /// The item tint source of the storage cells' status light (BasicStorageCell's item colour, index 1).
 const CELL_TINT: &str = "ae2:cell_status";
+
+/// Channels that may change any device's settings; the aim stream and tools don't, and `parts` wakes what it changes.
+fn wakes_all(channel: &str) -> bool {
+    channel == autocraft::NET_CRAFT || channel == wireless::NET_WIRELESS
+}
 
 /// A serverbound channel: the sender is the connection's player, never one named in the bytes.
 struct FromClient(&'static str);
 impl IPayloadHandler for FromClient {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
-        // A screen's action may change a device's settings: sleeping devices (`ticks`) run on their next tick.
-        ticks::wake_all();
         let Ok(player) = cx.player() else { return Ok(()) };
         let player = player.uuid();
         let Ok(host) = cx.server_host() else { return Ok(()) };
         let data = &payload.0;
+        if wakes_all(self.0) {
+            ticks::wake_all();
+        }
         if self.0 == bus::NET_BUS {
             // A level typed into an emitter's screen, and the bus's other requests.
             bus::from_client(host, player, data);
@@ -143,7 +154,7 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
-        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
+        if config::from_server(channel, data) || submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
             return Ok(());
         }
         if !part_screens::from_server(channel, data) {
@@ -153,26 +164,30 @@ impl IPayloadHandler for FromServer {
     }
 }
 
+pub(crate) fn declare_storage_for(r: &mut dyn Registrar, block: &str) {
+    let (energy, container, fluids) = (Mod::energy_of(block), Mod::container_of(block), Mod::fluids_of(block));
+    if energy.is_none() && container.is_none() && fluids.is_none() {
+        return;
+    }
+    let key = r.block_key(block);
+    if let Some(e) = energy {
+        r.block_energy(&key, e);
+    }
+    if let Some(c) = container {
+        r.block_container(&key, c);
+    }
+    if let Some(f) = fluids {
+        r.block_fluids(&key, f);
+    }
+}
+
 /// The block entities' storage, declared once per block at registration (the fork asked hooks for these; each answer
 /// depends on the block alone).
 impl Mod {
     fn declare_storage(r: &mut dyn Registrar) {
         for blocks in devices::kinds().into_values() {
             for block in blocks {
-                let (energy, container, fluids) = (Self::energy_of(&block), Self::container_of(&block), Self::fluids_of(&block));
-                if energy.is_none() && container.is_none() && fluids.is_none() {
-                    continue;
-                }
-                let key = r.block_key(&block);
-                if let Some(e) = energy {
-                    r.block_energy(&key, e);
-                }
-                if let Some(c) = container {
-                    r.block_container(&key, c);
-                }
-                if let Some(f) = fluids {
-                    r.block_fluids(&key, f);
-                }
+                declare_storage_for(r, &block);
             }
         }
     }
@@ -251,7 +266,7 @@ impl Mod {
             return Some(c);
         }
         if let Some((menu, slots)) = parts::menu_of(block) {
-            let reach: Vec<usize> = if parts::kind(block) == Some(parts::Kind::Interface) { (0..9).collect() } else { Vec::new() };
+            let reach: Vec<usize> = if parts::kind(block) == Some(parts::Kind::Interface) { (0..crate::api::hosts::interface_slots(block)).collect() } else { Vec::new() };
             return Some(ModContainer {
                 slots,
                 faces: std::array::from_fn(|_| reach.clone()),
@@ -265,14 +280,15 @@ impl Mod {
         // side); a crafting CPU's status (no slots shown); the pattern encoding terminal's insert slot, blank and
         // encoded pattern, view cells.
         if autocraft::is_provider(block) {
-            let ret: Vec<usize> = (9..18).collect();
+            let n = crate::api::hosts::provider_slots(block);
+            let ret: Vec<usize> = (n..n + 9).collect();
             return Some(ModContainer {
-                slots: 18,
+                slots: n + 9,
                 faces: std::array::from_fn(|_| ret.clone()),
                 inputs: ret,
                 outputs: Vec::new(),
                 insert_rules: Vec::new(),
-                menu: Some("ae2:pattern_provider".to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or("ae2:pattern_provider").to_owned()),
             });
         }
         if block == "ae2:molecular_assembler" {
@@ -363,13 +379,14 @@ impl Mod {
         if let Some(t) = sky_chest::fluids(block) {
             return Some(t);
         }
-        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets.
-        if matches!(block, "ae2:interface" | "ae2:cable_interface") {
+        // The interface's fluid stock (`iface_fluids`): nine tanks of four buckets (or `interface_slots` for variants).
+        if matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface") {
+            let tanks = crate::api::hosts::interface_slots(block);
             let mut t = ModFluidTanks::default();
-            t.tanks = vec![iface_fluids::TANK_MB as i32; iface_fluids::TANKS];
-            t.faces = std::array::from_fn(|_| (0..iface_fluids::TANKS).collect());
-            t.inputs = (0..iface_fluids::TANKS).collect();
-            t.outputs = (0..iface_fluids::TANKS).collect();
+            t.tanks = vec![iface_fluids::TANK_MB as i32; tanks];
+            t.faces = std::array::from_fn(|_| (0..tanks).collect());
+            t.inputs = (0..tanks).collect();
+            t.outputs = (0..tanks).collect();
             return Some(t);
         }
         autocraft::is_provider(block).then(|| {
@@ -398,7 +415,7 @@ impl Hooks for Mod {
         cable_lights::resolve_models(host); // fixB
     }
 
-    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
         // `/<ns>` commands menu: the client's side of its channel.
         commands_menu::register_payload(r);
         // AE2's machine recipes, read with `recipes_of_type`: Sunrise refuses a recipe file whose serializer no mod
@@ -416,7 +433,7 @@ impl Hooks for Mod {
         {
             use std::sync::Arc;
             let mut payloads = r.payload_handlers();
-            let mut reg = payloads.registrar("1");
+            let mut reg = payloads.registrar(PROTOCOL);
             for ch in [bus::NET_BUS, parts::NET_PART, wireless::NET_WIRELESS, handtools::NET_TOOLS] {
                 reg.play_bidirectional(PayloadId(ch.into()), Arc::new(FromClient(ch)), Some(Arc::new(FromServer(ch))));
             }
@@ -432,6 +449,7 @@ impl Hooks for Mod {
                 tool::NET_STATUS,
                 priority::NET_PRIORITY,
                 submenu::NET_SUB,
+                config::NET_CONFIG,
             ] {
                 reg.play_to_client(PayloadId(ch.into()), Some(Arc::new(FromServer(ch))));
             }
@@ -449,6 +467,7 @@ impl Hooks for Mod {
         rules::register(r); // polish
         cell_icons::register(r); // polish
         dev_tools::register(r); // F15
+        addons::register(r, cx);
     }
 
     /// F15: the developer tools in AE2's tab while `unsupportedDeveloperTools` is on (both sides build it).
@@ -495,6 +514,7 @@ impl Hooks for Mod {
             { let _s = crate::perf::sub("parts"); parts::level_tick(host, event.level); }
             { let _s = crate::perf::sub("spatial"); spatial::level_tick(host, event.level); }
             { let _s = crate::perf::sub("autocraft"); autocraft::level_tick(host, event.level); }
+            { let _s = crate::perf::sub("planner"); planner::level_tick(dim); }
             { let _s = crate::perf::sub("meteor"); meteor::level_tick(host, event.level); }
             { let _s = crate::perf::sub("comparator"); comparator::level_tick(host, event.level); }
             { let _s = crate::perf::sub("inscriber"); inscriber::export_pending(host, event.level); }
@@ -532,6 +552,8 @@ impl Hooks for Mod {
     fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         // F15: the test commands follow `unsupportedDeveloperTools`, which the files may not have been read for yet.
         config::load(&*host);
+        commands::add_debug("plan", autocraft::debug_plan);
+        commands::add_debug("plans", autocraft::debug_plans);
         commands::register(event);
         testworld::register_commands(event); // F15: `/ae2 compass`, `/ae2 setuptestworld`
         event.commands.push(commands_menu::command());
@@ -550,6 +572,8 @@ impl Hooks for Mod {
 
     /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
     fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        screens::server_thread_here();
+        crate::api::keys::seal();
         meteor::level_load(&*host, event.dimension);
     }
 
@@ -578,7 +602,7 @@ impl Hooks for Mod {
             anchor::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
             dev_tools::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new); // F15
             if bus::is_cell_block(&old) && !bus::is_cell_block(&new) {
-                misc_blocks::note_cell([event.pos.x, event.pos.y, event.pos.z], &Default::default());
+                misc_blocks::note_cell(false, dim, [event.pos.x, event.pos.y, event.pos.z], &Default::default());
             }
         }
     }
@@ -678,10 +702,15 @@ impl Hooks for Mod {
             wireless::player_tick(host, player);
             submenu::player_tick(host, player);
             access_term::player_tick(host, player);
+            api::menu::dispatch_server_tick(host, player);
             ct_transfer::player_tick(host, player);
             let tick = net::with_net(host.dimension(), |n| n.tick);
             handtools::player_tick(host, player, tick);
         }
+    }
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        config::send_rules(host, event.player);
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
@@ -689,6 +718,10 @@ impl Hooks for Mod {
         wireless::logged_out(event.player);
         submenu::logged_out(event.player);
         handtools::logged_out(event.player);
+        autocraft::logged_out(event.player);
+        bus::logged_out(event.player);
+        encoder::logged_out(event.player);
+        ct_transfer::logged_out(event.player);
     }
 
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
@@ -704,6 +737,21 @@ impl Hooks for Mod {
         config::load(&*host);
     }
 
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        bus::client_forget();
+        screens::client_forget();
+        craft_screens::client_forget();
+        part_screens::client_forget();
+        encoder::client_forget();
+        access_term::client_forget();
+        wireless::client_forget();
+        ct_transfer::client_forget();
+        sky_chest::client_forget();
+        anchor::client_forget();
+        misc_blocks::client_forget();
+        addons::client_forget();
+    }
+
     #[cfg(feature = "jei")]
     #[subscribe]
     fn on_jei_plugins(&self, host: &mut dyn ClientHost, event: &mut jei::RegisterJeiPluginsEvent) {
@@ -711,6 +759,7 @@ impl Hooks for Mod {
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        planner::forget_all();
         ticks::forget_all();
         net::forget_all();
         bus::forget_all();
@@ -735,6 +784,7 @@ impl Hooks for Mod {
         tiny_tnt::forget_all();
         advancements::forget_all(); // polish
         dev_tools::forget_all(); // F15
+        addons::forget_all();
     }
 
     /// An annihilation plane placed: its item's enchantments onto it.
@@ -771,7 +821,7 @@ impl Hooks for Mod {
         bus::client_tick(host);
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
-        handtools::client_tick(host);
+        api::menu::dispatch_screen_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
             jei_extra::sync_search();
@@ -923,7 +973,7 @@ impl Hooks for Mod {
             tool::scrolled(event.scroll[1]);
             return Flow::Cancel;
         }
-        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
+        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) || api::menu::dispatch_screen_scroll(host, event.screen, event.scroll[1]) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -951,7 +1001,7 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) && knife::key(event.key) {
+        if knife::is_open(host) && knife::key(host, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -959,7 +1009,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) {
+        if term_ui::key(host, event.screen, event.key) || access_term::key(event.screen, event.key) || craft_screens::key(host, event.screen, event.key) || part_screens::key(event.screen, event.key) || screens::key(event.screen, event.key) || api::menu::dispatch_screen_key(host, event.screen, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -982,7 +1032,7 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) && knife::typed(event.c) {
+        if knife::is_open(host) && knife::typed(host, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -990,7 +1040,7 @@ impl Hooks for Mod {
             event.cancelled = true;
             return Flow::Cancel;
         }
-        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) {
+        if term_ui::takes_input(event.screen) || access_term::typed(event.screen, event.c) || craft_screens::typed(event.screen, event.c) || part_screens::typed(event.screen, event.c) || screens::typed(event.screen, event.c) || api::menu::dispatch_screen_char(host, event.screen, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -1114,4 +1164,35 @@ fn overlay_screen(id: &str) -> bool {
         id,
         "command_prompt" | "link_prompt" | "code_of_conduct" | "server_pack_prompt" | "dialog" | "book_view" | "book_edit" | "book_sign" | "lectern" | "sign_editor"
     )
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    #[test]
+    fn the_protocol_is_versioned_and_every_registrar_uses_it() {
+        assert_ne!(PROTOCOL, "1");
+        for source in [include_str!("lib.rs"), include_str!("commands_menu.rs"), include_str!("addons/merequester/ui/mod.rs")] {
+            assert!(source.contains("PROTOCOL)"));
+            assert!(!source.contains(concat!("registrar", "(\"")));
+        }
+    }
+
+    #[test]
+    fn built_in_interfaces_reach_nine_slots() {
+        for block in ["ae2:interface", "ae2:cable_interface"] {
+            assert_eq!(crate::api::hosts::interface_slots(block), 9);
+            if let Some(c) = Mod::container_of(block) {
+                assert_eq!(c.inputs, (0..9).collect::<Vec<_>>());
+                assert!(c.faces.iter().all(|f| *f == c.inputs));
+            }
+        }
+    }
+
+    #[test]
+    fn only_rate_limited_channels_wake_everything() {
+        assert!(wakes_all(autocraft::NET_CRAFT) && wakes_all(wireless::NET_WIRELESS));
+        assert!(!wakes_all(bus::NET_BUS) && !wakes_all(parts::NET_PART) && !wakes_all(handtools::NET_TOOLS));
+    }
 }

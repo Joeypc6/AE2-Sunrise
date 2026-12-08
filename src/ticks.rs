@@ -125,7 +125,7 @@ pub(crate) const IDLE: u64 = 20;
 /// wakes it), (energy cells don't tick at all: `net::untickable_store`).
 pub(crate) fn schedules(block: &str) -> bool {
     matches!(
-        block,
+        crate::api::hosts::base_of(block),
         "ae2:import_bus"
             | "ae2:export_bus"
             | "ae2:storage_bus"

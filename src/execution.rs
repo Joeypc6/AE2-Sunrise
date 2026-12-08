@@ -63,11 +63,12 @@ pub struct ElapsedTimeTracker {
     elapsed_nanos: u64,
     started: [i64; 2],
     completed: [i64; 2],
+    extra: [i64; 2],
 }
 
 impl Default for ElapsedTimeTracker {
     fn default() -> Self {
-        Self { last_time: Instant::now(), elapsed_nanos: 0, started: [0; 2], completed: [0; 2] }
+        Self { last_time: Instant::now(), elapsed_nanos: 0, started: [0; 2], completed: [0; 2], extra: [0; 2] }
     }
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn type_index(kind: KeyType) -> usize {
     match kind {
         KeyType::Items => 0,
         KeyType::Fluids => 1,
+        _ => 2,
     }
 }
 
@@ -87,31 +89,35 @@ impl ElapsedTimeTracker {
 
     fn decrement_items(&mut self, amount: i64, kind: KeyType) {
         self.update_time();
-        let c = &mut self.completed[type_index(kind)];
-        *c = c.checked_add(amount).unwrap_or(i64::MAX);
+        let idx = type_index(kind);
+        let c = if idx < 2 { &mut self.completed[idx] } else { &mut self.extra[1] };
+        let delta = if idx < 2 { amount } else { amount / kind.amount_per_unit().max(1) };
+        *c = c.checked_add(delta).unwrap_or(i64::MAX);
     }
 
     fn add_max_items(&mut self, amount: i64, kind: KeyType) {
         self.update_time();
-        let s = &mut self.started[type_index(kind)];
-        *s = s.checked_add(amount).unwrap_or(i64::MAX);
+        let idx = type_index(kind);
+        let s = if idx < 2 { &mut self.started[idx] } else { &mut self.extra[0] };
+        let delta = if idx < 2 { amount } else { amount / kind.amount_per_unit().max(1) };
+        *s = s.checked_add(delta).unwrap_or(i64::MAX);
     }
 
     /// Nanoseconds the job has run; the clock stops once all work is done.
     /// What has been started and completed so far, of every kind.
     pub fn done_so_far(&self) -> i64 {
-        self.started.iter().chain(&self.completed).sum()
+        self.started.iter().chain(&self.completed).chain(&self.extra).sum()
     }
 
     pub fn elapsed_nanos(&self) -> u64 {
-        let all_done = (0..2).all(|i| self.completed[i] >= self.started[i]);
+        let all_done = (0..2).all(|i| self.completed[i] >= self.started[i]) && self.extra[1] >= self.extra[0];
         if all_done { self.elapsed_nanos } else { self.elapsed_nanos + self.last_time.elapsed().as_nanos() as u64 }
     }
 
     /// From 0 to 1.
     pub fn progress(&self) -> f32 {
-        let mut started = 0.0;
-        let mut completed = 0.0;
+        let mut started = self.extra[0] as f64;
+        let mut completed = self.extra[1] as f64;
         for kind in [KeyType::Items, KeyType::Fluids] {
             let per_unit = kind.amount_per_unit() as f64;
             started += self.started[type_index(kind)] as f64 / per_unit;
@@ -960,7 +966,11 @@ pub struct CpuSave {
 
 impl ElapsedTimeTracker {
     pub fn to_vec(&self) -> Vec<i64> {
-        vec![self.elapsed_nanos() as i64, self.started[0], self.started[1], self.completed[0], self.completed[1]]
+        let mut v = vec![self.elapsed_nanos() as i64, self.started[0], self.started[1], self.completed[0], self.completed[1]];
+        if self.extra != [0, 0] {
+            v.extend_from_slice(&self.extra);
+        }
+        v
     }
 }
 
@@ -992,10 +1002,19 @@ impl CraftingCpu {
                 waiting_for.add(k, *n);
             }
             let mut time = ElapsedTimeTracker::default();
-            if let [elapsed, s0, s1, c0, c1] = s.time[..] {
-                time.elapsed_nanos = elapsed as u64;
-                time.started = [s0, s1];
-                time.completed = [c0, c1];
+            match s.time[..] {
+                [elapsed, s0, s1, c0, c1] => {
+                    time.elapsed_nanos = elapsed as u64;
+                    time.started = [s0, s1];
+                    time.completed = [c0, c1];
+                }
+                [elapsed, s0, s1, c0, c1, es, ec] => {
+                    time.elapsed_nanos = elapsed as u64;
+                    time.started = [s0, s1];
+                    time.completed = [c0, c1];
+                    time.extra = [es, ec];
+                }
+                _ => {}
             }
             self.job = Some(CraftingJob {
                 craft_id: s.craft_id,
@@ -1008,5 +1027,40 @@ impl CraftingCpu {
                 player: s.player,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tracker_save_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_tracker_saves_five_entries_and_restores_seven() {
+        let mut t = ElapsedTimeTracker::default();
+        t.add_max_items(10, KeyType::Items);
+        t.decrement_items(4, KeyType::Items);
+        t.add_max_items(2000, KeyType::Fluids);
+        let v = t.to_vec();
+        assert_eq!(v.len(), 5);
+        assert_eq!(&v[1..], &[10, 2000, 4, 0]);
+
+        let mut cpu = CraftingCpu::new(1024, 0);
+        let save = CpuSave {
+            job: Some(JobSave {
+                craft_id: 1,
+                final_output: GenericStack { what: AeKey::item("minecraft:stone", "", 0, 0), amount: 1 },
+                remaining_amount: 1,
+                has_requester: false,
+                player: None,
+                waiting_for: Vec::new(),
+                tasks: Vec::new(),
+                time: vec![123, 10, 2000, 4, 500, 7, 3],
+            }),
+            inventory: Vec::new(),
+        };
+        cpu.restore_state(save, &mut |_| None);
+        let restored = cpu.job().unwrap().time.to_vec();
+        assert_eq!(restored.len(), 7);
+        assert_eq!(&restored[1..], &[10, 2000, 4, 500, 7, 3]);
     }
 }

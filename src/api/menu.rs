@@ -1,0 +1,265 @@
+//! Menu and screen helpers (lane s0-seam-hosts; docs/addon-api.md, seam 6).
+//!
+//! What an addon's own AE-style screen needs to look and act like AE2's: keys drawn and named as AE2 draws them
+//! (any key type), slot amounts in AE2's small font, AE2's side panel and state buttons, and, on the server, AE2's
+//! slot rules and screens opened onto the addon's own hosts. A host registered with its own menu
+//! (`hosts::register_host` with `with_menu`) gets AE2's server side for that menu: its button ids (below) and quick
+//! moves act as on AE2's host.
+//!
+//! Mirrors: `appeng.client.gui.AEBaseScreen` (drawing helpers), `appeng.client.gui.me.common.StackSizeRenderer`,
+//! `appeng.api.client.AEKeyRendering.drawInGui` / `getDisplayName`, `appeng.client.gui.widgets.UpgradesPanel`,
+//! `appeng.client.gui.widgets.SettingToggleButton`, `appeng.menu.slot.AppEngSlot` / `RestrictedInputSlot`
+//! (mayPlace, getMaxStackSize), `appeng.menu.MenuOpener.open`.
+
+use super::AeKey;
+use mod_api::{ClientHost, DrawContext, ItemStack, ScreenView, ServerHost};
+use std::sync::{LazyLock, RwLock};
+
+/// The version every addon payload registrar declares, the same as AE2's own.
+pub use crate::PROTOCOL;
+
+/// Whether `player` is within AE2's per-second budget of screen messages; each call counts one.
+pub fn rate_ok(player: u128) -> bool {
+    crate::storage::rate_ok(player)
+}
+
+/// A provider's buttons (PatternProviderScreen's toolbar), as AE2's own screen sends them.
+pub const PROVIDER_BLOCKING: i32 = crate::autocraft::PP_BLOCKING;
+pub const PROVIDER_LOCK: i32 = crate::autocraft::PP_LOCK;
+pub const PROVIDER_SHOW_IN_ACCESS_TERMINAL: i32 = crate::autocraft::PP_PAT_SHOW;
+/// The priority buttons: `PROVIDER_PRIORITY + i` for the i-th of AE2's eight.
+pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
+
+/// A config cell's click on an interface (or bus) screen, as AE2's own screen sends it:
+/// `CONFIG_CELL | cell << 3 | action` (action 0 left, 1 right, 2 wheel up, 3 wheel down).
+pub const CONFIG_CELL: i32 = crate::parts::GHOST;
+/// An interface's fuzzy-mode toggle (the left toolbar's button with a Fuzzy Card installed).
+pub const INTERFACE_FUZZY: i32 = crate::parts::BTN_FUZZY;
+
+/// The open host screen's config cell `cell` as the server last streamed it (`ae2:part`): its key and amount.
+/// None when it is empty or no host screen is open. Client side.
+pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
+    crate::part_screens::client_ghost(cell)
+}
+
+/// Asks the server to open the priority screen for the open host's screen (the priority tab). Client side.
+pub fn open_priority() {
+    crate::craft_screens::send("subopen priority".to_owned());
+}
+
+/// Asks the server to open the set-stock-amount screen for config cell `cell` of the open interface's screen
+/// (InterfaceMenu.openSetAmountMenu). Client side.
+pub fn open_set_amount(cell: usize) {
+    crate::craft_screens::send(format!("subopen stock {cell}"));
+}
+
+/// `key`'s name as the lang has it (items, fluids, a registered type's).
+pub fn key_name(host: &dyn ClientHost, key: &AeKey) -> String {
+    crate::screens::key_name(host, key)
+}
+
+/// Draws `key`'s 16×16 icon at `at`, with `label` (an amount) in AE2's slot font.
+pub fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, at: [f32; 2], label: Option<&str>) {
+    crate::craft_screens::draw_key(host, d, key, at, label);
+}
+
+/// StackSizeRenderer: `text` in a slot's lower right corner at `at` (the slot's top left), small or large font as the
+/// client's setting.
+pub fn slot_amount(d: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
+    crate::craft_screens::slot_amount(d, text, at);
+}
+
+/// `text` cut with an ellipsis to fit `width`.
+pub fn fit_text(d: &dyn DrawContext, text: &str, width: f32) -> String {
+    crate::screens::fit_text(d, text, width)
+}
+
+/// The lang's text for `key`, or `fallback`.
+pub fn translate(host: &dyn ClientHost, key: &str, fallback: &str) -> String {
+    crate::screens::tr(host, key, fallback)
+}
+
+/// AE2's panel beside a screen of `width` for `slots` upgrade slots (UpgradesPanel), at the screen's origin `o`.
+pub fn side_panel(d: &mut dyn DrawContext, o: [f32; 2], width: f32, slots: usize) {
+    crate::screens::side_panel(d, o, width, slots);
+}
+
+/// A SettingToggleButton at `at` (from the origin `o`) showing the states.png icon at `icon`.
+pub fn state_button(d: &mut dyn DrawContext, o: [f32; 2], at: [f32; 2], icon: [f32; 2]) {
+    crate::screens::state_button(d, o, at, icon);
+}
+
+/// AppEngSlot.mayPlace / getMaxStackSize for `stack` in `slot` of an AE2 menu or a registered host's menu: whether it
+/// may go there, and the most that may.
+pub fn slot_accepts(menu: &str, slot: usize, stack: &ItemStack) -> (bool, u32) {
+    let mut may_place = true;
+    let mut max_stack = 64;
+    crate::storage::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    crate::parts::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    crate::autocraft::slot_rules(menu, slot, stack, &mut may_place, &mut max_stack);
+    (may_place, max_stack)
+}
+
+/// MenuOpener.open: opens the screen of the AE2 host (or registered variant) at `pos` in the host's level for
+/// `player`; false when there is none or the player can't open it.
+pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos) -> bool {
+    let Some(level) = host.level(host.dimension()) else { return false };
+    let block = crate::net::block_id(&*host, level, pos);
+    crate::devices::open_block_menu(host, player, pos, &block, false, false)
+}
+
+// ---- Hook (s0-seam-hooks puts the calls in)
+
+/// The AE2 menu a registered host's own menu stands in for, and its pattern or config slots (autocraft::slot_rules,
+/// parts' slot rules); None for any menu not registered.
+#[allow(dead_code)] // Called once s0-seam-hooks lands.
+pub(crate) fn menu_base(menu: &str) -> Option<(&'static str, usize)> {
+    super::hosts::menu_base_of(menu)
+}
+
+pub type ScreenKeyFn = fn(&mut dyn ClientHost, &ScreenView<'_>, &str) -> bool;
+pub type ScreenCharFn = fn(&mut dyn ClientHost, &ScreenView<'_>, char) -> bool;
+pub type ScreenTickFn = fn(&mut dyn ClientHost);
+
+struct ScreenInputEntry {
+    menu: &'static str,
+    on_key: ScreenKeyFn,
+    on_char: ScreenCharFn,
+    on_tick: Option<ScreenTickFn>,
+}
+
+static SCREEN_INPUT_HANDLERS: LazyLock<RwLock<Vec<ScreenInputEntry>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
+pub fn register_screen_input(
+    menu: &'static str,
+    on_key: ScreenKeyFn,
+    on_char: ScreenCharFn,
+    on_tick: Option<ScreenTickFn>,
+) {
+    let mut g = SCREEN_INPUT_HANDLERS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|e| e.menu == menu) {
+        g.push(ScreenInputEntry { menu, on_key, on_char, on_tick });
+    }
+}
+
+pub(crate) fn dispatch_screen_key(host: &mut dyn ClientHost, screen: &ScreenView<'_>, key: &str) -> bool {
+    let Some(menu) = screen.menu else { return false };
+    let handler = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().find(|e| e.menu == menu).map(|e| e.on_key)
+    };
+    handler.is_some_and(|f| f(host, screen, key))
+}
+
+pub(crate) fn dispatch_screen_char(host: &mut dyn ClientHost, screen: &ScreenView<'_>, ch: char) -> bool {
+    let Some(menu) = screen.menu else { return false };
+    let handler = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().find(|e| e.menu == menu).map(|e| e.on_char)
+    };
+    handler.is_some_and(|f| f(host, screen, ch))
+}
+
+pub(crate) fn dispatch_screen_tick(host: &mut dyn ClientHost) {
+    let handlers: Vec<ScreenTickFn> = {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        g.iter().filter_map(|e| e.on_tick).collect()
+    };
+    for f in handlers {
+        f(host);
+    }
+}
+
+/// Called on the server for every player every tick (`player_tick_post`); the addon checks its own sessions.
+pub type ServerTickFn = fn(&mut dyn ServerHost, u128);
+
+static SERVER_TICKS: RwLock<Vec<ServerTickFn>> = RwLock::new(Vec::new());
+
+/// Registering the same function twice keeps one.
+pub fn register_server_tick(f: ServerTickFn) {
+    let mut g = SERVER_TICKS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|h| *h as usize == f as usize) {
+        g.push(f);
+    }
+}
+
+pub(crate) fn dispatch_server_tick(host: &mut dyn ServerHost, player: u128) {
+    let handlers = SERVER_TICKS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    for f in handlers {
+        f(host, player);
+    }
+}
+
+/// The mouse wheel over a screen of `menu` (vertical delta); true: taken.
+pub type ScreenScrollFn = fn(&mut dyn ClientHost, &ScreenView<'_>, f64) -> bool;
+
+static SCREEN_SCROLL_HANDLERS: RwLock<Vec<(&'static str, ScreenScrollFn)>> = RwLock::new(Vec::new());
+
+/// First registration for a menu wins, as `register_screen_input`.
+pub fn register_screen_scroll(menu: &'static str, f: ScreenScrollFn) {
+    let mut g = SCREEN_SCROLL_HANDLERS.write().unwrap_or_else(|e| e.into_inner());
+    if !g.iter().any(|(m, _)| *m == menu) {
+        g.push((menu, f));
+    }
+}
+
+fn scroll_handler(menu: &str) -> Option<ScreenScrollFn> {
+    SCREEN_SCROLL_HANDLERS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(m, _)| *m == menu).map(|(_, f)| *f)
+}
+
+pub(crate) fn dispatch_screen_scroll(host: &mut dyn ClientHost, screen: &ScreenView<'_>, dy: f64) -> bool {
+    screen.menu.and_then(scroll_handler).is_some_and(|f| f(host, screen, dy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_registry_and_button_consts() {
+        assert_eq!(menu_base("unreg:menu"), None);
+        assert_eq!(menu_base("ae2:pattern_provider"), None);
+        assert_eq!(PROVIDER_BLOCKING, crate::autocraft::PP_BLOCKING);
+        assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
+        assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
+        assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+    }
+
+    #[test]
+    fn interface_button_golden_values() {
+        assert_eq!(CONFIG_CELL, 1 << 20);
+        assert_eq!(INTERFACE_FUZZY, 4);
+    }
+
+    #[test]
+    fn screen_input_empty_registry_is_noop() {
+        let g = SCREEN_INPUT_HANDLERS.read().unwrap_or_else(|e| e.into_inner());
+        assert!(g.iter().all(|e| e.menu != "unreg:menu"));
+    }
+
+    #[test]
+    fn server_tick_registered_twice_is_kept_once() {
+        fn tick(_: &mut dyn ServerHost, _: u128) {}
+        let count = || SERVER_TICKS.read().unwrap().iter().filter(|h| **h as usize == tick as ServerTickFn as usize).count();
+        assert_eq!(count(), 0);
+        register_server_tick(tick);
+        register_server_tick(tick);
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn screen_scroll_first_registration_wins() {
+        fn first(_: &mut dyn ClientHost, _: &ScreenView<'_>, _: f64) -> bool {
+            true
+        }
+        fn second(_: &mut dyn ClientHost, _: &ScreenView<'_>, _: f64) -> bool {
+            false
+        }
+        assert!(scroll_handler("tmenu:scroll").is_none());
+        register_screen_scroll("tmenu:scroll", first);
+        register_screen_scroll("tmenu:scroll", second);
+        assert_eq!(scroll_handler("tmenu:scroll").map(|f| f as usize), Some(first as ScreenScrollFn as usize));
+        assert!(scroll_handler("ae2:terminal").is_none());
+    }
+}

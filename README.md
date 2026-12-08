@@ -1,20 +1,41 @@
-# Applied Energistics 2 for Sunrise (Early Access)
+# Applied Energistics 2 + Addons for Sunrise (Early Access)
 
 <p align="center"><img src="icon.png" alt="Applied Energistics 2" width="128"></p>
 
-Applied Energistics 2 (TeamAppliedEnergistics, LGPL-3.0; textures, models, sounds and guide CC BY-NC-SA 3.0; see
-`LICENSE`, `NOTICE`) as a native mod on Sunrise's mod API. The Rust code is a rewrite; no Java code runs.
+Fork of [Joeypc6/AE2-Sunrise](https://github.com/Joeypc6/AE2-Sunrise) adding public addon seams (`ae2::api`) and
+in-fork Sunrise ports of Applied Energistics 2 addons, built as a single native `.smod` on Sunrise's mod API. The Rust
+code is a rewrite; no Java code runs.
 
-**Early Access:** most of AE2 works as in Java (see [PARITY.md](PARITY.md): 91% of 434 audited features), but it is
-a large mod on a young modding API. Expect rough edges, and report what you find in this repository's issues.
+Applied Energistics 2 is by TeamAppliedEnergistics (LGPL-3.0; textures, models, sounds and guide CC BY-NC-SA 3.0),
+ported to Sunrise by Joeypc6. Bundled addon credits and licences (AlmostReliable, GlodBlock & Sea_Kerman, pedroksl &
+Jm3, ramidzkh / Applied Energistics) are listed in [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), and [`LICENSES/`](LICENSES/).
 
-- **Mod id** `ae2`, **version** 15.4.16.
+**Early Access:** **98% parity** with Java AE2 15.4.12 (see [PARITY.md](PARITY.md): 428 of 435 audited rows `Same` —
+365/365 registration rows `Same`, 63/70 behaviour rows `Same`, 4 deliberate differences, 2 engine-blocked, **0 missing**,
+1 untested). It is still a large mod on a young modding API — expect rough edges, and report what you find in this
+repository's issues.
+
+- **Mod id** `ae2`, **version** 15.4.16 (also owns addon namespaces `merequester`, `extendedae`, `advanced_ae`, `appmek`).
 - **Game build:** pinned to Sunrise Dev 2026-12-02, game commit `814d486a73389a36d02a4e5b1e04e43edd13a439`,
   Minecraft 26.3. The launcher compiles the mod from this source against that build; a newer build needs a repinned
   release.
 - **Native code is not sandboxed:** the launcher asks you to trust it before building it.
 - **Optional:** built-in `jei` (AE2's recipe categories and the terminal's recipe transfer), `jade` (network and part details),
-  `guideme` (the W guide). AE2 works without them.
+  `guideme` (the W guide), `machine_work` (crafting ETA machine pace). AE2 works without them.
+
+## Addon Seams & Bundled Addons
+
+Public addon seams live in [`src/api/`](src/api/mod.rs) and are specified in [`docs/addon-api.md`](docs/addon-api.md)
+(network storage, crafting requests, grid devices, open `KeyType` registry, host/menu registration). Addon modules live
+under [`src/addons/`](src/addons/mod.rs) and are enabled via `RELEASED` in `src/addons/mod.rs` as each slice passes
+in-game verification and review.
+
+| Addon | Namespace | Upstream | Status on `main` | Docs & Parity |
+|---|---|---|---|---|
+| **ME Requester** | `merequester` | AlmostReliable (`1.20.1-forge`, LGPL-3.0-only) | **Enabled (Slices 1 & 2)** — ME Requester block, stock check & autocrafting loop, scrollable UI, ME Requester Terminal (part & cable bus, search, remote edits, GuideME pages; `mr2-ingame` 52/0/3) | [README](docs/addons/merequester/README.md) · [PARITY](docs/addons/merequester/PARITY.md) |
+| **ExtendedAE** | `extendedae` | GlodBlock / Sea_Kerman (`1.20.1-forge`, LGPL-3.0) | **Enabled (Slice 1)** — 36-slot Extended Pattern Provider, 36-slot 2-page Extended Interface, 8× Extended Import/Export Buses (`eae1-ingame` 67/0/3) | [README](docs/addons/extendedae/README.md) · [PARITY](docs/addons/extendedae/PARITY.md) |
+| **AdvancedAE** | `advanced_ae` | pedroksl / Jm3 (`forge/1.20.1`, LGPL-3.0) | Planned | — |
+| **Applied Mekanistics** | `appmek` | ramidzkh / Applied Energistics (`dev/1.20.1`, LGPL-3.0-or-later + CC BY-NC-SA 3.0 assets) | Planned (gated on a public Sunrise Mekanism port) | — |
 
 ## Screenshots
 
@@ -47,18 +68,20 @@ a large mod on a young modding API. Expect rough edges, and report what you find
 
 ## Not yet as in Java AE2
 
-The full list, feature by feature, is in [PARITY.md](PARITY.md).
+The full list, feature by feature, is in [PARITY.md](PARITY.md) (recent parity work on this fork added the gated
+worker-thread crafting planner + `craftingSimulatedExtraction`, cut 73,003 block states / −64.6%, moved all 68 matter
+cannon ammo recipes into data packs, fixed 15 dedicated-server multiplayer sync issues, and verified 63/70 behaviour
+rows in-game).
 
-- About 900 helper blocks (`ae2:hz_*`) stay registered so that worlds saved before the single cable block still
-  load; they add block states and loading time, and show in `/setblock` suggestions.
+- Legacy helper blocks (`ae2:hz_*`) stay registered so worlds saved before the single cable block still load (trimmed
+  from 113,087 to 40,084 total block states; full removal waits on a Sunrise block-id alias/remap API).
 - When its owner is online, a formation plane places as AE2's default fake player instead of as its owner.
-- The matter cannon's default ammo is built in: a data pack can add ammo but can't remove a default entry.
 - 27 of the 120 guide pages are missing their box, line and diamond annotations.
+- Developer test plots port 5 of Java's 63 plots.
+- Quartz fixture client sparks do not yet appear in-game.
 - On Sunrise Dev 814d486, builds have no JEI integration
   ([sunrise#8081](https://github.com/sunrise-org/sunrise/issues/8081)); JEI's transformation, entropy, certus growth
   and condenser pages don't follow data packs.
-- A crafting plan is worked out in one go (`craftingCalculationTimePerTick` has no effect), and
-  `craftingSimulatedExtraction` has no effect.
 - Spatial storage moves a region over a few ticks rather than one, and a plot's entities move only once the spatial
   dimension is active ([sunrise#6121](https://github.com/sunrise-org/sunrise/issues/6121)).
 

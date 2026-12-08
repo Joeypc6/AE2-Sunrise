@@ -46,9 +46,17 @@ pub(crate) struct PartClient {
 
 static CLIENT: Mutex<Option<PartClient>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn with_client<R>(f: impl FnOnce(&mut PartClient) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(PartClient::default))
+}
+
+pub(crate) fn client_ghost(i: usize) -> Option<(AeKey, i64)> {
+    with_client(|c| c.ghosts.get(i).cloned().flatten().map(|(k, n, _)| (k, n)))
 }
 
 // ---- Layouts
@@ -230,8 +238,15 @@ fn draw_slot(d: &mut dyn DrawContext, x: f32, y: f32) {
 
 fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, stack: Option<&ItemStack>, at: [f32; 2], amount: Option<i64>) {
     let label = amount.map(|n| key.format_amount(n, AmountFormat::SlotLargeFont));
+    if crate::api::keys::draw(host, d, key, at) {
+        if let Some(l) = label {
+            let w = d.text_width(&l);
+            d.text(&l, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);
+        }
+        return;
+    }
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), at, 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), at, 16.0);
         if let Some(l) = label {
             let w = d.text_width(&l);
             d.text(&l, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);
@@ -601,4 +616,22 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
         }
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_ghost_reads_streamed_cells() {
+        client_forget();
+        assert_eq!(client_ghost(0), None);
+        let key = AeKey::item("minecraft:stick", "", 0, 0);
+        let msg = format!("#part extendedae:ex_interface\ng 20 64 {}", crate::cells::key_to_string(&key));
+        assert!(from_server(NET_PART, msg.as_bytes()));
+        assert_eq!(client_ghost(20), Some((key, 64)));
+        assert_eq!(client_ghost(19), None);
+        assert_eq!(client_ghost(99), None);
+        client_forget();
+    }
 }

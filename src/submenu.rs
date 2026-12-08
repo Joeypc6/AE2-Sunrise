@@ -109,7 +109,7 @@ impl MenuHost {
             (MenuHost::Item { .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => true,
             (MenuHost::Block { block, chest_term, .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => !chest_term && crate::storage::is_terminal(block),
             (MenuHost::Block { block, chest_term: false, .. }, PRIORITY) => crate::priority::has_priority(block) || crate::autocraft::is_provider(block),
-            (MenuHost::Block { block, .. }, SET_STOCK) => matches!(block.as_str(), "ae2:interface" | "ae2:cable_interface"),
+            (MenuHost::Block { block, .. }, SET_STOCK) => matches!(crate::api::hosts::base_of(block), "ae2:interface" | "ae2:cable_interface"),
             _ => false,
         }
     }
@@ -292,6 +292,8 @@ struct Sub {
     queue: Vec<(AeKey, i64)>,
     /// CraftConfirmMenu.planJob, run once the menu is installed (its plan is sent to its screen).
     plan_due: bool,
+    /// CraftConfirmMenu's calculation is in flight (the screen shows Calculating until its plan or error is sent).
+    calculating: bool,
     /// SetStockAmountMenu's config slot.
     slot: usize,
     /// CraftConfirmMenu.autoStart (Shift on CraftAmountScreen's Next): start the plan once it is made, if it can run.
@@ -315,6 +317,7 @@ impl Sub {
             amount: 0,
             queue: Vec::new(),
             plan_due: false,
+            calculating: false,
             slot: 0,
             auto_start: false,
             strategy: CalculationStrategy::ReportMissingItems,
@@ -356,6 +359,7 @@ pub(crate) fn forget_all() {
 
 pub(crate) fn logged_out(player: u128) {
     with(|m| m.remove(&player));
+    crate::autocraft::drop_plan(player);
 }
 
 /// Whether the player has a sub-menu open (or opening): its host is the one they had open.
@@ -546,17 +550,31 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
     }
 }
 
-/// CraftConfirmMenu.broadcastChanges: the plan made once the menu is open (planJob; started at once with autoStart
-/// when it can run), and the CPU list kept up to date with the selection's fields sent as they change (the cycler's
-/// detectAndSendChanges, @GuiSync).
+/// CraftConfirmMenu.broadcastChanges: the plan begun once the menu is open (planJob) and sent when its calculation is
+/// done (started at once with autoStart when it can run), and the CPU list kept up to date with the selection's fields
+/// sent as they change (the cycler's detectAndSendChanges, @GuiSync).
 fn confirm_tick(host: &mut dyn ServerHost, player: u128, s: &Sub) {
+    let mut calculating = s.calculating;
+    let mut reply = None;
     if s.plan_due
         && let Some(key) = s.key.clone()
     {
         update(player, |x| x.plan_due = false);
-        // planJob: the result before it is gone (a failed plan leaves none to start).
+        // planJob: an earlier job cancelled, its result gone (a failed plan leaves none to start).
         crate::autocraft::drop_plan(player);
-        let reply = crate::autocraft::plan_for(host, player, &key, s.amount, s.strategy).unwrap_or_else(|e| format!("#error other {e}"));
+        match crate::autocraft::begin_plan(host, player, &key, s.amount, s.strategy) {
+            Ok(()) => calculating = true,
+            Err(e) => reply = Some(format!("#error other {e}")),
+        }
+    }
+    if calculating
+        && let Some(result) = crate::autocraft::poll_plan(player)
+    {
+        calculating = false;
+        reply = Some(result.unwrap_or_else(|e| format!("#error other {e}")));
+    }
+    update(player, |x| x.calculating = calculating);
+    if let Some(reply) = reply {
         debug(&format!("submenu: plan x{}: {}", s.amount, reply.lines().next().unwrap_or("")));
         let refused = if s.auto_start && crate::autocraft::plan_state(player).is_some_and(|(simulation, _)| !simulation) {
             update(player, |x| x.auto_start = false);
@@ -674,10 +692,11 @@ pub(crate) fn open_message<'a>(host: &mut dyn ServerHost, player: u128, words: &
             open(host, player, Sub::new(PRIORITY, h), Body::Priority { value });
         }
         Some("stock") if h.takes(SET_STOCK) => {
-            let MenuHost::Block { pos, .. } = &h else { return };
-            let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < 9) else { return };
+            let MenuHost::Block { pos, block, .. } = &h else { return };
+            let n = crate::api::hosts::interface_slots(block);
+            let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < n) else { return };
             let Some(nbt) = here(&*host).and_then(|l| crate::bus::nbt_at(&*host, l, *pos)) else { return };
-            let Some((key, amount)) = crate::parts::ghosts(&nbt, 9).into_iter().nth(slot).flatten() else { return };
+            let Some((key, amount)) = crate::parts::ghosts(&nbt, n).into_iter().nth(slot).flatten() else { return };
             let max = stock_max(&*host, &key);
             let mut sub = Sub::new(SET_STOCK, h);
             sub.key = Some(key.clone());
@@ -758,8 +777,8 @@ pub(crate) fn message<'a>(host: &mut dyn ServerHost, player: u128, words: &mut i
         }
         // SetStockAmountMenu.confirm: the slot's amount (none at 0), then back to the interface.
         (SET_STOCK, Some("set")) => {
-            if let (Some(n), Some(key), MenuHost::Block { pos, .. }) = (number, s.key.as_ref(), &s.host) {
-                set_stock(host, *pos, s.slot, key, n);
+            if let (Some(n), Some(key), MenuHost::Block { pos, block, .. }) = (number, s.key.as_ref(), &s.host) {
+                set_stock(host, *pos, block, s.slot, key, n);
             }
             return_to_main(host, player);
         }
@@ -813,19 +832,27 @@ fn set_priority(host: &mut dyn ServerHost, pos: Pos, block: &str, value: i64) {
 
 /// SetStockAmountMenu.confirm: only while the slot still holds that key (the config may have changed), at most what
 /// the slot holds, emptied at 0.
-fn set_stock(host: &mut dyn ServerHost, pos: Pos, slot: usize, key: &AeKey, amount: i64) {
+fn set_stock(host: &mut dyn ServerHost, pos: Pos, block: &str, slot: usize, key: &AeKey, amount: i64) {
     let Some(level) = here(&*host) else { return };
     let Some(mut nbt) = crate::bus::nbt_at(&*host, level, pos) else { return };
-    let mut cells = crate::parts::ghosts(&nbt, 9);
-    if cells.get(slot).and_then(|c| c.as_ref()).map(|c| &c.0) != Some(key) {
+    let count = crate::api::hosts::interface_slots(block);
+    let amount = amount.min(stock_max(&*host, key));
+    if !apply_stock_edit(&mut nbt, count, slot, key, amount) {
         return;
     }
-    let amount = amount.min(stock_max(&*host, key));
-    cells[slot] = (amount > 0).then(|| (key.clone(), amount));
-    crate::parts::set_ghosts(&mut nbt, &cells);
     if !crate::bus::set_nbt_at(host, level, pos, nbt) {
         debug(&format!("submenu: stock of slot {slot} at {pos:?} not written"));
     }
+}
+
+fn apply_stock_edit(nbt: &mut Compound, count: usize, slot: usize, key: &AeKey, amount: i64) -> bool {
+    let mut cells = crate::parts::ghosts(nbt, count);
+    if cells.get(slot).and_then(|c| c.as_ref()).map(|c| &c.0) != Some(key) {
+        return false;
+    }
+    cells[slot] = (amount > 0).then(|| (key.clone(), amount));
+    crate::parts::set_ghosts(nbt, &cells);
+    true
 }
 
 /// The sub-menus' Part: their removal and still-valid check (their host's checks are `player_tick`'s).
@@ -1215,5 +1242,26 @@ mod tests {
     fn sub_menu_types() {
         assert!(MENUS.iter().all(|m| is_sub_menu(m)));
         assert!(!is_sub_menu("ae2:terminal") && !is_sub_menu("ae2:wireless_terminal"));
+    }
+
+    #[test]
+    fn stock_edit_preserves_extended_interface_cells() {
+        let cobble = item("minecraft:cobblestone");
+        let dirt = item("minecraft:dirt");
+        let mut cells = vec![None; 36];
+        cells[0] = Some((cobble.clone(), 16));
+        cells[35] = Some((dirt.clone(), 32));
+        let mut nbt = Compound::new();
+        crate::parts::set_ghosts(&mut nbt, &cells);
+
+        assert!(apply_stock_edit(&mut nbt, 36, 35, &dirt, 64));
+        let after = crate::parts::ghosts(&nbt, 36);
+        assert_eq!(after[0], Some((cobble.clone(), 16)));
+        assert_eq!(after[35], Some((dirt.clone(), 64)));
+
+        assert!(apply_stock_edit(&mut nbt, 36, 0, &cobble, 48));
+        let after = crate::parts::ghosts(&nbt, 36);
+        assert_eq!(after[0], Some((cobble, 48)));
+        assert_eq!(after[35], Some((dirt, 64)));
     }
 }

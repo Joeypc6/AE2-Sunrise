@@ -164,7 +164,8 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
     let mut pin = HashSet::new();
     for (p, b) in &list {
         let hidden = crate::bus::nbt_at(&*host, level, *p).is_some_and(|n| nbt_i64(&n, "pat_hide") != 0);
-        let slots: Vec<Option<ItemStack>> = (0..SLOTS).map(|i| crate::bus::item_slot(&*host, level, *p, i)).collect();
+        let n_slots = crate::api::hosts::provider_slots(b);
+        let slots: Vec<Option<ItemStack>> = (0..n_slots).map(|i| crate::bus::item_slot(&*host, level, *p, i)).collect();
         let full = slots.iter().all(Option::is_some);
         if !shown(mode, hidden, full, pinned.contains(p)) {
             continue;
@@ -175,7 +176,7 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
         if sent.len() >= MAX_PROVIDERS || out.len() > 28_000 {
             break;
         }
-        let own = if b == "ae2:cable_pattern_provider" { "ae2:cable_pattern_provider" } else { "ae2:pattern_provider" };
+        let own = if crate::api::hosts::base_of(b) == "ae2:cable_pattern_provider" { "ae2:cable_pattern_provider" } else { "ae2:pattern_provider" };
         let group = group_word(own, &machines(host, level, *p, b));
         out.push_str(&format!("#p {group} {}\n", sort_value(*p)));
         for st in slots {
@@ -209,14 +210,12 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
     }
     let n = id - PAT_SLOT;
     let (index, slot, action) = ((n >> 6) as usize, ((n >> 2) & 15) as usize, n & 3);
-    if slot >= SLOTS {
-        return;
-    }
     let Some(at) = with_server(|s| s.sent.get(&player).and_then(|l| l.get(index).copied())) else { return };
     let Some(level) = here(&*host) else { return };
     let dim = host.dimension();
     let Some((term, _, _)) = crate::storage::viewer_for_button(&*host, player) else { return };
-    if !is_provider(&crate::net::block_id(&*host, level, at)) || online_grid(dim, at).is_none() || online_grid(dim, at) != online_grid(dim, term) {
+    let block = crate::net::block_id(&*host, level, at);
+    if !is_provider(&block) || slot >= crate::api::hosts::provider_slots(&block) || online_grid(dim, at).is_none() || online_grid(dim, at) != online_grid(dim, term) {
         return;
     }
     if action == ACT_SHIFT {
@@ -336,6 +335,10 @@ struct Client {
 }
 
 static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 fn with<R>(f: impl FnOnce(&mut Client) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());

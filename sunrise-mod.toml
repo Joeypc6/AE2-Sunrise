@@ -2,10 +2,12 @@ id = "ae2"
 name = "Applied Energistics 2"
 version = "15.4.16"
 description = "A matter-energy storage network: cables, drives and cells, terminals, buses, autocrafting, P2P tunnels and spatial storage. A port of Applied Energistics 2 (TeamAppliedEnergistics, LGPL-3.0) to Sunrise's mod API."
-authors = ["Sunrise port: Joeypc6", "TeamAppliedEnergistics"]
+authors = ["Sunrise port: Joeypc6", "nugwa628", "TeamAppliedEnergistics"]
 api = "0.2"
 side = "both"
 capabilities = ["registries"]
+# The in-fork addons' namespaces (src/addons), so their ids match the upstream mods'.
+namespaces = ["merequester", "extendedae", "advanced_ae", "appmek"]
 license = "LGPL-3.0-or-later AND CC-BY-NC-SA-3.0 AND CC0-1.0 AND CC-BY-4.0"
 license_url = "https://github.com/Joeypc6/AE2-Sunrise/blob/main/NOTICE"
 credits = "Sunrise port by Joeypc6, based on Applied Energistics 2 by TeamAppliedEnergistics (AlgorithmX2 et al.; textures and models by Ridanisaurus Rid and AlgorithmX2 et al.)."
