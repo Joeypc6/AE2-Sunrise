@@ -271,6 +271,11 @@ pub(crate) fn is_crafting(block: &str) -> bool {
         || crate::api::hosts::cpu_role(block).is_some()
 }
 
+/// The formed assembler matrix a block belongs to, as the last rebuild found it; None for any other block.
+pub(crate) fn matrix_of(_dim: &'static str, _pos: Pos) -> Option<std::sync::Arc<crate::matrix::Matrix>> {
+    None
+}
+
 /// The grid node each block is (AE2's IGridNode flags and idle draw, AE a tick).
 pub(crate) fn node_kind(block: &str) -> NodeKind {
     if let Some((_, dense)) = cable(block) {
@@ -1995,5 +2000,16 @@ mod grid_idle_tests {
         assert_eq!(grid_idle(DIM, a), Some(3.0));
         assert_eq!(grid_idle(DIM, b), Some(3.0));
         with_net(DIM, |n| *n = LevelNet::default());
+    }
+}
+
+#[cfg(test)]
+mod matrix_seam_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_in_a_matrix_with_no_matrix_registered() {
+        assert!(matrix_of("eae3c:seam", [0, 64, 0]).is_none());
+        assert!(crate::api::hosts::matrix_role("ae2:crafting_unit").is_none());
     }
 }

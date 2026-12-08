@@ -5,7 +5,7 @@ use mod_ae2::api::{
     device::{self, DeviceNode},
     hosts::{
         self, CellHandler, CellInventory, CellStatus, ClusterRule, CpuRole, HostKind, HostSpec,
-        PatternExtension,
+        MatrixRole, MatrixRule, PatternExtension,
     },
     keys::{self, KeyBridge, KeyTypeSpec},
     menu, storage,
@@ -155,13 +155,38 @@ impl PatternExtension for ProbePatternExtension {
 static PROBE_GAS_BRIDGE: ProbeGasBridge = ProbeGasBridge;
 static PROBE_CELL_HANDLER: ProbeCellHandler = ProbeCellHandler;
 static BAD_CELL_HANDLER: BadBuiltinCellHandler = BadBuiltinCellHandler;
+struct ProbeMatrixRule;
+
+impl MatrixRule for ProbeMatrixRule {
+    fn owns(&self, block: &str) -> bool {
+        block.starts_with("probe:matrix_")
+    }
+
+    fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+        blocks.len() > 1
+    }
+
+    fn max_edge(&self) -> i32 {
+        7
+    }
+
+    fn pace(&self, speed_cores: usize) -> (usize, u32) {
+        (speed_cores.min(5), 2)
+    }
+
+    fn menu(&self) -> &'static str {
+        "probe:matrix"
+    }
+}
+
+static PROBE_MATRIX_RULE: ProbeMatrixRule = ProbeMatrixRule;
 static PROBE_CLUSTER_RULE: ProbeClusterRule = ProbeClusterRule;
 static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 4));
+    assert_eq!(api::API_VERSION, (1, 5));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -297,6 +322,10 @@ fn probe_seam_hosts_registries_and_signatures() {
     let _rh: fn(&mut dyn Registrar, HostSpec) -> Result<(), ApiError> = hosts::register_host;
     let _rc: fn(&mut dyn Registrar, &'static str, CpuRole) -> Result<(), ApiError> = hosts::register_cpu_block;
     let _bc: fn(&dyn Host, &ItemStack, KeyType, i64, i32, f64) -> Box<dyn CellInventory> = hosts::basic_cell;
+    let _rmb: fn(&mut dyn Registrar, &'static str, MatrixRole, f64) -> Result<(), ApiError> = hosts::register_matrix_block;
+    let _rmr: fn(&mut dyn Registrar, &'static dyn MatrixRule) -> Result<(), ApiError> = hosts::register_matrix_rule;
+    let _ = [MatrixRole::Casing, MatrixRole::Pattern { slots: 36 }, MatrixRole::Crafter { threads: 8 }, MatrixRole::Speed];
+    assert_eq!(PROBE_MATRIX_RULE.pace(9), (5, 2));
 }
 
 #[test]
@@ -331,4 +360,9 @@ fn probe_seam_menu_consts_and_signatures() {
     let _sb: fn(&mut dyn DrawContext, [f32; 2], [f32; 2], [f32; 2]) = menu::state_button;
     let _sl: fn(&str, usize, &ItemStack) -> (bool, u32) = menu::slot_accepts;
     let _oh: fn(&mut dyn ServerHost, u128, Pos) -> bool = menu::open_host_screen;
+
+    assert_ne!(menu::MATRIX_CANCEL, menu::MATRIX_SHOW);
+    assert_ne!(menu::MATRIX_CANCEL, menu::matrix_slot_button(0, 0, menu::PatternClick::Pickup));
+    let _mv: fn() -> Option<menu::MatrixView> = menu::client_matrix_view;
+    assert_eq!(menu::client_matrix_view(), None);
 }
