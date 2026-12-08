@@ -1202,6 +1202,11 @@ pub(crate) fn closing() {
     });
 }
 
+/// The open part screen's menu data slots as last drawn; the screens lane fills it.
+pub(crate) fn screen_data() -> Vec<i32> {
+    Vec::new()
+}
+
 /// A message for the server on the next client tick (`ae2:craft`).
 pub(crate) fn send(message: String) {
     with(|c| c.outgoing.push(message));

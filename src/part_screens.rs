@@ -59,6 +59,16 @@ pub(crate) fn client_ghost(i: usize) -> Option<(AeKey, i64)> {
     with_client(|c| c.ghosts.get(i).cloned().flatten().map(|(k, n, _)| (k, n)))
 }
 
+/// A declared setting of the open part as last streamed; the screens lane fills it.
+pub(crate) fn client_setting(_key: &str) -> Option<String> {
+    None
+}
+
+/// Queues a validated `set <key>\n<value>` message for the server on the next client tick.
+pub(crate) fn send_setting(message: String) {
+    with_client(|c| c.outgoing.push(message));
+}
+
 // ---- Layouts
 
 pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
