@@ -908,6 +908,7 @@
     "extendedae:ex_interface",
     "extendedae:ex_pattern_provider",
     "merequester:requester",
-    "merequester:requester_terminal"
+    "merequester:requester_terminal",
+    "extendedae:ex_pattern_access_part"
   ]
 }

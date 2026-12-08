@@ -3,8 +3,11 @@
 use mod_api::{Registrar, RegistrationContext};
 
 pub(crate) mod bus;
+pub(crate) mod infinity;
 pub(crate) mod interface;
+pub(crate) mod pattern_access;
 pub(crate) mod provider;
+pub(crate) mod upgrades;
 
 /// Manifest namespace for ExtendedAE blocks, items, menus, and assets.
 pub const NS: &str = "extendedae";
@@ -53,7 +56,15 @@ fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
     bus::register(r, cx);
 }
 
-fn register_slice2(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    infinity::register(r, cx);
+    pattern_access::register(r, cx);
+    upgrades::register(r, cx);
+}
+
+pub(crate) fn client_forget() {
+    pattern_access::client_forget();
+}
 
 fn register_slice3(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 

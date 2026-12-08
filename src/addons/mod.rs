@@ -35,6 +35,7 @@ pub(crate) fn forget_all() {
 
 pub(crate) fn client_forget() {
     merequester::client_forget();
+    extendedae::client_forget();
 }
 
 #[cfg(test)]
