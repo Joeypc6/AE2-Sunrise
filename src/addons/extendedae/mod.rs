@@ -1,6 +1,10 @@
-//! ExtendedAE (`extendedae`) Sunrise port, built on `crate::api` seams; upstream GlodBlock/ExtendedAE (1.20.1-forge, LGPL-3.0).
+//! ExtendedAE (`extendedae`) Sunrise port, built on `crate::api` seams; upstream GlodBlock/ExtendedAE (upstream mod id `expatternprovider`, 1.20.1-forge, LGPL-3.0).
 
 use mod_api::{Registrar, RegistrationContext};
+
+pub(crate) mod bus;
+pub(crate) mod interface;
+pub(crate) mod provider;
 
 /// Manifest namespace for ExtendedAE blocks, items, menus, and assets.
 pub const NS: &str = "extendedae";
@@ -17,11 +21,8 @@ pub const EX_IMPORT_BUS_PART: &str = "extendedae:ex_import_bus_part";
 /// Part item id for the Extended Export Bus (slice 1).
 pub const EX_EXPORT_BUS_PART: &str = "extendedae:ex_export_bus_part";
 
-/// Cell item id for the Infinity Water Cell (slice 2).
-pub const INFINITY_WATER_CELL: &str = "extendedae:infinity_water_cell";
-
-/// Cell item id for the Infinity Cobblestone Cell (slice 2).
-pub const INFINITY_COBBLESTONE_CELL: &str = "extendedae:infinity_cobblestone_cell";
+/// Cell item id for the Infinity Cell (slice 2): a single item, with its water and cobblestone records kept as NBT on it.
+pub const INFINITY_CELL: &str = "extendedae:infinity_cell";
 
 /// Part item id for the Extended Pattern Access Terminal (slice 2).
 pub const EX_PATTERN_ACCESS_PART: &str = "extendedae:ex_pattern_access_part";
@@ -30,7 +31,7 @@ pub const EX_PATTERN_ACCESS_PART: &str = "extendedae:ex_pattern_access_part";
 #[cfg(test)]
 const SLICE_IDS: [&[&str]; 3] = [
     &[EX_PATTERN_PROVIDER_BLOCK, EX_INTERFACE_BLOCK, EX_IMPORT_BUS_PART, EX_EXPORT_BUS_PART],
-    &[INFINITY_WATER_CELL, INFINITY_COBBLESTONE_CELL, EX_PATTERN_ACCESS_PART],
+    &[INFINITY_CELL, EX_PATTERN_ACCESS_PART],
     &[],
 ];
 
@@ -46,7 +47,11 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_slice3(r, cx);
 }
 
-fn register_slice1(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    provider::register(r, cx);
+    interface::register(r, cx);
+    bus::register(r, cx);
+}
 
 fn register_slice2(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 
@@ -63,8 +68,7 @@ mod tests {
         assert_eq!(id("ex_interface"), EX_INTERFACE_BLOCK);
         assert_eq!(id("ex_import_bus_part"), EX_IMPORT_BUS_PART);
         assert_eq!(id("ex_export_bus_part"), EX_EXPORT_BUS_PART);
-        assert_eq!(id("infinity_water_cell"), INFINITY_WATER_CELL);
-        assert_eq!(id("infinity_cobblestone_cell"), INFINITY_COBBLESTONE_CELL);
+        assert_eq!(id("infinity_cell"), INFINITY_CELL);
         assert_eq!(id("ex_pattern_access_part"), EX_PATTERN_ACCESS_PART);
         assert!(crate::api::api_version().0 >= 1);
     }
