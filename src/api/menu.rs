@@ -214,6 +214,34 @@ pub fn client_pattern_terminal() -> (i64, bool) {
     crate::access_term::client_state()
 }
 
+// ---- The assembler matrix menu (API 1.5; ContainerAssemblerMatrix)
+
+/// The open assembler matrix as the server last streamed it (ContainerAssemblerMatrix): each pattern core's slots
+/// (ordered by position; a core's `group` is its block id), the busy threads over all craft cores, and whether its
+/// cores show in pattern access terminals. Client side.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MatrixView {
+    pub cores: Vec<PatternProviderView>,
+    pub running: usize,
+    pub shown: bool,
+}
+
+/// The open assembler matrix, None before the server sent one. Client side.
+pub fn client_matrix_view() -> Option<MatrixView> {
+    crate::matrix::client_view()
+}
+
+/// A pattern core slot click: core index in `MatrixView::cores`, slot 0..36.
+pub fn matrix_slot_button(core: usize, slot: usize, click: PatternClick) -> i32 {
+    crate::matrix::slot_button(core, slot, click)
+}
+
+/// Stop every craft core's jobs and return their ingredients (the cancel button).
+pub const MATRIX_CANCEL: i32 = crate::matrix::BTN_CANCEL;
+/// Toggle whether the matrix's pattern cores show in pattern access terminals (the pattern_mode button).
+pub const MATRIX_SHOW: i32 = crate::matrix::BTN_SHOW;
+
 /// An encoded pattern's inputs (the first possible of each) and outputs; None for anything else.
 pub fn pattern_io(host: &dyn ClientHost, pattern: &AeKey) -> Option<(Vec<AeKey>, Vec<AeKey>)> {
     crate::access_term::pattern_io(host, pattern)

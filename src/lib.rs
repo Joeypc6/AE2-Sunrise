@@ -71,6 +71,7 @@ mod toolbox;
 // enc: the encoder's panel, the pattern access terminal, JEI's "+" on the crafting terminal.
 mod encoder;
 mod access_term;
+mod matrix;
 mod ct_transfer;
 // jeix: JEI's "+" on the wireless crafting terminal, and the facades JEI lists.
 mod wct_transfer;

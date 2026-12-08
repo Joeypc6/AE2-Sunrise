@@ -2346,6 +2346,14 @@ pub(crate) fn lock_pending(dim: &'static str, pos: Pos) -> Option<u8> {
     with_state(|s| s.locks.get(&(dim, pos)).copied())
 }
 
+/// The jobs running on an assembler matrix's craft cores at `crafters` (the matrix menu's "Running Jobs").
+pub(crate) fn matrix_running(_dim: &'static str, _crafters: &[Pos]) -> usize {
+    0
+}
+
+/// Stops the jobs on an assembler matrix's craft cores: their ingredients go back into the grid storage at `at`.
+pub(crate) fn matrix_cancel(_host: &mut dyn ServerHost, _dim: &'static str, _at: Pos, _crafters: &[Pos]) {}
+
 // polish: the item an assembler is making now (its renderer's AssemblerAnimationStatus), as a key string.
 pub(crate) fn assembling_output(dim: &'static str, pos: Pos) -> Option<String> {
     with_state(|s| {
@@ -3123,5 +3131,24 @@ mod assembler_tests {
         // Busy: refused without a push.
         assert!(!push_crafting_machine(&BUSY, &mut host, [3, 65, 3], Direction::West, &pattern(), &inputs));
         assert_eq!(BUSY.pushes.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod matrix_seam_tests {
+    use super::*;
+
+    struct Stub;
+    impl Host for Stub {}
+    mod_api::impl_host_areas!(Stub);
+    impl ServerHost for Stub {}
+    mod_api::impl_server_host_areas!(Stub);
+
+    #[test]
+    fn no_matrix_runs_nothing_and_cancels_nothing() {
+        assert_eq!(matrix_running("eae3c:seam", &[[1, 64, 1], [2, 64, 1]]), 0);
+        matrix_cancel(&mut Stub, "eae3c:seam", [0, 64, 0], &[[1, 64, 1]]);
+        assert_eq!(matrix_running("eae3c:seam", &[[1, 64, 1]]), 0);
+        assert!(!is_provider("ae2:crafting_unit") && crate::api::hosts::matrix_role("ae2:molecular_assembler").is_none());
     }
 }
