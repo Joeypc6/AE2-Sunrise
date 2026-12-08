@@ -110,6 +110,22 @@ pub fn inject_energy(host: &dyn Host, pos: Pos, ae: f64, mode: Actionable) -> f6
     }
 }
 
+/// AE per FE (AEConfig `PowerRatios`): what one FE that a block's FE face took is worth in AE.
+pub fn ae_per_fe() -> f64 {
+    crate::net::ae_per_fe()
+}
+
+/// AEConfig `PowerRatios.UsageMultiplier` (PowerMultiplier.CONFIG): every AE a machine asks for is multiplied by it.
+pub fn power_usage_multiplier() -> f64 {
+    crate::config::config().power_usage_multiplier
+}
+
+/// IEnergyService.getIdlePowerUsage: the AE a tick the grid of `pos` draws idle (nodes and channels), its parts in
+/// other levels included, as of the last rebuild. None off a grid.
+pub fn idle_power(host: &dyn Host, pos: Pos) -> Option<f64> {
+    crate::net::grid_idle(host.dimension(), pos)
+}
+
 /// AEItemKey.of: the key of an item stack (its id, damage, and other components).
 pub fn key_of_stack(host: &dyn Host, stack: &ItemStack) -> AeKey {
     crate::cells::key_of(host, stack)
@@ -133,6 +149,12 @@ pub fn key_from_string(s: &str) -> Option<AeKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_ratios_are_aes_defaults() {
+        assert_eq!(ae_per_fe(), 2.0);
+        assert_eq!(power_usage_multiplier(), 1.0);
+    }
 
     #[test]
     fn key_string_round_trip_matches_cells() {
