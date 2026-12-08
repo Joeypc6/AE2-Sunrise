@@ -2,7 +2,7 @@ use super::*;
 use mod_api::serde_json;
 use mod_api::{Ingredient, Recipe, RecipeJsonError};
 
-/// Serves recipe files and two tags, each tag with an item only the tag can name.
+/// Serves recipe files and the tags they name.
 struct Stub(Vec<(&'static str, &'static str)>);
 
 impl mod_api::prelude::RecipesHost for Stub {
@@ -21,6 +21,7 @@ impl mod_api::prelude::RecipesHost for Stub {
         let items: &[&str] = match json {
             r##""#c:dusts/redstone""## => &["minecraft:redstone", "test:redstone"],
             r##""#c:certus_quartz_dusts""## => &["ae2:certus_quartz_dust"],
+            r##""#c:ender_pearl_dusts""## => &["ae2:ender_dust"],
             _ => return Ok(None),
         };
         Ok(Some(Ingredient::of(items.iter().map(|i| (*i).to_owned()).collect())))
@@ -40,8 +41,13 @@ struct Expected {
     json: &'static str,
     inputs: &'static [(&'static str, u32)],
     fluid: (&'static str, i32),
-    output: (&'static str, u32),
+    output: Made,
     energy: i64,
+}
+
+enum Made {
+    Item(&'static str, u32),
+    Fluid(&'static str, i32),
 }
 
 const CHARGED: &str = "ae2:charged_certus_quartz_crystal";
@@ -53,7 +59,7 @@ const SLICE1: [Expected; 11] = [
         json: CERTUSCHARGER,
         inputs: &[("ae2:certus_quartz_crystal", 64)],
         fluid: (WATER, 1000),
-        output: (CHARGED, 64),
+        output: Made::Item(CHARGED, 64),
         energy: 1_300_000,
     },
     Expected {
@@ -65,7 +71,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":64,"#c":"ae2:i","id":"ae2:certus_quartz_crystal"}}"##,
         inputs: &[(CHARGED, 16), ("ae2:certus_quartz_dust", 16)],
         fluid: (WATER, 500),
-        output: ("ae2:certus_quartz_crystal", 64),
+        output: Made::Item("ae2:certus_quartz_crystal", 64),
         energy: 50_000,
     },
     Expected {
@@ -78,7 +84,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":64,"#c":"ae2:i","id":"ae2:fluix_crystal"}}"##,
         inputs: &[(CHARGED, 16), ("minecraft:redstone", 16), ("minecraft:quartz", 16)],
         fluid: (WATER, 500),
-        output: ("ae2:fluix_crystal", 64),
+        output: Made::Item("ae2:fluix_crystal", 64),
         energy: 200_000,
     },
     Expected {
@@ -90,7 +96,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":64,"#c":"ae2:i","id":"ae2:fluix_crystal"}}"##,
         inputs: &[(CHARGED, 32), ("ae2:fluix_dust", 32)],
         fluid: (WATER, 500),
-        output: ("ae2:fluix_crystal", 64),
+        output: Made::Item("ae2:fluix_crystal", 64),
         energy: 100_000,
     },
     Expected {
@@ -102,7 +108,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":8,"#c":"ae2:i","id":"ae2:damaged_budding_quartz"}}"##,
         inputs: &[(CHARGED, 8), ("ae2:quartz_block", 8)],
         fluid: (WATER, 1000),
-        output: ("ae2:damaged_budding_quartz", 8),
+        output: Made::Item("ae2:damaged_budding_quartz", 8),
         energy: 100_000,
     },
     Expected {
@@ -114,7 +120,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":8,"#c":"ae2:i","id":"ae2:chipped_budding_quartz"}}"##,
         inputs: &[(CHARGED, 8), ("ae2:damaged_budding_quartz", 8)],
         fluid: (WATER, 1000),
-        output: ("ae2:chipped_budding_quartz", 8),
+        output: Made::Item("ae2:chipped_budding_quartz", 8),
         energy: 200_000,
     },
     Expected {
@@ -126,7 +132,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":8,"#c":"ae2:i","id":"ae2:flawed_budding_quartz"}}"##,
         inputs: &[(CHARGED, 8), ("ae2:chipped_budding_quartz", 8)],
         fluid: (WATER, 1000),
-        output: ("ae2:flawed_budding_quartz", 8),
+        output: Made::Item("ae2:flawed_budding_quartz", 8),
         energy: 300_000,
     },
     Expected {
@@ -137,7 +143,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":1,"#c":"ae2:i","id":"ae2:singularity"}}"##,
         inputs: &[("ae2:matter_ball", 64)],
         fluid: ("minecraft:lava", 100),
-        output: ("ae2:singularity", 1),
+        output: Made::Item("ae2:singularity", 1),
         energy: 1_000_000,
     },
     Expected {
@@ -150,7 +156,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":4,"#c":"ae2:i","id":"ae2:logic_processor"}}"##,
         inputs: &[("ae2:printed_logic_processor", 4), ("ae2:printed_silicon", 4), ("test:redstone", 4)],
         fluid: (WATER, 100),
-        output: ("ae2:logic_processor", 4),
+        output: Made::Item("ae2:logic_processor", 4),
         energy: 20_000,
     },
     Expected {
@@ -163,7 +169,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":4,"#c":"ae2:i","id":"ae2:calculation_processor"}}"##,
         inputs: &[("ae2:printed_calculation_processor", 4), ("ae2:printed_silicon", 4), ("test:redstone", 4)],
         fluid: (WATER, 100),
-        output: ("ae2:calculation_processor", 4),
+        output: Made::Item("ae2:calculation_processor", 4),
         energy: 20_000,
     },
     Expected {
@@ -176,7 +182,7 @@ const SLICE1: [Expected; 11] = [
             "output":{"#":4,"#c":"ae2:i","id":"ae2:engineering_processor"}}"##,
         inputs: &[("ae2:printed_engineering_processor", 4), ("ae2:printed_silicon", 4), ("test:redstone", 4)],
         fluid: (WATER, 100),
-        output: ("ae2:engineering_processor", 4),
+        output: Made::Item("ae2:engineering_processor", 4),
         energy: 20_000,
     },
 ];
@@ -185,9 +191,53 @@ fn parsed(json: &str) -> Result<Reaction, &'static str> {
     parse(&Stub(Vec::new()), "advanced_ae:test", &serde_json::from_str(json).unwrap())
 }
 
-#[test]
-fn every_slice1_file_parses() {
-    for want in &SLICE1 {
+const INFUSION: &str = "advanced_ae:quantum_infusion_source";
+
+const SLICE2: [Expected; 5] = [
+    Expected {
+        name: "shatteredsingularity",
+        json: include_str!("../../../../data/advanced_ae/recipe/reaction/shatteredsingularity.json"),
+        inputs: &[("ae2:singularity", 1), ("ae2:ender_dust", 2), ("ae2:sky_dust", 2)],
+        fluid: ("minecraft:lava", 100),
+        output: Made::Item("advanced_ae:shattered_singularity", 2),
+        energy: 200_000,
+    },
+    Expected {
+        name: "quantum_infusion",
+        json: include_str!("../../../../data/advanced_ae/recipe/reaction/quantum_infusion.json"),
+        inputs: &[("advanced_ae:quantum_infused_dust", 1)],
+        fluid: (WATER, 4000),
+        output: Made::Fluid(INFUSION, 1000),
+        energy: 20_000,
+    },
+    Expected {
+        name: "quantum_alloy",
+        json: include_str!("../../../../data/advanced_ae/recipe/reaction/quantum_alloy.json"),
+        inputs: &[("minecraft:copper_ingot", 4), ("advanced_ae:shattered_singularity", 4), ("ae2:singularity", 4)],
+        fluid: (INFUSION, 1000),
+        output: Made::Item("advanced_ae:quantum_alloy", 1),
+        energy: 200_000,
+    },
+    Expected {
+        name: "quantum_alloy_plate",
+        json: include_str!("../../../../data/advanced_ae/recipe/reaction/quantum_alloy_plate.json"),
+        inputs: &[("advanced_ae:quantum_alloy", 8), ("minecraft:netherite_ingot", 2), ("minecraft:nether_star", 1)],
+        fluid: (INFUSION, 1000),
+        output: Made::Item("advanced_ae:quantum_alloy_plate", 1),
+        energy: 1_000_000,
+    },
+    Expected {
+        name: "quantum_processor_chamber",
+        json: include_str!("../../../../data/advanced_ae/recipe/reaction/quantum_processor_chamber.json"),
+        inputs: &[("advanced_ae:printed_quantum_processor", 4), ("ae2:printed_silicon", 4), ("test:redstone", 4)],
+        fluid: (WATER, 100),
+        output: Made::Item("advanced_ae:quantum_processor", 4),
+        energy: 20_000,
+    },
+];
+
+fn assert_parses(files: &[Expected]) {
+    for want in files {
         let got = parsed(want.json).unwrap_or_else(|field| panic!("{}: bad {field}", want.name));
         assert_eq!(got.inputs.len(), want.inputs.len(), "{}", want.name);
         for (input, (item, amount)) in got.inputs.iter().zip(want.inputs) {
@@ -195,9 +245,23 @@ fn every_slice1_file_parses() {
             assert_eq!(input.amount, *amount, "{}", want.name);
         }
         assert_eq!((got.fluid.fluid.as_str(), got.fluid.amount), want.fluid, "{}", want.name);
-        assert_eq!(got.output, Output::Item { id: want.output.0.into(), count: want.output.1 }, "{}", want.name);
+        let output = match want.output {
+            Made::Item(id, count) => Output::Item { id: id.into(), count },
+            Made::Fluid(id, amount) => Output::Fluid { id: id.into(), amount },
+        };
+        assert_eq!(got.output, output, "{}", want.name);
         assert_eq!(got.energy, want.energy, "{}", want.name);
     }
+}
+
+#[test]
+fn every_slice1_file_parses() {
+    assert_parses(&SLICE1);
+}
+
+#[test]
+fn every_shipped_slice2_file_parses() {
+    assert_parses(&SLICE2);
 }
 
 #[test]
