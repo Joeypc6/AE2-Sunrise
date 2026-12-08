@@ -544,7 +544,53 @@ impl Hooks for Mod {
             HostSide::Client(h) => &**h,
         };
         rules::break_speed(h, event);
+        api::player::dispatch_break_speed(h, event);
         Flow::Continue
+    }
+
+    // ---- The addons' global hooks (api::player); AE2 itself does nothing in them.
+
+    fn player_tick_pre(&self, host: HostSide, event: &mut PlayerTickPreEvent) {
+        api::player::dispatch_player_tick_pre(host, event.player);
+    }
+
+    fn movement_input_update(&self, host: &dyn ClientHost, event: &mut MovementInputUpdateEvent<'_>) {
+        api::player::dispatch_movement_input(host, event);
+    }
+
+    fn item_attribute_modifier(&self, event: &mut ItemAttributeModifierEvent<'_>) {
+        api::player::dispatch_attribute_modifiers(event);
+    }
+
+    fn living_travel(&self, context: &dyn LoopContext, event: &mut LivingTravelEvent<'_>) -> Flow {
+        api::player::dispatch_travel(context, event);
+        Flow::Continue
+    }
+
+    fn living_jump_power(&self, context: &dyn LoopContext, event: &mut LivingJumpPowerEvent<'_>) {
+        api::player::dispatch_jump_power(context, event);
+    }
+
+    fn living_fall(&self, context: &dyn LoopContext, event: &mut LivingFallEvent<'_>) -> Flow {
+        api::player::dispatch_fall(context, event);
+        Flow::Continue
+    }
+
+    fn living_incoming_damage(&self, level: &mut dyn HitHost, event: &mut LivingIncomingDamageEvent<'_>) -> Flow {
+        api::player::dispatch_incoming_damage(level, event);
+        Flow::Continue
+    }
+
+    fn living_damage_pre(&self, level: &mut dyn HitHost, event: &mut LivingDamagePreEvent<'_>) {
+        api::player::dispatch_damage_pre(level, event);
+    }
+
+    fn living_breathe(&self, host: &mut dyn ServerHost, event: &mut LivingBreatheEvent) {
+        api::player::dispatch_breathe(host, event);
+    }
+
+    fn register_entity_layers(&self, _context: &RegistrationContext, event: &mut RegisterEntityLayersEvent<'_>) {
+        api::player::dispatch_entity_layers(event);
     }
 
     // ---- polish: AE2's commands (`/ae2`, `/ae2debug`) and the chunk logger.
@@ -824,6 +870,7 @@ impl Hooks for Mod {
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
         api::menu::dispatch_screen_tick(host);
+        api::player::dispatch_client_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
             jei_extra::sync_search();

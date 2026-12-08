@@ -41,10 +41,13 @@ pub(crate) fn capacity_with_cards(base: f64, energy_cards: usize, wireless: bool
     base * (1.0 + energy_cards as f64 * per)
 }
 
-/// A powered item's capacity in AE, its cards counted; None for an item with no battery.
+/// A powered item's capacity in AE, its cards counted (AE2's items only); None for an item with no battery.
 pub(crate) fn capacity(stack: &ItemStack) -> Option<f64> {
     let item = sid(stack);
     let (base, _) = item_battery(item)?;
+    if crate::api::storage::registered_battery(item).is_some() {
+        return Some(base);
+    }
     let cards = cell_cards(stack).iter().filter(|c| c.as_str() == "ae2:energy_card").count();
     Some(capacity_with_cards(base, cards, is_wireless_terminal(item)))
 }
@@ -154,13 +157,17 @@ impl EnergyHandler for ItemFe {
 
 pub(crate) fn register(r: &mut dyn Registrar) {
     for id in POWERED_ITEMS {
-        if item_battery(id).is_none() {
-            continue;
+        if item_battery(id).is_some() {
+            attach(r, id);
         }
-        let k = r.item_key(id);
-        r.item_part(k, PoweredBar);
-        r.item_capability(&ITEM_ENERGY, id, |_host, place| Some(Box::new(ItemFe(place.clone())) as Box<dyn EnergyHandler>));
     }
+}
+
+/// The charge bar and the FE capability of a powered item.
+pub(crate) fn attach(r: &mut dyn Registrar, id: &'static str) {
+    let k = r.item_key(id);
+    r.item_part(k, PoweredBar);
+    r.item_capability(&ITEM_ENERGY, id, |_host, place| Some(Box::new(ItemFe(place.clone())) as Box<dyn EnergyHandler>));
 }
 
 #[cfg(test)]

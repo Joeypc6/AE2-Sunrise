@@ -1931,7 +1931,7 @@ fn wb_clear_on(fields: &mut Fields) {
 /// CellWorkbenchBlockEntity.onChangeInventory and its menu's upgrade slots: a cell put in brings its partition (or
 /// takes the pane's, when it has none) and its cards; one taken out takes its cards and, in "clear on remove" copy
 /// mode, clears the pane; cards put in or taken out while it's there go onto the cell.
-fn workbench_tick(host: &dyn Host, fields: &mut Fields) {
+pub(crate) fn workbench_tick(host: &dyn Host, fields: &mut Fields) {
     if fields.items.len() < 1 + WB_UPGRADES {
         fields.items.resize(1 + WB_UPGRADES, None);
     }
@@ -2006,7 +2006,7 @@ fn workbench_tick(host: &dyn Host, fields: &mut Fields) {
     }
 }
 
-fn workbench_button(host: &dyn Host, fields: &mut Fields, id: i32, carried: &Option<ItemStack>) {
+pub(crate) fn workbench_button(host: &dyn Host, fields: &mut Fields, id: i32, carried: &Option<ItemStack>) {
     if id & !BACK == BTN_WB_COPY {
         let m = nbt_i64(&fields.nbt, "copy");
         set_nbt_i64(&mut fields.nbt, "copy", 1 - m);
@@ -2278,11 +2278,7 @@ fn stream(host: &mut dyn ServerHost, level: LevelRef) {
         };
         let mut text = format!("#part {block}\n");
         if block == "ae2:cell_workbench" {
-            for (i, k) in wb_config(&nbt).iter().enumerate() {
-                if !k.is_empty() {
-                    text.push_str(&format!("g {i} 1 {k}\n"));
-                }
-            }
+            text.push_str(&workbench_ghost_lines(&nbt));
         } else {
             for (i, c) in ghosts(&nbt, 63).iter().enumerate() {
                 if let Some((k, n)) = c {
@@ -2298,23 +2294,38 @@ fn stream(host: &mut dyn ServerHost, level: LevelRef) {
         if kind(&block) == Some(Kind::Interface) {
             text.push_str(&crate::iface_fluids::stream_lines(&*host, level, pos));
         }
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            text.hash(&mut h);
-            h.finish()
-        };
-        if with_state(|s| s.sent.get(&player) == Some(&hash)) {
-            continue;
-        }
-        let sent = crate::util::send_to_player(host, player, NET_PART, text.as_bytes());
-        if sent.is_err() {
-            debug(&format!("part stream: send to {player:x} failed: {sent:?}"));
-        }
-        if sent.is_ok() {
-            debug(&format!("part stream: {block} at {pos:?}, {} ghost lines", text.lines().filter(|l| l.starts_with("g ")).count()));
-            with_state(|s| s.sent.insert(player, hash));
-        }
+        send_config(host, player, &text);
+    }
+}
+
+fn workbench_ghost_lines(nbt: &Compound) -> String {
+    wb_config(nbt).iter().enumerate().filter(|(_, k)| !k.is_empty()).map(|(i, k)| format!("g {i} 1 {k}\n")).collect()
+}
+
+/// The portable workbench's pane for its screen, as a block workbench's is streamed.
+pub(crate) fn send_workbench_config(host: &mut dyn ServerHost, player: u128, nbt: &Compound) {
+    let text = format!("#part ae2:cell_workbench\n{}level 0\n", workbench_ghost_lines(nbt));
+    send_config(host, player, &text);
+}
+
+/// A `#part` message to `player`'s screen, when it differs from the last one sent.
+fn send_config(host: &mut dyn ServerHost, player: u128, text: &str) {
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        h.finish()
+    };
+    if with_state(|s| s.sent.get(&player) == Some(&hash)) {
+        return;
+    }
+    let sent = crate::util::send_to_player(host, player, NET_PART, text.as_bytes());
+    if sent.is_err() {
+        debug(&format!("part stream: send to {player:x} failed: {sent:?}"));
+    }
+    if sent.is_ok() {
+        debug(&format!("part stream: {}, {} ghost lines", text.lines().next().unwrap_or(""), text.lines().filter(|l| l.starts_with("g ")).count()));
+        with_state(|s| s.sent.insert(player, hash));
     }
 }
 

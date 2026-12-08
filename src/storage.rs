@@ -799,8 +799,13 @@ pub(crate) fn pay_moved(dim: &'static str, pos: Pos, key: &AeKey, moved: i64) {
 /// A formation plane whose use took nothing gives its item back to this call (`planes::RefundFrame`): it counts as
 /// never stored and costs no power, so the caller keeps it, as Java's placeInWorld answering 0 left it at the source.
 pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
-    crate::parts::note_max_stack(&*host, key);
     let dim = host.dimension();
+    insert_in(host, dim, scope, own, key, amount)
+}
+
+/// `insert` on `scope` in level `dim`, whichever level the host is in.
+pub(crate) fn insert_in(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
+    crate::parts::note_max_stack(&*host, key);
     let at = scope_pos(scope);
     let Some((done, refunds)) = with_storage_refunds(host, dim, scope, own, |st| {
         let fits = st.insert(key, amount, Actionable::Simulate);
@@ -818,8 +823,13 @@ pub(crate) fn insert(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key:
 /// A powered extraction from `scope`'s storage: how much came out.
 pub(crate) fn extract(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
     let dim = host.dimension();
+    extract_in(host, dim, scope, own, key, amount)
+}
+
+/// `extract` on `scope` in level `dim`.
+pub(crate) fn extract_in(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64) -> i64 {
     let at = scope_pos(scope);
-    with_storage(host, scope, own, |st| {
+    with_storage_in(host, dim, scope, own, |st| {
         let has = st.extract(key, amount, Actionable::Simulate);
         let want = power_allows(dim, at, key, has);
         let done = if want > 0 { st.extract(key, want, Actionable::Modulate) } else { 0 };
@@ -831,8 +841,14 @@ pub(crate) fn extract(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key
 
 /// How much of `key` `scope` would take (`insert`) or give (`!insert`), power aside.
 pub(crate) fn simulate(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64, insert: bool) -> i64 {
+    let dim = host.dimension();
+    simulate_in(host, dim, scope, own, key, amount, insert)
+}
+
+/// `simulate` on `scope` in level `dim`.
+pub(crate) fn simulate_in(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: Own<'_>, key: &AeKey, amount: i64, insert: bool) -> i64 {
     crate::parts::note_max_stack(&*host, key);
-    with_storage(host, scope, own, |st| if insert { st.insert(key, amount, Actionable::Simulate) } else { st.extract(key, amount, Actionable::Simulate) }).unwrap_or(0)
+    with_storage_in(host, dim, scope, own, |st| if insert { st.insert(key, amount, Actionable::Simulate) } else { st.extract(key, amount, Actionable::Simulate) }).unwrap_or(0)
 }
 
 fn scope_pos(scope: Scope) -> Pos {
@@ -843,16 +859,22 @@ fn scope_pos(scope: Scope) -> Pos {
 
 /// What `scope` holds, most first.
 pub(crate) fn contents(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>) -> Vec<(AeKey, i64)> {
+    let dim = host.dimension();
+    contents_in(host, dim, scope, own)
+}
+
+/// `contents` of `scope` in level `dim`.
+pub(crate) fn contents_in(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: Own<'_>) -> Vec<(AeKey, i64)> {
     let mut items: Vec<(AeKey, i64)> =
-        with_storage(host, scope, own, |st| st.contents().iter().map(|(k, a)| (k.clone(), a)).filter(|(_, a)| *a > 0).collect()).unwrap_or_default();
+        with_storage_in(host, dim, scope, own, |st| st.contents().iter().map(|(k, a)| (k.clone(), a)).filter(|(_, a)| *a > 0).collect()).unwrap_or_default();
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id().cmp(b.0.id())));
     items
 }
 
 /// The listed contents with each amount replaced by `extract(Simulate)` from the same storage (one open, no power
 /// check: AE2's storage service inventory, not StorageHelper.poweredExtraction). Only > 0 kept.
-pub(crate) fn contents_extractable(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>) -> Vec<(AeKey, i64)> {
-    let mut items: Vec<(AeKey, i64)> = with_storage(host, scope, own, |st| {
+pub(crate) fn contents_extractable(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: Own<'_>) -> Vec<(AeKey, i64)> {
+    let mut items: Vec<(AeKey, i64)> = with_storage_in(host, dim, scope, own, |st| {
         let listed: Vec<(AeKey, i64)> = st.contents().iter().map(|(k, a)| (k.clone(), a)).filter(|(_, a)| *a > 0).collect();
         listed.into_iter().map(|(k, a)| (st.extract(&k, a, Actionable::Simulate), k)).filter(|(n, _)| *n > 0).map(|(n, k)| (k, n)).collect()
     })

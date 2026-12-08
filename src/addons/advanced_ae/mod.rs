@@ -2,6 +2,7 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod armor;
 pub(crate) mod encoder;
 pub(crate) mod fluid;
 pub(crate) mod pattern;
