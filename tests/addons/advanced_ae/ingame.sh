@@ -913,10 +913,428 @@ aae_drawn "the source still draws purple after the restart" 2000 "$(aae_png qi-t
 aae_hud reloaded $MATERIALS
 cmd "clear @s"
 
-section "advanced_ae: slice 3 (advanced pattern provider and encoder)"
-skip "slice 3: advanced_ae:small_adv_pattern_provider and adv_pattern_provider join the ME network at ME_PORT"
-skip "slice 3: advanced_ae:adv_pattern_encoder assigns input faces and the provider pushes each input to its face"
-skip "slice 3: advanced provider patterns and face assignments persist across kit_relaunch"
+A3_FURNACE="25 100 4"
+A3_ORE='minecraft:iron_ore'
+A3_ENC_PATTERN='ae2:processing_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:iron_ore|0|0|","1*minecraft:coal|0|0|"],out:["1*minecraft:iron_ingot|0|0|"]}}]'
+A3_BLOCKS="small_adv_pattern_provider adv_pattern_provider"
+A3_STATES="all down up north south west east"
+
+a3_have(){ c inventory | python3 -c 'import json, sys; print(json.load(sys.stdin)["counts"].get(sys.argv[1], 0))' "$1"; }
+# AT SLOT ITEM "N*id ..." "N*id ..." ["id=dir ..."]: an encoded pattern with its input faces (dir 0 down, 1 up, 2 north, 3 south, 4 west, 5 east, -1 none).
+a3_pat(){
+  local at=$1 slot=$2 item=$3 ins=$4 outs=$5 dirs=${6:-} list part e out="" d=""
+  for list in "$ins" "$outs"; do
+    part=""
+    for e in $list; do part="$part\"${e%%\**}*${e#*\*}|0|0|\","; done
+    out="$out$([ -z "$out" ] && echo in || echo out):[${part%,}],"
+  done
+  for e in $dirs; do d="$d{key:\"${e%=*}|0|0|\",dir:${e##*=}},"; done
+  cmd "item replace block $at container.$slot with $item[custom_data={\"ae2:pattern\":{${out%,}}${d:+,\"advanced_ae:dirs\":[${d%,}]}}] 1"
+}
+# BLOCK: a fresh provider block at ME_PORT.
+a3_provider(){ cmd "setblock $ME_PORT minecraft:air"; w 5; cmd "setblock $ME_PORT $1"; w 30; }
+a3_furnace(){ cmd "setblock $A3_FURNACE minecraft:air"; w 3; cmd "setblock $A3_FURNACE minecraft:furnace[facing=north]"; w 5; }
+# "lit=<bool> | slot=item*count ...": the furnace beside the provider.
+a3_fur(){ echo "$(aae_state $A3_FURNACE | sed 's/.*\(lit=[a-z]*\).*/\1/') | $(aae_items $A3_FURNACE)"; }
+a3_plan(){ plan_begin 25 100 3 "$1" "$2" >/dev/null; plan_wait 25 100 3 400; }
+# ITEM AMOUNT: plans the item at the fixture's grid and starts the job.
+a3_job(){
+  eventually "the plan for $2 ${1#*:} is complete" 15 10 "simulation=0" a3_plan "$1" "$2"
+  check "the job for $2 ${1#*:} starts" "$(ae2say ae2debug plan 25 100 3 start)" "^started "
+}
+# ITEM N: the provider returns the finished item to the network, which ends the job.
+a3_finish(){
+  cmd "item replace block $ME_PORT container.9 with $1 $2"
+  eventually "the return slot empties into the network (the job ends)" 20 10 "^empty$" aae_slot 9 $ME_PORT
+}
+# X Y Z: opens a provider block's screen from 3 blocks east; OX OY are the screen's top-left from its first pattern slot.
+a3_open(){
+  local x y
+  c tp "$(($1 + 3)).5" 100 "$3.5" >/dev/null; w 5; c look-at block $1 $2 $3 >/dev/null; w 3
+  c interact $1 $2 $3 >/dev/null; w 10
+  read -r x y <<< "$(aae_widget 100000)"
+  [ -n "${x:-}" ] || { no "the provider screen at $1 $2 $3 opened" "$(c screen | head -c 300)"; return 1; }
+  OX=$((x - 8)); OY=$((y - ${A3_TOP:-45}))
+}
+a3_closeall(){ local i; for i in 1 2 3 4; do c close >/dev/null; w 3; done; }
+a3_at(){ c click-at $((OX + $1)) $((OY + $2)) >/dev/null; w 8; }
+# N: the encoder screen's container slot N as "item" or "empty".
+a3_encslot(){ c screen | python3 -c '
+import json, sys
+n = 100000 + int(sys.argv[1])
+s = next((s for s in json.load(sys.stdin)["slots"] if s["slot"] == n and s.get("item")), None)
+print(s["item"] if s else "empty")' "$1"; }
+# The faces of the encoder's output pattern as "key=dir" words in row order.
+a3_encdirs(){ c screen | python3 -c '
+import json, re, sys
+n = 100001
+s = next((s for s in json.load(sys.stdin)["slots"] if s["slot"] == n and s.get("item")), None)
+print(" ".join("%s=%s" % (k.split("|")[0].split(":")[1], d) for d, k in re.findall(r"dir:(-?\d+),key:\"([^\"]+)\"", s.get("components", ""))) if s else "empty")'; }
+# ROW COL: clicks that face button of the open encoder screen (needs OX OY).
+a3_face(){ c click-at $((OX + 47 + 15 * $2)) $((OY + 44 + 18 * $1)) >/dev/null; w 8; }
+a3_enc_open(){
+  local x y
+  c look 0 -80 >/dev/null; w 3
+  c use-item >/dev/null; w 15
+  read -r x y <<< "$(aae_widget 100000)"
+  [ -n "${x:-}" ] || { no "the encoder screen opened" "$(c screen | head -c 300)"; return 1; }
+  OX=$((x - 53)); OY=$((y - 15))
+}
+a3_sneak_block(){ aae_stand_at "$(($1)).5" 100 "$(($3 + 2)).5"; c look-at block $1 $2 $3 >/dev/null; w 3; c interact $1 $2 $3 --sneak >/dev/null; w 8; }
+a3_sneak_west(){ aae_stand_at "$(($1 - 2)).5" 100 "$3.5"; c look-at "$1.1" 100.5 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
+aae_stand_at(){
+  local i bp want
+  want=$(python3 -c 'import math, sys; print([math.floor(float(sys.argv[1])), math.floor(float(sys.argv[3]))])' "$@")
+  for i in 1 2 3 4 5; do
+    c release >/dev/null; cmd "tp @s $1 $2 $3"; w 6
+    bp=$(c state | python3 -c 'import json, sys; p = json.load(sys.stdin)["player"]["block_pos"]; print([p[0], p[2]])')
+    [ "$bp" = "$want" ] && return 0
+  done
+  echo "  aae_stand_at: wanted $want, the player is at $bp"; return 1
+}
+# NAME: a hotbar item's slot index for the item id, or empty.
+a3_hotbar_slot(){ c inventory | python3 -c '
+import json, sys
+print(next((s["slot"] for s in json.load(sys.stdin)["hotbar"] if s.get("item") == sys.argv[1]), ""))' "$1"; }
+
+section "advanced_ae: slice 3 fixture: crafting CPUs, a free grid and the chamber gone"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+cmd "setblock $RC minecraft:air"; cmd "setblock 25 101 3 minecraft:air"
+aae_creative
+c tp 28 101 8 >/dev/null; w 20
+me_online "slice 3: the fixture controller is online" $ME_CONTROLLER
+cmd "setblock 25 100 -1 ae2:fluix_glass_cable"
+for p in "24 100 1" "26 100 1" "24 100 -1" "26 100 -1"; do cmd "setblock $p ae2:1k_crafting_storage"; done
+w 30
+for p in "24 100 1" "26 100 1" "24 100 -1" "26 100 -1"; do me_online "the crafting storage at $p is online" $p; done
+me_insert minecraft:oak_log 4 || no "4 oak logs went into storage" "$(me_iface_items)"
+me_insert minecraft:iron_ore 64 || no "64 iron ore went into storage" "$(me_iface_items)"
+me_insert minecraft:iron_ore 32 || no "32 iron ore went into storage" "$(me_iface_items)"
+me_insert minecraft:coal 64 || no "64 coal went into storage" "$(me_iface_items)"
+me_insert minecraft:dirt 8 || no "8 dirt went into storage" "$(me_iface_items)"
+
+section "advanced_ae: slice 3 the blocks, the part and the items draw"
+pad 104 -4 130 30 100
+cmd "gamemode creative"
+aae_cam 108.5 101 28 180 0 a3-row-empty
+x=105
+for s in $A3_STATES; do
+  cmd "setblock $x 100 20 advanced_ae:small_adv_pattern_provider[push_direction=$s]"
+  cmd "setblock $x 101 20 advanced_ae:adv_pattern_provider[push_direction=$s]"
+  x=$((x + 1))
+done
+w 10
+x=105; STATES_GOT=""
+for s in $A3_STATES; do STATES_GOT="$STATES_GOT $(aae_state $x 100 20 | sed 's/.*push_direction=//; s/\].*//')/$(aae_state $x 101 20 | sed 's/.*push_direction=//; s/\].*//')"; x=$((x + 1)); done
+same "both blocks place in all 7 push_direction states" "$STATES_GOT" " all/all down/down up/up north/north south/south west/west east/east"
+aae_cam 108.5 101 28 180 0 a3-row
+EMPTY=$(aae_png a3-row-empty); ROW=$(aae_png a3-row)
+for i in 0 1 2 3 4 5 6; do
+  x0=$(python3 -c "print(int(800 + ($i - 3.5) * 80.8 + 10))")
+  aae_over "the small provider in state $(echo $A3_STATES | cut -d' ' -f$((i + 1))) draws" "$(aae_diff "$EMPTY" "$ROW" $x0 462 $((x0 + 60)) 520)" 300
+  aae_over "the extended provider in state $(echo $A3_STATES | cut -d' ' -f$((i + 1))) draws" "$(aae_diff "$EMPTY" "$ROW" $x0 381 $((x0 + 60)) 439)" 300
+done
+same "the 14 provider blocks show no missing-texture pixels" "$(aae_px "$ROW" missing 500 360 1100 540)" 0
+cmd "setblock 115 100 20 ae2:cable_bus{cable:\"ae2:fluix_glass_cable\"}"; w 5
+aae_cam 115.5 100.5 26 180 0 a3-cable
+cmd "setblock 115 100 20 ae2:cable_bus{cable:\"ae2:fluix_glass_cable\",p3:{id:\"advanced_ae:small_adv_pattern_provider_part\"}}"; w 10
+aae_cam 115.5 100.5 26 180 0 a3-part
+check "the cable bus keeps the provider part on its south side" "$(ae2say data get block 115 100 20)" 'p3: {.*id: "advanced_ae:small_adv_pattern_provider_part"'
+aae_over "the part draws on the cable" "$(aae_diff "$(aae_png a3-cable)" "$(aae_png a3-part)" 740 390 860 510)" 100
+same "the part shows no missing-texture pixels" "$(aae_px "$(aae_png a3-part)" missing 740 390 860 510)" 0
+cmd "setblock 115 100 20 minecraft:air"
+aae_hud slice3 small_adv_pattern_provider adv_pattern_provider small_adv_pattern_provider_part adv_pattern_provider_upgrade adv_pattern_provider_capacity_upgrade adv_processing_pattern adv_pattern_encoder
+cmd "clear @s"; c select 9 >/dev/null; w 20; shot a3-hud-ae2-empty
+cmd "item replace entity @s hotbar.0 with ae2:cable_pattern_provider"; cmd "item replace entity @s hotbar.1 with ae2:pattern_encoding_terminal"; w 20; shot a3-hud-ae2
+K=$(aae_scale "$(aae_png a3-hud-ae2)")
+aae_over "control: AE2's own cable pattern provider part item draws its icon" "$(aae_diff "$(aae_png a3-hud-ae2-empty)" "$(aae_png a3-hud-ae2)" 179 281 195 297 $K)" 200
+aae_over "control: AE2's own pattern encoding terminal part item draws its icon" "$(aae_diff "$(aae_png a3-hud-ae2-empty)" "$(aae_png a3-hud-ae2)" 199 281 215 297 $K)" 200
+cmd "clear @s"; cmd "kill @e[type=item]"
+for b in 105 106 107 108 109 110 111; do cmd "setblock $b 100 20 minecraft:air"; cmd "setblock $b 101 20 minecraft:air"; done
+
+section "advanced_ae: slice 3 the Advanced Pattern Provider joins the grid, shows its screen and crafts through a chest"
+c tp 28 101 8 >/dev/null; w 20
+cmd "setblock 25 101 3 minecraft:chest"
+a3_provider advanced_ae:small_adv_pattern_provider
+me_online "the small advanced provider is online at ME_PORT" $ME_PORT
+check "the provider block is the small advanced one" "$(c block $ME_PORT)" 'advanced_ae:small_adv_pattern_provider\[.*push_direction=all'
+same "its container has 9 pattern and 9 return slots" "$(c container $ME_PORT | python3 -c 'import json, sys; print(len(json.load(sys.stdin)["slots"]))')" 18
+cmd "gamemode creative"
+A3_TOP=45
+a3_open 25 100 3
+check "the provider screen is the Advanced Pattern Provider (the screen draws its ME Adv. Pattern Provider label)" "$(aae_title)" "^Advanced Pattern Provider$"
+same "the menu has 18 container slots" "$(aae_container_slots)" 18
+same "slot 8 and the first return slot sit at upstream's places" "$(aae_widget 100008) / $(aae_widget 100009)" "$((OX + 152)) $((OY + 45)) / $((OX + 8)) $((OY + 97))"
+shot a3-small-screen
+a3_at -10 16
+check "toolbar button 1 turns blocking mode on" "$(ae2say data get block $ME_PORT)" 'blocking: 1'
+a3_at -10 16
+nocheck "pressing it again turns blocking mode off" "$(ae2say data get block $ME_PORT)" 'blocking: 1'
+a3_at 165 11
+same "the priority tab opens the priority screen" "$(aae_title)" "Priority"
+a3_closeall
+put_pattern "$ME_PORT" 0 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+w 20
+a3_job minecraft:oak_planks 4
+eventually "the chest beside the provider receives the oak log" 20 10 "^minecraft:oak_log x1$" aae_slot 0 25 101 3
+a3_finish minecraft:oak_planks 4
+cmd "setblock 25 101 3 minecraft:air"
+
+section "advanced_ae: slice 3 the Pattern Encoder assigns a face to each input"
+cmd "gamemode creative"; cmd "clear @s"
+cmd "item replace entity @s hotbar.1 with $A3_ENC_PATTERN 1"
+hand advanced_ae:adv_pattern_encoder
+a3_enc_open
+check "using the encoder opens the Advanced Pattern Encoder screen" "$(aae_title)" "^Advanced Pattern Encoder$"
+same "the screen has 2 container slots" "$(aae_container_slots)" 2
+same "the input and output slots sit at upstream's places" "$(aae_widget 100000) / $(aae_widget 100001)" "$((OX + 53)) $((OY + 15)) / $((OX + 107)) $((OY + 15))"
+same "both slots start empty" "$(a3_encslot 0) / $(a3_encslot 1)" "empty / empty"
+aae_click_slot 1; aae_click_slot 300
+same "an AE2 pattern in the input slot gives an advanced pattern in the output" "$(a3_encslot 0) / $(a3_encslot 1)" "ae2:processing_pattern / advanced_ae:adv_processing_pattern"
+same "its inputs start with no face" "$(a3_encdirs)" "iron_ore=-1 coal=-1"
+shot a3-encoder-rows
+# COLUMN FACE: the encoder's buttons are any, N, E, S, W, U, D, and the faces are saved as Direction.get3DDataValue.
+i=0
+for e in "1 N 2" "2 E 5" "3 S 3" "4 W 4" "5 U 1" "6 D 0" "0 any -1"; do
+  read -r col name dir <<< "$e"
+  a3_face 1 $col
+  same "the $name button gives the coal face $dir" "$(a3_encdirs)" "iron_ore=-1 coal=$dir"
+done
+a3_face 0 5
+same "the U button on the ore row gives the ore face 1 (up)" "$(a3_encdirs)" "iron_ore=1 coal=-1"
+c drag-at $((OX + 100)) $((OY + 8)) $((OX + 115)) $((OY + 23)) >/dev/null; w 8
+shot a3-encoder-tooltip
+aae_click_slot 301
+same "taking the output empties the input too" "$(a3_encslot 0) / $(a3_encslot 1)" "empty / empty"
+CARRIED=$(c screen | python3 -c 'import json, sys; print(json.load(sys.stdin)["carried"])')
+check "the cursor holds the advanced pattern" "$CARRIED" "'item': 'advanced_ae:adv_processing_pattern'"
+check "and it carries the ore's face" "$CARRIED" "dir:1,key:.minecraft:iron_ore"
+c close >/dev/null; w 10
+same "closing the screen keeps the pattern in the inventory" "$(a3_have advanced_ae:adv_processing_pattern)" 1
+A3_PAT_SLOT=$(a3_hotbar_slot advanced_ae:adv_processing_pattern)
+echo "  the encoded pattern is in hotbar slot $A3_PAT_SLOT"
+cmd "item replace entity @s hotbar.2 with ae2:processing_pattern[custom_data={\"ae2:pattern\":{in:[\"1*minecraft:iron_ore|0|0|\",\"1*minecraft:coal|0|0|\",\"1*minecraft:gold_ore|0|0|\",\"1*minecraft:copper_ore|0|0|\",\"1*minecraft:redstone|0|0|\",\"1*minecraft:lapis_lazuli|0|0|\"],out:[\"1*minecraft:iron_ingot|0|0|\"]}}] 1"
+c select 1 >/dev/null; a3_enc_open
+aae_click_slot 2; aae_click_slot 300
+same "a pattern with six inputs lists six faces" "$(a3_encdirs | wc -w)" 6
+c scroll-at $((OX + 100)) $((OY + 70)) -1 >/dev/null; c scroll-at $((OX + 100)) $((OY + 70)) -1 >/dev/null; w 5
+a3_face 3 5
+same "after scrolling two rows the fourth visible row is the sixth input, and U sets its face" "$(a3_encdirs)" "iron_ore=-1 coal=-1 gold_ore=-1 copper_ore=-1 redstone=-1 lapis_lazuli=1"
+shot a3-encoder-scrolled
+aae_click_slot 301; aae_click_slot 2
+c close >/dev/null; w 5
+cmd "item replace entity @s hotbar.2 with minecraft:air"
+cmd "item replace entity @s hotbar.3 with $A3_ENC_PATTERN 1"; w 3
+c select 1 >/dev/null; a3_enc_open
+aae_click_slot 3; aae_click_slot 300
+c close >/dev/null; w 5
+a3_enc_open
+same "a pattern left in the input slot is still there after closing and reopening" "$(a3_encslot 0) / $(a3_encslot 1)" "ae2:processing_pattern / advanced_ae:adv_processing_pattern"
+c close >/dev/null; w 5
+
+section "advanced_ae: slice 3 the provider pushes each input to its face"
+cmd "gamemode creative"; cmd "setblock 25 101 3 minecraft:air"
+a3_provider advanced_ae:small_adv_pattern_provider
+cmd "setblock $A3_FURNACE minecraft:furnace[facing=north]"; w 5
+same "the furnace beside the provider starts empty and unlit" "$(a3_fur)" "lit=false | "
+cmd "gamemode creative"
+c select $((A3_PAT_SLOT + 1)) >/dev/null
+a3_open 25 100 3
+aae_click_slot $A3_PAT_SLOT; aae_click_slot 300
+check "the encoder's pattern goes into the provider's first slot by hand" "$(ae2say data get block $ME_PORT)" 'advanced_ae:dirs.*dir: 1, key: "minecraft:iron_ore|0|0|".*id: "advanced_ae:adv_processing_pattern"'
+c close >/dev/null; w 10
+a3_job minecraft:iron_ingot 1
+eventually "ore lands in the furnace's input slot and coal in its fuel slot, which lights it" 20 5 "^lit=true | 0=minecraft:iron_ore\*1$" a3_fur
+a3_finish minecraft:iron_ingot 1
+a3_furnace
+a3_pat "$ME_PORT" 0 advanced_ae:adv_processing_pattern "1*minecraft:coal" "1*minecraft:iron_ingot" "minecraft:coal=0"
+w 20
+a3_job minecraft:iron_ingot 1
+eventually "coal assigned the bottom face, which refuses it, falls back to the touching face's fuel slot" 20 5 "^lit=false | 1=minecraft:coal\*1$" a3_fur
+a3_finish minecraft:iron_ingot 1
+section "advanced_ae: slice 3 blocking mode reads the touching face"
+a3_furnace
+a3_provider advanced_ae:small_adv_pattern_provider
+a3_pat "$ME_PORT" 0 advanced_ae:adv_processing_pattern "1*minecraft:dirt 1*minecraft:coal" "1*minecraft:iron_ingot" "minecraft:dirt=1"
+w 20
+a3_open 25 100 3
+a3_at -10 16
+check "blocking mode is on" "$(ae2say data get block $ME_PORT)" 'blocking: 1'
+c close >/dev/null; w 5
+a3_job minecraft:iron_ingot 2
+eventually "the first craft puts dirt in the input slot and coal in the fuel slot" 20 5 "^lit=false | 0=minecraft:dirt\*1 1=minecraft:coal\*1$" a3_fur
+w 100
+same "with the coal still in the touching face's slot, blocking mode refuses the second push" "$(a3_fur)" "lit=false | 0=minecraft:dirt*1 1=minecraft:coal*1"
+a3_open 25 100 3
+a3_at -10 16
+nocheck "blocking mode is off" "$(ae2say data get block $ME_PORT)" 'blocking: 1'
+c close >/dev/null; w 5
+eventually "control: with blocking off the second craft goes in" 30 10 "^lit=false | 0=minecraft:dirt\*2 1=minecraft:coal\*2$" a3_fur
+a3_finish minecraft:iron_ingot 2
+
+section "advanced_ae: slice 3 Filtered Import"
+a3_furnace
+a3_provider advanced_ae:small_adv_pattern_provider
+a3_pat "$ME_PORT" 0 advanced_ae:adv_processing_pattern "1*minecraft:iron_ore" "1*minecraft:iron_ingot" "minecraft:iron_ore=1"
+w 20
+cmd "setblock 25 101 3 minecraft:hopper[facing=down]"
+cmd "item replace block 25 101 3 container.0 with minecraft:dirt 3"
+eventually "control: with Filtered Import off a hopper above puts dirt into the provider" 30 10 "^$" aae_items 25 101 3
+cmd "setblock 25 101 3 minecraft:air"
+a3_open 25 100 3
+a3_at -10 76
+check "the fourth toolbar button turns Filtered Import on" "$(ae2say data get block $ME_PORT)" 'filtered: 1'
+shot a3-filtered-on
+c close >/dev/null; w 5
+cmd "setblock 25 101 3 minecraft:hopper[facing=down]"
+cmd "item replace block 25 101 3 container.0 with minecraft:dirt 3"
+cmd "item replace block 25 101 3 container.1 with minecraft:iron_ingot 3"
+w 120
+same "with it on the hopper's dirt stays out and the iron ingot, an output of a pattern, goes in" "$(aae_items 25 101 3)" "0=minecraft:dirt*3"
+cmd "setblock 25 101 3 minecraft:air"
+
+section "advanced_ae: slice 3 re-encoding in AE2's encoding terminal keeps the faces"
+cmd "gamemode creative"; cmd "clear @s"
+cmd "item replace entity @s hotbar.7 with advanced_ae:adv_processing_pattern[custom_data={\"ae2:pattern\":{in:[\"1*minecraft:iron_ore|0|0|\",\"1*minecraft:coal|0|0|\"],out:[\"1*minecraft:iron_ingot|0|0|\"]},\"advanced_ae:dirs\":[{key:\"minecraft:iron_ore|0|0|\",dir:1},{key:\"minecraft:coal|0|0|\",dir:-1}]}] 1"
+hand ae2:pattern_encoding_terminal
+aae_stand_at 28.5 100 2.5; c look 0 0 >/dev/null; c look-at block 25 100 2 >/dev/null; w 3; c interact 25 100 2 >/dev/null; w 5
+cmd "item replace entity @s hotbar.0 with minecraft:air"
+check "the pattern encoding terminal part is on the cable" "$(c block 26 100 2)" "ae2:pattern_encoding_terminal"
+c look-at block 26 100 2 >/dev/null; w 3; c interact 26 100 2 >/dev/null; w 10
+check "the terminal opens" "$(aae_title)" "Pattern Encoding Terminal"
+aae_click_slot 7; aae_click_slot 100002
+read -r TX TY <<< "$(aae_widget 100002)"
+shot a3-terminal-loaded
+c click-at $((TX + 7)) $((TY - 16)) >/dev/null; w 10
+shot a3-terminal-encoded
+ENCODED=$(c screen | python3 -c 'import json, sys; print([s for s in json.load(sys.stdin)["slots"] if s["slot"] == 100002])')
+check "re-encoding writes an advanced pattern" "$ENCODED" "'item': 'advanced_ae:adv_processing_pattern'"
+check "that keeps the ore's face" "$ENCODED" "dir:1,key:.minecraft:iron_ore"
+c close >/dev/null; w 5
+cmd "setblock 26 100 2 minecraft:air"; cmd "clear @s"
+
+section "advanced_ae: slice 3 the two upgrade items turn providers in place"
+cmd "setblock 21 100 9 ae2:pattern_provider[push_direction=up]"
+put_pattern "21 100 9" 0 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+put_pattern "21 100 9" 1 "1*minecraft:birch_log" "4*minecraft:birch_planks"
+put_pattern "21 100 9" 2 "1*minecraft:spruce_log" "4*minecraft:spruce_planks"
+cmd "item replace block 21 100 9 container.9 with minecraft:dirt 5"; cmd "item replace block 21 100 9 container.10 with minecraft:stone 2"
+cmd "setblock 21 100 12 extendedae:ex_pattern_provider"
+put_pattern "21 100 12" 30 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+cmd "setblock 24 100 9 ae2:cable_bus{cable:\"ae2:fluix_glass_cable\",p4:{id:\"ae2:cable_pattern_provider\"}}"
+cmd "setblock 24 100 12 advanced_ae:small_adv_pattern_provider"
+put_pattern "24 100 12" 8 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+cmd "item replace block 24 100 12 container.9 with minecraft:stone 3"
+cmd "setblock 27 100 9 ae2:pattern_provider"
+w 10
+c tp 23 100 6 >/dev/null; w 10
+cmd "gamemode survival"
+HOLD(){ cmd "item replace entity @s hotbar.0 with $1 $2"; w 3; c select 1 >/dev/null; }
+HOLD advanced_ae:adv_pattern_provider_upgrade 5
+a3_sneak_block 21 100 9
+PROV=$(ae2say data get block 21 100 9)
+check "the provider upgrade turns an AE2 provider into the small advanced one" "$(c block 21 100 9)" "advanced_ae:small_adv_pattern_provider"
+for s in 0 1 2 9 10; do check "slot $s is kept" "$PROV" "Slot: ${s}b"; done
+check "push_direction=up is kept" "$(c block 21 100 9)" "push_direction=up"
+same "one upgrade item is used up in survival" "$(a3_have advanced_ae:adv_pattern_provider_upgrade)" 4
+a3_sneak_block 21 100 12
+PROV=$(ae2say data get block 21 100 12)
+check "the provider upgrade turns an ExtendedAE provider into the advanced extended one" "$(c block 21 100 12)" "advanced_ae:adv_pattern_provider"
+check "its slot 30 pattern is kept" "$PROV" "Slot: 30b"
+same "a second upgrade item is used up" "$(a3_have advanced_ae:adv_pattern_provider_upgrade)" 3
+a3_sneak_west 24 100 9
+check "the provider upgrade turns a cable pattern provider part into the small advanced part" "$(ae2say data get block 24 100 9)" 'p4: {.*id: "advanced_ae:small_adv_pattern_provider_part"'
+same "a third upgrade item is used up" "$(a3_have advanced_ae:adv_pattern_provider_upgrade)" 2
+a3_sneak_block 21 100 12
+same "the provider upgrade on an advanced extended provider does nothing and keeps the item" "$(a3_have advanced_ae:adv_pattern_provider_upgrade)" 2
+HOLD advanced_ae:adv_pattern_provider_capacity_upgrade 3
+a3_sneak_block 24 100 12
+PROV=$(ae2say data get block 24 100 12)
+check "the capacity upgrade turns the small advanced provider into the advanced extended one" "$(c block 24 100 12)" "advanced_ae:adv_pattern_provider"
+check "its pattern in slot 8 stays in slot 8" "$PROV" "Slot: 8b"
+check "its return item moves from slot 9 to slot 36" "$PROV" "Slot: 36b"
+nocheck "and slot 9 is empty" "$PROV" "Slot: 9b"
+same "one capacity upgrade is used up" "$(a3_have advanced_ae:adv_pattern_provider_capacity_upgrade)" 2
+a3_sneak_west 24 100 9
+check "the capacity upgrade leaves the small part alone (the extended part is engine-blocked)" "$(ae2say data get block 24 100 9)" 'p4: {.*id: "advanced_ae:small_adv_pattern_provider_part"'
+same "and keeps the item" "$(a3_have advanced_ae:adv_pattern_provider_capacity_upgrade)" 2
+HOLD advanced_ae:adv_pattern_provider_upgrade 2
+aae_stand_at 27.5 100 11.5; c look-at block 27 100 9 >/dev/null; w 3
+echo "  interact: $(c interact 27 100 9 | head -c 300)"; w 10
+check "without sneaking the provider's own screen opens" "$(aae_title)" "Pattern Provider"
+c close >/dev/null; w 3
+check "and the block is still the AE2 provider" "$(c block 27 100 9)" "ae2:pattern_provider"
+same "and the upgrade item is kept" "$(a3_have advanced_ae:adv_pattern_provider_upgrade)" 2
+cmd "gamemode creative"; cmd "clear @s"
+c tp 28 101 8 >/dev/null; w 10
+
+section "advanced_ae: slice 3 the seven recipes"
+RS="minecraft:redstone"; EP="minecraft:ender_pearl"; LP="ae2:logic_processor"; II="minecraft:iron_ingot"
+aae_craft smalladvpatpro advanced_ae:small_adv_pattern_provider 1 ae2:pattern_provider $RS - $EP $LP - - - - -
+aae_craft smallappupgrade advanced_ae:adv_pattern_provider_upgrade 1 $II $RS - $EP $LP - - - - -
+aae_craft largeappupgrade advanced_ae:adv_pattern_provider_capacity_upgrade 1 $II ae2:capacity_card - ae2:capacity_card ae2:engineering_processor - - - -
+aae_craft advpartenc advanced_ae:adv_pattern_encoder 1 ae2:charged_certus_quartz_crystal $RS ae2:charged_certus_quartz_crystal $RS ae2:engineering_processor $RS ae2:charged_certus_quartz_crystal $RS ae2:charged_certus_quartz_crystal
+aae_craft eaeadvpatpro advanced_ae:adv_pattern_provider 1 extendedae:ex_pattern_provider $RS - $EP $LP - - - - -
+aae_craft smalladvpatpropart advanced_ae:small_adv_pattern_provider_part 1 advanced_ae:small_adv_pattern_provider - - - - - - - -
+aae_craft smalladvpatpro2 advanced_ae:small_adv_pattern_provider 1 advanced_ae:small_adv_pattern_provider_part - - - - - - - -
+cmd "setblock 30 100 10 minecraft:air"; cmd "kill @e[type=item]"
+
+section "advanced_ae: slice 3 a pending send list, the faces, the setting and the items persist across kit_relaunch"
+cmd "gamemode creative"; cmd "clear @s"
+a3_furnace
+a3_provider advanced_ae:small_adv_pattern_provider
+a3_pat "$ME_PORT" 0 advanced_ae:adv_processing_pattern "80*minecraft:iron_ore 1*minecraft:coal" "1*minecraft:iron_ingot" "minecraft:iron_ore=1"
+w 20
+a3_open 25 100 3
+a3_at -10 76
+check "Filtered Import is on" "$(ae2say data get block $ME_PORT)" 'filtered: 1'
+c close >/dev/null; w 5
+a3_job minecraft:iron_ingot 1
+eventually "64 of the 80 ore fit the input slot" 20 5 "^lit=true | 0=minecraft:iron_ore\*64$" a3_fur
+eventually "the other 16 wait on the provider's send list with the ore's face" 20 5 "16 minecraft:iron_ore|0|0| up" ae2say data get block $ME_PORT
+cmd "clear @s"; cmd "item replace entity @s hotbar.1 with $A3_ENC_PATTERN 1"
+hand advanced_ae:adv_pattern_encoder
+a3_enc_open; aae_click_slot 1; aae_click_slot 300; a3_closeall
+SEND_BEFORE=$(ae2say data get block $ME_PORT | grep -o 'send: "[^"]*"')
+echo "  send list before the restart: $SEND_BEFORE"
+cmd "gamemode creative"
+aae_reload
+me_online "after the restart the provider is back on the network" $ME_PORT
+PROV=$(ae2say data get block $ME_PORT)
+check "after the restart the provider keeps the pattern" "$PROV" 'id: "advanced_ae:adv_processing_pattern"'
+check "after the restart the pattern keeps the ore's face" "$PROV" 'dir: 1, key: "minecraft:iron_ore|0|0|"'
+check "after the restart Filtered Import is still on" "$PROV" 'filtered: 1'
+same "after the restart the send list is unchanged" "$(echo "$PROV" | grep -o 'send: "[^"]*"')" "$SEND_BEFORE"
+cmd "item replace block $A3_FURNACE container.0 with minecraft:air"
+eventually "once the input slot has room the saved leftovers reach it, not the fuel slot" 30 5 "0=minecraft:iron_ore\*16" a3_fur
+nocheck "and the provider's send list is empty again" "$(ae2say data get block $ME_PORT)" 'send:'
+check "after the restart the upgraded AE2 provider is still the small advanced one" "$(c block 21 100 9)" "advanced_ae:small_adv_pattern_provider"
+check "it keeps its patterns" "$(ae2say data get block 21 100 9)" "Slot: 2b"
+check "after the restart the upgraded extended provider is still the advanced extended one" "$(c block 21 100 12)" "advanced_ae:adv_pattern_provider"
+check "after the restart the upgraded part is still on its cable bus" "$(ae2say data get block 24 100 9)" 'id: "advanced_ae:small_adv_pattern_provider_part"'
+check "after the restart the capacity-upgraded provider keeps the return item in slot 36" "$(ae2say data get block 24 100 12)" "Slot: 36b"
+c select 1 >/dev/null
+a3_enc_open
+same "after the restart the pattern left in the encoder is still there" "$(a3_encslot 0) / $(a3_encslot 1)" "ae2:processing_pattern / advanced_ae:adv_processing_pattern"
+c close >/dev/null; w 5
+cmd "clear @s"
+
+section "advanced_ae: slice 3 controls: only an advanced provider reads the faces"
+cmd "gamemode creative"; cmd "clear @s"
+a3_furnace
+a3_provider advanced_ae:small_adv_pattern_provider
+put_pattern "$ME_PORT" 0 "1*minecraft:iron_ore 1*minecraft:coal" "1*minecraft:iron_ingot"
+w 20
+a3_job minecraft:iron_ingot 1
+w 100
+same "control: an AE2 pattern in the advanced provider pushes everything to the touching face, which refuses the ore, so nothing moves" "$(a3_fur)" "lit=false | "
+a3_furnace
+a3_provider ae2:pattern_provider
+a3_pat "$ME_PORT" 0 advanced_ae:adv_processing_pattern "1*minecraft:iron_ore 1*minecraft:coal" "1*minecraft:iron_ingot" "minecraft:iron_ore=1"
+w 20
+a3_job minecraft:iron_ingot 1
+w 100
+same "the advanced pattern in an AE2 provider pushes plain, so the ore is refused and nothing moves" "$(a3_fur)" "lit=false | "
 
 section "advanced_ae: slice 4 (quantum computer multiblock)"
 skip "slice 4: the advanced_ae quantum blocks form a Quantum Computer that appears as a crafting CPU"

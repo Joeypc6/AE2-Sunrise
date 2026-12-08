@@ -154,7 +154,7 @@ PatternProviderUpgrade, PatternProviderCapacityUpgrade}`.
 - Block textures `textures/block/{small_,}adv_pattern_provider{,_alt,_back,_front}.png` (8); models `block/X` =
   `cube_all`, `block/X_oriented` = `cube_bottom_top` (bottom `_back`, side `_alt`, top `_front`); blockstate 7
   `push_direction` variants (copy verbatim).
-- Part textures `textures/part/small_adv_pattern_provider{,_back,_sides}.png` (3). Upstream's part model parents
+- Part textures `textures/block/part/small_adv_pattern_provider{,_back,_sides}.png` (3). Upstream's part model parents
   `ae2:part/pattern_provider_base`; in Sunrise the equivalent is `ae2:block/hz_part/cable_pattern_provider` (same
   texture variables `front`, `back`, `sides`, `particle`, `sidesStatus`).
 - Item textures `textures/item/{adv_pattern_encoder,adv_pattern_provider_upgrade,

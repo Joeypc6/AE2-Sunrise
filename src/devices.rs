@@ -190,6 +190,9 @@ pub(crate) fn swap_block(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, t
         return false;
     }
     let Some(be) = host.block_entity(level, pos) else { return false };
+    // The old slot numbers in `Items` would put every stack back where it was, beside its remapped copy below.
+    let mut data = data;
+    data.remove(&JavaString::from("Items"));
     let _ = be.replace_data(host, data);
     let dst_slots = match be.item_slot(&*host, u32::MAX) {
         Err(BlockEntityItemError::SlotOutOfBounds { slots, .. }) => slots as usize,
