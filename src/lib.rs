@@ -767,6 +767,7 @@ impl Hooks for Mod {
         bus::forget_all();
         storage::forget_all();
         parts::forget_all();
+        planes::forget_all();
         autocraft::forget_all();
         world::forget_all();
         generators::forget_all();

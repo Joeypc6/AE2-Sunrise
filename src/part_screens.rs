@@ -432,6 +432,9 @@ fn set_level_text(c: &mut PartClient, text: String) {
 }
 
 pub(crate) fn screen_click(_host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], right: bool) -> Option<Option<i32>> {
+    if crate::api::menu::part_screen(block).is_some() {
+        return None;
+    }
     let k = kind(block)?;
     if k == Kind::P2p {
         return None;
@@ -492,6 +495,9 @@ pub(crate) fn screen_click(_host: &dyn ClientHost, block: &str, data: &[i32], at
 }
 
 pub(crate) fn screen_tooltip(host: &dyn ClientHost, block: &str, data: &[i32], at: [f32; 2], lines: &mut Vec<String>) -> bool {
+    if crate::api::menu::part_screen(block).is_some() {
+        return false;
+    }
     let Some(k) = kind(block) else { return false };
     if k == Kind::P2p {
         return false;

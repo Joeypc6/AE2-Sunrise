@@ -2,7 +2,10 @@
 
 use super::fields::{Input, wrapped_tail};
 use super::{MOD_EXPORT_BUS_MENU, TAG_EXPORT_BUS_MENU, WIDTH, card_slots, inside, logic};
-use crate::api::menu::{PartScreen, ScreenTickFn, client_part_setting, register_part_screen, register_screen_input, send_part_setting, side_panel, translate};
+use crate::api::menu::{
+    PART_BACK, PART_REDSTONE, PartScreen, ScreenTickFn, client_part_setting, client_screen_data, register_part_screen, register_screen_input,
+    send_part_setting, side_panel, state_button, translate,
+};
 use mod_api::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -81,11 +84,20 @@ fn input() -> MutexGuard<'static, Input> {
     INPUT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+const REDSTONE_PLACE: [f32; 2] = [-18.0, 8.0];
+const REDSTONE_RECT: [f32; 4] = [REDSTONE_PLACE[0], REDSTONE_PLACE[1], 16.0, 16.0];
+const REDSTONE_MODES: [&str; 3] = ["Active with signal", "Active without signal", "Active once per pulse"];
+
+fn redstone_mode(data: &[i32]) -> Option<usize> {
+    let v = data.get(1).copied().unwrap_or(-1);
+    (v >= 0).then(|| v.clamp(0, 2) as usize)
+}
+
 pub(super) fn register() {
     for (menu, k) in [(TAG_EXPORT_BUS_MENU, TAG), (MOD_EXPORT_BUS_MENU, MOD)] {
         let screen = match k {
-            TAG => PartScreen { layout: layout::<TAG>, draw: draw::<TAG>, click: click::<TAG>, tooltip: no_tooltip },
-            _ => PartScreen { layout: layout::<MOD>, draw: draw::<MOD>, click: click::<MOD>, tooltip: no_tooltip },
+            TAG => PartScreen { layout: layout::<TAG>, draw: draw::<TAG>, click: click::<TAG>, tooltip },
+            _ => PartScreen { layout: layout::<MOD>, draw: draw::<MOD>, click: click::<MOD>, tooltip },
         };
         register_part_screen(menu, screen);
         // The tick is the same for both screens, so only one of them asks for it.
@@ -145,9 +157,15 @@ fn draw<const K: usize>(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32;
     for (i, b) in screen.boxes.iter().enumerate() {
         draw_box(host, d, o, b, input.text(i), input.focus() == Some(i));
     }
+    if let Some(v) = redstone_mode(&client_screen_data()) {
+        state_button(d, o, REDSTONE_PLACE, [[16.0, 0.0], [0.0, 0.0], [32.0, 0.0]][v]);
+    }
 }
 
 fn click<const K: usize>(_host: &dyn ClientHost, at: [f32; 2], right: bool) -> Option<Option<i32>> {
+    if redstone_mode(&client_screen_data()).is_some() && inside(at, REDSTONE_RECT) {
+        return Some(Some(if right { PART_REDSTONE | PART_BACK } else { PART_REDSTONE }));
+    }
     press::<K>(at, right)
 }
 
@@ -161,7 +179,13 @@ fn press<const K: usize>(at: [f32; 2], right: bool) -> Option<Option<i32>> {
     hit.map(|_| None)
 }
 
-fn no_tooltip(_host: &dyn ClientHost, _at: [f32; 2], _lines: &mut Vec<String>) -> bool {
+fn tooltip(_host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec<String>) -> bool {
+    let Some(v) = redstone_mode(&client_screen_data()) else { return false };
+    if inside(at, REDSTONE_RECT) {
+        lines.push("Redstone Mode".to_owned());
+        lines.push(format!("§7{}", REDSTONE_MODES[v]));
+        return true;
+    }
     false
 }
 

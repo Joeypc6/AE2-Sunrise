@@ -246,6 +246,10 @@ fn unbreakable(host: &dyn Host, block: &str) -> bool {
 type PlaneRates = std::collections::HashMap<(&'static str, Pos), (u64, u64)>;
 static PLANE_RATES: std::sync::LazyLock<std::sync::Mutex<PlaneRates>> = std::sync::LazyLock::new(Default::default);
 
+pub(crate) fn forget_all() {
+    PLANE_RATES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 /// An active formation plane's tick: its rate runs 5 to 60 ticks as an export bus's (2 faster after a run that placed
 /// something, 1 slower otherwise, the slowest while inactive). The ticks to wait before its next call, None when it
 /// has no work (inactive).
