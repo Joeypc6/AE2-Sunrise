@@ -363,3 +363,26 @@ Additions for AdvancedAE's Quantum Infusion fluid (`docs/addons/advanced_ae/slic
 - `register_fluid_model` adds a `FluidModel` for an addon's world fluid, or replaces the one already registered for
   the same `fluid`. Call it from `register`; AE2 hands every registered model to `register_fluid_models`, which
   applies from the next client resource load.
+
+## 12. Amendment aae3 (API 1.4)
+
+Additions for AdvancedAE's pattern providers and directional processing pattern
+(`docs/addons/advanced_ae/slices/aae3.md` §2). `API_VERSION` is `(1, 4)`. With nothing registered AE2 behaves as
+before.
+
+| Seam | Item | Java |
+|---|---|---|
+| `hosts` | `HostSpec::advanced`, `HostSpec::with_advanced_logic` | AdvancedAE `AdvPatternProviderLogic` |
+| `hosts` | `pattern_lists`, `retag_pattern` | `appeng.api.crafting.PatternDetailsHelper`, `AEProcessingPattern.getSparseInputs` |
+| `hosts` | `pattern_tooltip`, `register_pattern_look` | `appeng.crafting.pattern.EncodedPatternItem.appendHoverText`, `EncodedPatternBakedModel` |
+| `hosts` | `PatternExtension::reencode` (defaulted) | `appeng.menu.me.items.PatternEncodingTermMenu.encodeProcessingPattern` |
+| `menu` | `PROVIDER_FILTERED_IMPORT` | AdvancedAE `AAESettings.FILTERED_IMPORT` |
+
+- Only a provider registered `with_advanced_logic` asks `PatternExtension::input_face`. AE2's providers and other
+  variants push an extension's pattern as a plain processing pattern. This replaces §3.5's "every provider asks".
+- An advanced provider tries the pattern's faces first and, if an input is refused there, puts all inputs into the
+  touching face of the same machine. Leftovers keep their face; a face with no handler gets the touching face.
+- A saved send-list line is `<n> <key>`, followed by the face's name only when it is not the touching face.
+- Filtered Import covers item returns. Fluid return tanks are not filtered: the SDK has no tank admission hook.
+- AE2 adds its pattern tooltip lines to its own patterns only. An extension's item draws its own, with
+  `pattern_tooltip` for AE2's lines.

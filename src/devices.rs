@@ -1061,9 +1061,16 @@ impl BlockEntityPart for Device {
     }
 
     /// DriveBlockEntity's CellValidInventoryFilter: hoppers, pipes and shift-clicks put only storage cells into a
-    /// drive's slots.
+    /// drive's slots. An advanced provider's return slots (block or part) follow its Filtered Import.
     fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
-        (event.entity.id() == "ae2:drive").then(|| crate::cells::is_cell_item(crate::cells::sid(event.stack)))
+        match event.entity.id() {
+            "ae2:drive" => Some(crate::cells::is_cell_item(crate::cells::sid(event.stack))),
+            id if crate::bus::is_cell_block(id) => crate::bus::return_admits(event.entity, event.slot, event.stack),
+            _ => {
+                let block = crate::api::hosts::advanced_block(event.state.block())?;
+                crate::autocraft::return_admits(block, &event.entity.nbt, &event.entity.items, event.slot, event.stack)
+            }
+        }
     }
 
     fn menu_quick_move(&self, event: &mut MenuQuickMoveEvent<'_>) -> Flow {

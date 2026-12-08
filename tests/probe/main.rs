@@ -161,7 +161,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 3));
+    assert_eq!(api::API_VERSION, (1, 4));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -297,6 +297,11 @@ fn probe_seam_hosts_registries_and_signatures() {
     let _rh: fn(&mut dyn Registrar, HostSpec) -> Result<(), ApiError> = hosts::register_host;
     let _rc: fn(&mut dyn Registrar, &'static str, CpuRole) -> Result<(), ApiError> = hosts::register_cpu_block;
     let _bc: fn(&dyn Host, &ItemStack, KeyType, i64, i32, f64) -> Box<dyn CellInventory> = hosts::basic_cell;
+    assert!(spec_36.with_advanced_logic().advanced && !spec_36.advanced);
+    let _pl: fn(&ItemStack) -> Option<(Vec<(AeKey, i64)>, Vec<(AeKey, i64)>)> = hosts::pattern_lists;
+    let _rt: fn(&dyn Host, &ItemStack, &str) -> Option<ItemStack> = hosts::retag_pattern;
+    let _pt: fn(&dyn ClientHost, &ItemStack) -> Vec<String> = hosts::pattern_tooltip;
+    let _lk: fn(&mut dyn Registrar, &'static str) = hosts::register_pattern_look;
 }
 
 #[test]
@@ -321,6 +326,7 @@ fn probe_seam_menu_consts_and_signatures() {
     assert_ne!(menu::PROVIDER_BLOCKING, menu::PROVIDER_LOCK);
     assert_ne!(menu::PROVIDER_LOCK, menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL);
     assert_ne!(menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL, menu::PROVIDER_PRIORITY);
+    assert_ne!(menu::PROVIDER_FILTERED_IMPORT, menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL);
 
     let _kn: fn(&dyn ClientHost, &AeKey) -> String = menu::key_name;
     let _dk: fn(&dyn ClientHost, &mut dyn DrawContext, &AeKey, [f32; 2], Option<&str>) = menu::draw_key;

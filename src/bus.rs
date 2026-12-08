@@ -2624,6 +2624,17 @@ pub(crate) fn set_item_slot(host: &mut dyn ServerHost, level: LevelRef, pos: Pos
 
 // ---- Capabilities by side: each side answers as its own part would
 
+/// Filtered Import for the cell's `slot` (`can_place_item`): the advanced provider part on that side answers.
+pub(crate) fn return_admits(cell: &Fields, slot: usize, offered: &ItemStack) -> Option<bool> {
+    let side = slot / SLOTS;
+    let id = read_cell(&cell.nbt).parts.get(side)?.clone()?;
+    if !crate::api::hosts::is_advanced(&id) {
+        return None;
+    }
+    let part = side_fields(cell, side);
+    crate::autocraft::return_admits(&id, &part.nbt, &part.items, slot % SLOTS, offered)
+}
+
 /// A side's run of the cell's slots or tanks.
 pub(crate) struct Slice<R: 'static> {
     pub(crate) inner: Capability<dyn ResourceHandler<R>>,
