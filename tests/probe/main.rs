@@ -161,7 +161,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 4));
+    assert_eq!(api::API_VERSION, (1, 5));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -289,6 +289,9 @@ fn probe_seam_hosts_registries_and_signatures() {
     ));
 
     assert_eq!(hosts::register_cluster_rule(&PROBE_CLUSTER_RULE), Ok(()));
+    assert_eq!(PROBE_CLUSTER_RULE.capacity(&[]), None);
+    let capacity = hosts::CpuCapacity::new(5, 7);
+    assert_eq!((capacity.bytes, capacity.co_processors), (5, 7));
     assert_eq!(hosts::register_pattern_extension(&PROBE_PATTERN_EXT), Ok(()));
     assert_eq!(hosts::register_pattern_extension(&PROBE_PATTERN_EXT), Ok(()));
 

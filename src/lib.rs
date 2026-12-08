@@ -554,6 +554,7 @@ impl Hooks for Mod {
         config::load(&*host);
         commands::add_debug("plan", autocraft::debug_plan);
         commands::add_debug("plans", autocraft::debug_plans);
+        commands::add_debug("cpus", autocraft::debug_cpus);
         commands::register(event);
         testworld::register_commands(event); // F15: `/ae2 compass`, `/ae2 setuptestworld`
         event.commands.push(commands_menu::command());

@@ -179,7 +179,7 @@ pub(crate) fn record_host(spec: HostSpec) -> Result<bool, ApiError> {
     Ok(true)
 }
 
-fn record_cpu_block(block: &'static str, role: CpuRole) -> Result<bool, ApiError> {
+pub(crate) fn record_cpu_block(block: &'static str, role: CpuRole) -> Result<bool, ApiError> {
     if block.is_empty() {
         return Err(ApiError::Invalid("cpu block id must not be empty".to_owned()));
     }
@@ -528,23 +528,42 @@ pub enum CpuRole {
     Monitor,
 }
 
-/// A cluster rule an addon's multiblock follows instead of AE2's (CraftingCPUCalculator: a full cuboid with at least
-/// one storage block). Asked for every cluster with a block it `owns`.
+/// What a formed cluster offers (ICraftingCPU.getAvailableStorage, getCoProcessors), when its rule works it out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CpuCapacity {
+    pub bytes: i64,
+    pub co_processors: i32,
+}
+
+impl CpuCapacity {
+    pub fn new(bytes: i64, co_processors: i32) -> Self {
+        Self { bytes, co_processors }
+    }
+}
+
+/// An addon multiblock's rule in place of AE2's CraftingCPUCalculator; its blocks cluster only with each other.
 pub trait ClusterRule: Send + Sync {
-    /// Whether `block` is one of this rule's blocks (a cluster with one of them is judged by this rule).
+    /// Whether `block` is one of this rule's blocks.
     fn owns(&self, block: &str) -> bool;
     /// Whether the connected blocks form a working CPU.
     fn valid(&self, blocks: &[(Pos, &str)]) -> bool;
+    /// A `valid` cluster's bytes and co-processors; None: AE2 sums its blocks' roles.
+    fn capacity(&self, blocks: &[(Pos, &str)]) -> Option<CpuCapacity> {
+        let _ = blocks;
+        None
+    }
 }
 
-/// Makes the addon block `block` a crafting CPU block with `role` (AE2's block entity Part on the addon's type, as
-/// `register_host`). Call it from the addon's `register` hook.
+/// Makes `block` a crafting CPU block with `role`, AE2's block entity Part and CPU screen; call it from `register`.
 pub fn register_cpu_block(r: &mut dyn Registrar, block: &'static str, role: CpuRole) -> Result<(), ApiError> {
     if !record_cpu_block(block, role)? {
         return Ok(());
     }
     let kind = block.split_once(':').map_or(block, |(_, path)| path);
     crate::devices::register_device_blocks(r, kind, &[block]);
+    // After the record: Mod::container_of gives the CPU menu to what is already a crafting block.
+    crate::declare_storage_for(r, block);
     Ok(())
 }
 
@@ -760,11 +779,26 @@ pub(crate) fn cpu_role(block: &str) -> Option<CpuRole> {
     CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, role)| *role)
 }
 
-/// A registered rule's verdict on a cluster (net::crafting_clusters); None: AE2's cuboid rule judges it.
-#[allow(dead_code)] // Called once s0-seam-hooks lands.
-pub(crate) fn cluster_valid(blocks: &[(Pos, &str)]) -> Option<bool> {
+/// The first registered rule owning one of `blocks`.
+fn rule_of(blocks: &[(Pos, &str)]) -> Option<&'static dyn ClusterRule> {
     let rules = CLUSTER_RULES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    rules.iter().find(|r| blocks.iter().any(|(_, b)| r.owns(b))).map(|r| r.valid(blocks))
+    rules.into_iter().find(|r| blocks.iter().any(|(_, b)| r.owns(b)))
+}
+
+/// A registered rule's verdict on a cluster (net::crafting_clusters); None: AE2's cuboid rule judges it.
+pub(crate) fn cluster_valid(blocks: &[(Pos, &str)]) -> Option<bool> {
+    rule_of(blocks).map(|r| r.valid(blocks))
+}
+
+/// The capacity of a cluster's rule (autocraft::refresh_cpus); None: AE2's sum.
+pub(crate) fn cluster_capacity(blocks: &[(Pos, &str)]) -> Option<CpuCapacity> {
+    rule_of(blocks).and_then(|r| r.capacity(blocks))
+}
+
+/// The block's cluster family: its rule's index, None for AE2's own (MBCalculator.isValidBlockEntity).
+pub(crate) fn cluster_family(block: &str) -> Option<usize> {
+    let rules = CLUSTER_RULES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    rules.iter().position(|r| r.owns(block))
 }
 
 /// A registered pattern item: whether it is processing (autocraft::is_pattern, autocraft::decode).
@@ -815,6 +849,8 @@ mod tests {
         assert_eq!(cpu_role("ae2:crafting_unit"), None);
         assert_eq!(cpu_role("unreg:cpu"), None);
         assert_eq!(cluster_valid(&[([0, 0, 0], "ae2:crafting_unit")]), None);
+        assert_eq!(cluster_capacity(&[([0, 0, 0], "ae2:crafting_unit")]), None);
+        assert_eq!(cluster_family("ae2:crafting_unit"), None);
         assert_eq!(pattern_item("ae2:processing_pattern"), None);
         assert_eq!(pattern_item("unreg:pattern"), None);
         let def = AeKey::item("ae2:processing_pattern", "", 0, 0);
@@ -1049,6 +1085,35 @@ mod tests {
         assert_eq!(register_cluster_rule(&RULE), Ok(()));
         assert_eq!(cluster_valid(&[([0, 0, 0], "thost:qc_storage")]), Some(false));
         assert_eq!(cluster_valid(&[([0, 0, 0], "thost:qc_storage"), ([1, 0, 0], "ae2:crafting_unit")]), Some(true));
+        assert_eq!(cluster_capacity(&[([0, 0, 0], "thost:qc_storage")]), None);
+
+        struct SizedRule;
+        impl ClusterRule for SizedRule {
+            fn owns(&self, block: &str) -> bool {
+                block == "thost:sized_core"
+            }
+            fn valid(&self, _: &[(Pos, &str)]) -> bool {
+                true
+            }
+            fn capacity(&self, blocks: &[(Pos, &str)]) -> Option<CpuCapacity> {
+                Some(CpuCapacity::new(1000 * blocks.len() as i64, 3))
+            }
+        }
+        static SIZED: SizedRule = SizedRule;
+        assert_eq!(register_cluster_rule(&SIZED), Ok(()));
+        let sized = [([0, 0, 0], "thost:sized_core"), ([1, 0, 0], "thost:sized_core")];
+        assert_eq!(cluster_capacity(&sized), Some(CpuCapacity::new(2000, 3)));
+        assert!(cluster_family("thost:sized_core").is_some());
+        assert!(cluster_family("thost:qc_storage").is_some());
+        assert_ne!(cluster_family("thost:sized_core"), cluster_family("thost:qc_storage"));
+    }
+
+    #[test]
+    fn a_recorded_cpu_block_opens_the_cpu_screen() {
+        assert!(crate::Mod::container_of("thost:menu_cpu").is_none());
+        assert_eq!(record_cpu_block("thost:menu_cpu", CpuRole::Unit), Ok(true));
+        let container = crate::Mod::container_of("thost:menu_cpu").expect("a CPU block has a container");
+        assert_eq!(container.menu.as_deref(), Some("ae2:crafting_cpu"));
     }
 
     #[test]

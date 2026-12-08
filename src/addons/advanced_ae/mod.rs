@@ -6,6 +6,7 @@ pub(crate) mod encoder;
 pub(crate) mod fluid;
 pub(crate) mod pattern;
 pub(crate) mod provider;
+pub(crate) mod quantum;
 pub(crate) mod reaction;
 pub(crate) mod recipes;
 pub(crate) mod ui;
