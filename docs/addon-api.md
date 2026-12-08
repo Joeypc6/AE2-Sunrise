@@ -407,3 +407,31 @@ Additions for AdvancedAE's Quantum Computer (`docs/addons/advanced_ae/slices/aae
   mixed cluster by the rule.
 - `register_cpu_block` also declares the block's CPU container (menu `ae2:crafting_cpu`), so a formed addon CPU opens
   AE2's CPU screen.
+
+## 14. Amendment aae5 (API 1.6)
+
+Additions for AdvancedAE's Quantum Armor (`docs/addons/advanced_ae/slices/aae5.md` §2). `API_VERSION` is `(1, 6)`.
+With nothing registered AE2 behaves as before.
+
+| Seam | Item | Java |
+|---|---|---|
+| `player` | `PlayerHooks`, `register_player_hooks` | NeoForge `PlayerTickEvent.Pre`, `ClientTickEvent.Post`, `MovementInputUpdateEvent`, `ItemAttributeModifierEvent`, `LivingEvent.LivingJumpEvent`, `LivingFallEvent`, `LivingIncomingDamageEvent`, `LivingDamageEvent.Pre`, `LivingBreatheEvent`, `PlayerEvent.BreakSpeed`, `EntityRenderersEvent.AddLayers` |
+| `wireless` | `register_linkable` | `appeng.api.features.GridLinkables.register`, `IGridLinkableHandler` |
+| `wireless` | `link_of`, `LinkedNode`, `linked_node` | `appeng.items.tools.powered.WirelessTerminalItem.getLinkedGrid` |
+| `wireless` | `linked_list`, `linked_insert`, `linked_extract`, `linked_inject_energy`, `linked_extract_energy`, `linked_is_craftable` | `MEStorage`, `IEnergyService`, `ICraftingService.isCraftable` of that grid |
+| `menu` | `open_item_cell_workbench` | `appeng.menu.implementations.CellWorkbenchMenu` on an `ItemMenuHost` |
+| `menu` | `open_craft_amount` | `appeng.menu.me.crafting.CraftAmountMenu.open` with `MenuLocators.forInventorySlot` |
+| `storage` | `register_powered_item`, `item_power`, `set_item_power` | `appeng.items.tools.powered.powersink.AEBasePoweredItem`, `appeng.api.implementations.items.IAEItemPowerStorage` |
+
+- Player hooks run for every registered listener in registration order, after AE2's own handling. A listener that
+  sets `cancelled` ends the event: later listeners are not asked.
+- `linked_node` answers only for a loaded level with an access point on a grid. It checks no range or booster rule;
+  those are the item's own.
+- `open_item_cell_workbench` and `open_craft_amount` take a slot in `ItemPlace::PlayerSlot`'s numbers. Call them from
+  a server tick: a payload handler cannot read the player's slots.
+- The portable workbench keeps its cell, cards and config in the host item's custom data (`ae2:workbench`). It takes
+  an armor slot (100..=103) as well as an inventory slot.
+- The craft amount and confirm screens opened by `open_craft_amount` work on the linked grid in any loaded level and
+  return to no screen.
+- A registered powered item's capacity is the one given: Energy Cards do not raise it. Its bar is AE2's, always shown.
+  Ids in the `ae2` namespace are refused.

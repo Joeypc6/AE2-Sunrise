@@ -21,6 +21,8 @@ sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
 
 [dependencies]
+# Draws the AdvancedAE Quantum Armor in 3D when installed.
+geckolib = { version = "^5.0", optional = true }
 # The W guide's pages are files (assets/ae2/ae2guide) GuideME reads; AE2's JEI categories; AE2's Jade lines.
 guideme = { version = "^0.1", optional = true }
 jei = { version = "^26.3", optional = true }
