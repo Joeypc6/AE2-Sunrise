@@ -1,0 +1,138 @@
+== ae2-net-power in game: commit b2ce35f, 2026-12-08T04:23Z, Linux x86_64, Sunrise 814d486, world AE2TestNet
+== suite tests/ae2/net_power.sh
+== row 1: channel modes change how many devices a smart cable and an ad hoc network run
+PASS the mode starts at default
+PASS default, controller: 8 of 11 interfaces have a channel
+PASS default, controller: the first smart cable carries 8 channels
+PASS default, no controller: 0 of 11 interfaces are active
+PASS default, no controller: too_many=true
+PASS x2, controller: 11 of 11 interfaces have a channel
+PASS x2, controller: the first smart cable carries 11 channels
+PASS x2, no controller: 11 of 11 interfaces are active
+PASS x2, no controller: too_many=false
+PASS infinite, controller: 11 of 11 interfaces have a channel
+PASS infinite, controller: the first smart cable carries 11 channels
+PASS infinite, no controller: 11 of 11 interfaces are active
+PASS infinite, no controller: too_many=false
+PASS default, controller: 8 of 11 interfaces have a channel
+PASS default, controller: the first smart cable carries 8 channels
+PASS default, no controller: 0 of 11 interfaces are active
+PASS default, no controller: too_many=true
+  screenshot ae2-net-power-b2ce35f-channel-runs.png
+PASS the mode is back to default
+PASS the channels option x2 in common.json, reloaded: 11 of 11 interfaces have a channel
+PASS the channels option back to default, reloaded: 8 of 11
+== row 2: energy cells and dense energy cells store AE, change their look and drive a comparator
+PASS empty energy cell: no stored AE
+PASS empty energy cell: fullness=0
+PASS empty energy cell: the comparator reads 0
+PASS empty dense energy cell: no stored AE
+PASS empty dense energy cell: fullness=0
+PASS empty dense energy cell: the comparator reads 0
+PASS energy cell: stored AE rises above 0
+PASS energy cell: the comparator reads above 0
+PASS energy cell: reaches a quarter (50000 of 200000 AE)
+PASS energy cell: its fill look changes (fullness at least 1)
+PASS energy cell: the comparator reads at least 4
+PASS dense energy cell: stored AE passes the energy cell's whole capacity
+PASS dense energy cell: reaches a quarter (400000 of 1600000 AE)
+PASS dense energy cell: its fill look changes (fullness at least 1)
+PASS dense energy cell: the comparator reads at least 4
+  screenshot ae2-net-power-b2ce35f-energy-cells-charged.png
+PASS energy cell keeps its AE without the generators (117004.32 AE)
+PASS dense energy cell keeps its AE without the generators (448216.8400000003 AE)
+  energy cell: 117004.32 AE, fullness 2, comparator 9; dense: 448216.8400000003 AE, fullness 1, comparator 4
+== row 2: an empty energy cell beside a creative energy cell (AE2 Java: stays empty, fullness 0, comparator 0)
+PASS the cell beside a creative cell holds no AE
+FAIL and shows empty (fullness=0), as its own stored AE says: got [4], want [0]
+FAIL and its comparator reads 0, as its own stored AE says: got [15], want [0]
+  screenshot ae2-net-power-b2ce35f-energy-cell-beside-creative.png
+PASS control: without the creative cell the same cell reads fullness=0 and comparator 0
+== row 3: parts and facades used on the block beside a cable bus go onto the cable bus
+PASS a cable item used on the floor makes a cable bus
+  aimed at: {"block": {"block": "minecraft:stone", "distance": 2.277096790277968, "face": "up", "loaded": true, "point": [364.5, 100.0, 4.899759462816698], "pos": [364, 99, 4], "state": "minecraft:stone"}, "entity": null, "kind": "block"}
+PASS a terminal used on the floor under the bus goes onto the bus's down side
+  aimed at: {"block": {"block": "minecraft:stone", "distance": 2.198313084169804, "face": "west", "loaded": true, "point": [365.0, 100.15027401663215, 4.8500108186829785], "pos": [365, 100, 4], "state": "minecraft:stone"}, "entity": null, "kind": "block"}
+PASS a facade used on the west face of the block east of the bus goes onto the bus's east side
+  aimed at: {"block": {"block": "minecraft:stone", "distance": 2.198313084169804, "face": "east", "loaded": true, "point": [364.0, 100.15027401663215, 4.8500108186829785], "pos": [363, 100, 4], "state": "minecraft:stone"}, "entity": null, "kind": "block"}
+PASS an export bus used on the east face of the block west of the bus goes onto the bus's west side
+PASS the bus still holds its cable
+  screenshot ae2-net-power-b2ce35f-part-and-facade-on-bus.png
+PASS the placed terminal is a working node on the bus
+PASS the placed export bus is a working node on the bus
+== row 4: quantum network bridge carries the network and its storage to the far side
+PASS bridge at z=5 forms: chamber
+PASS bridge at z=5 forms: edge
+PASS bridge at z=5 forms: corner
+PASS bridge at z=36 forms: chamber
+PASS bridge at z=36 forms: edge
+PASS bridge at z=36 forms: corner
+PASS without singularities the far interface is offline
+PASS 12 diamonds stored on the near side
+PASS with matching singularities the far interface is online
+PASS the far interface is on the near controller's grid
+PASS the far interface counts the 12 diamonds stored on the near side
+PASS 7 emeralds stored from the far side
+PASS the near interface counts the 7 emeralds
+PASS the chambers are lit
+  screenshot ae2-net-power-b2ce35f-quantum-bridge.png
+PASS taking one singularity out cuts the far side off
+== row 4: a pair across dimensions (overworld to the nether)
+PASS the player is in the nether
+PASS nether side without a singularity: offline
+PASS nether side with the matching singularity: online, powered from the overworld
+PASS the nether interface counts the 12 diamonds stored in the overworld
+  screenshot ae2-net-power-b2ce35f-quantum-bridge-nether.png
+PASS nether side with its singularity taken out: offline again
+== row 6: toggle bus and inverted toggle bus join their front side by redstone
+PASS toggle bus, no redstone: the sub-network is cut off
+PASS toggle bus, redstone: the sub-network is online
+PASS toggle bus, redstone: one grid with the controller
+PASS toggle bus, redstone: the sub-network sees the 9 diamonds
+PASS toggle bus, redstone removed: cut off again
+PASS inverted toggle bus, no redstone: the sub-network is online
+PASS inverted toggle bus, no redstone: one grid with the controller
+PASS inverted toggle bus, redstone: the sub-network is cut off
+PASS inverted toggle bus, redstone removed: online again
+== row 6: quartz fiber shares power only
+PASS without a fiber the second network has no power
+PASS through the quartz fiber the second network is powered
+  grids: first grid=10, second grid=12
+PASS the two networks stay separate grids
+PASS the second network does not see the first's diamonds
+PASS the second network counts its own emeralds
+PASS the first network does not see the second's emeralds
+PASS the first network counts its own diamonds
+PASS the far energy cell starts empty
+PASS AE made on one side of a fiber is stored in the energy cell on the other
+  screenshot ae2-net-power-b2ce35f-quartz-fiber.png
+== row 7: a vibration chamber burns coal into an unpowered energy cell
+PASS the energy cell starts with no AE
+PASS the chamber is lit
+PASS one coal was taken to burn, three wait
+PASS AE arrives in the energy cell
+  screenshot ae2-net-power-b2ce35f-vibration-chamber.png
+PASS the chamber burns all 4 coal and goes out
+PASS no coal is left in the chamber
+  energy cell after 4 coal: 32000.000000000004 AE (AE2: 4 x 1600 burn ticks x 5 AE = 32000)
+PASS 4 coal delivered 32000 AE to the energy cell
+PASS the stored AE powers a device on that network
+  energy cell after the interface ran on it: 31733.906250000004 AE
+PASS the device drains the cell's stored AE
+== row 5: after a restart with AE2_PERF, energy cells kept their AE; idle import buses sleep and wake
+PASS after the restart the energy cell holds the same AE
+PASS after the restart the dense energy cell holds the same AE
+PASS after the restart both keep their fill look
+PASS after the restart both keep their comparator reading
+PASS all 40 import buses are on the network with a channel
+  AE2 block entity runs a tick: no buses 4.5, 40 idle buses 6.7, 40 working buses 12.1 (40 awake buses would add 40)
+PASS 40 idle buses add far fewer than 40 runs a tick (they sleep)
+PASS working buses run more often than idle ones (the measure sees wakes)
+PASS the chests are empty again before the wake check
+  an idle bus took the diamond after 30 ticks (ImportBus tick rate 5 to 40)
+PASS an idle import bus wakes and takes a new item within 60 ticks
+PASS the item arrived in network storage
+PASS the mode is back to default
+RESULT pass=104 fail=2 skip=0
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.
