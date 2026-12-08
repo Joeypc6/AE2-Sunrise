@@ -2,7 +2,7 @@
 
 use super::menu::{self, card_on, toggle_card};
 use super::screen;
-use super::wire::{CARDS, HOTKEYS, HotkeyAction, NET_ARMOR, PIECES};
+use super::wire::{self, CARDS, HOTKEYS, HotkeyAction, NET_ARMOR, PIECES};
 use crate::addons::advanced_ae as ids;
 use crate::api::AeKey;
 use crate::api::menu::{PROTOCOL, open_craft_amount, open_item_cell_workbench, rate_ok, register_server_tick};
@@ -177,7 +177,7 @@ fn target_key(host: &mut dyn ServerHost, player: u128, pos: [i32; 3]) -> Option<
     if far {
         return None;
     }
-    let level = host.level(host.dimension())?;
+    let level = host.player(player)?.level(&*host)?;
     let id = level.block(&*host, pos)?.id(&*host)?.to_owned();
     let key = AeKey::item(&id, "", 0, 0);
     stack_of_key(&*host, &key, 1).map(|_| key)
@@ -185,7 +185,8 @@ fn target_key(host: &mut dyn ServerHost, player: u128, pos: [i32; 3]) -> Option<
 
 /// `QuantumChestplate.attemptCraftingTarget`.
 fn pick_craft(host: &mut dyn ServerHost, player: u128, target: Option<[i32; 3]>) {
-    if !enabled_card(host, player, CHEST, card_index(ids::PICK_CRAFT_CARD)) {
+    let card = card_index(ids::PICK_CRAFT_CARD);
+    if !enabled_card(host, player, CHEST, card) {
         return;
     }
     let Some(key) = target.and_then(|pos| target_key(host, player, pos)) else {
@@ -193,12 +194,19 @@ fn pick_craft(host: &mut dyn ServerHost, player: u128, target: Option<[i32; 3]>)
     };
     let slot = PIECES[CHEST].1.slot();
     let Some(chest) = ItemPlace::PlayerSlot { player, slot }.with_stack(host, |s| s.project()).flatten() else { return };
+    let creative = host.player(player).and_then(|p| p.is_creative(&*host)) == Some(true);
+    if !creative && !wire::powered(&chest, card) {
+        return;
+    }
     let Some(link) = link_of(&chest) else { return say_key(host, player, "chat.ae2.DeviceNotLinked") };
     let Some(node) = linked_node(&*host, &link) else { return say_key(host, player, "chat.ae2.LinkedNetworkNotFound") };
     if !linked_is_craftable(&*host, node, &key) {
         return say_key(host, player, "gui.advanced_ae.ItemNotCraftable");
     }
-    open_craft_amount(host, player, slot, node, &key);
+    if open_craft_amount(host, player, slot, node, &key) && !creative {
+        let cost = f64::from(CARDS[card].cost);
+        menu::edit_piece(host, player, slot, |stack| wire::charge(stack, cost, false));
+    }
 }
 
 fn run(host: &mut dyn ServerHost, player: u128, action: HotkeyAction, target: Option<[i32; 3]>) {

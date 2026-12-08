@@ -545,7 +545,7 @@ impl Hooks for Mod {
         };
         rules::break_speed(h, event);
         api::player::dispatch_break_speed(h, event);
-        Flow::Continue
+        if event.cancelled { Flow::Cancel } else { Flow::Continue }
     }
 
     // ---- The addons' global hooks (api::player); AE2 itself does nothing in them.
@@ -564,7 +564,7 @@ impl Hooks for Mod {
 
     fn living_travel(&self, context: &dyn LoopContext, event: &mut LivingTravelEvent<'_>) -> Flow {
         api::player::dispatch_travel(context, event);
-        Flow::Continue
+        if event.cancelled { Flow::Cancel } else { Flow::Continue }
     }
 
     fn living_jump_power(&self, context: &dyn LoopContext, event: &mut LivingJumpPowerEvent<'_>) {
@@ -573,12 +573,12 @@ impl Hooks for Mod {
 
     fn living_fall(&self, context: &dyn LoopContext, event: &mut LivingFallEvent<'_>) -> Flow {
         api::player::dispatch_fall(context, event);
-        Flow::Continue
+        if event.cancelled { Flow::Cancel } else { Flow::Continue }
     }
 
     fn living_incoming_damage(&self, level: &mut dyn HitHost, event: &mut LivingIncomingDamageEvent<'_>) -> Flow {
         api::player::dispatch_incoming_damage(level, event);
-        Flow::Continue
+        if event.cancelled { Flow::Cancel } else { Flow::Continue }
     }
 
     fn living_damage_pre(&self, level: &mut dyn HitHost, event: &mut LivingDamagePreEvent<'_>) {

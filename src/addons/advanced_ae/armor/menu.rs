@@ -343,7 +343,7 @@ fn stage_stack_edit(ed: &mut ItemComponentEditor<'_>, f: impl FnOnce(&mut ItemSt
     ed.apply_components(&changed).is_ok()
 }
 
-fn edit_piece(host: &mut dyn ServerHost, player: u128, slot: i32, f: impl FnOnce(&mut ItemStack)) -> bool {
+pub(super) fn edit_piece(host: &mut dyn ServerHost, player: u128, slot: i32, f: impl FnOnce(&mut ItemStack)) -> bool {
     let place = ItemPlace::PlayerSlot { player, slot };
     host.transaction(|host, tx| {
         let mut ok = false;
@@ -624,7 +624,9 @@ fn install_tick(host: &mut dyn ServerHost, player: u128, menu: MenuRef, s: &Sess
     let Some(card) = card.filter(|_| done) else { return };
     let slot = PIECES[s.selected].1.slot();
     if edit_piece(host, player, slot, |stack| set_installed(stack, card, Some(Installed::fresh(card)))) {
-        put(host, player, menu, None);
+        if put(host, player, menu, None) {
+            save_pending(host, player, s.host_slot, None);
+        }
     }
 }
 
