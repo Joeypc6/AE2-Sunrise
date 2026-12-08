@@ -243,8 +243,11 @@ fn try_request_slot(
             slot.status = RequestStatus::Missing;
         }
         // Upstream's PLAN: the grid is still working the request out.
+        // Keep Missing steady while re-checking so the status icon and blockstate do not blink.
         Err(ApiError::Calculating) => {
-            slot.status = RequestStatus::Plan;
+            if slot.status != RequestStatus::Missing {
+                slot.status = RequestStatus::Plan;
+            }
         }
         Err(_) => {
             slot.status = RequestStatus::Idle;
@@ -685,5 +688,33 @@ mod tests {
         assert!(tick_requester_with(&mut backend, pos, &mut state));
         assert_eq!(state.slots[0].status, RequestStatus::Link);
         assert!(state.slots[0].link.is_some());
+    }
+
+    #[test]
+    fn missing_stays_missing_while_calculating() {
+        let mut backend = MockBackend::default();
+        let planks = oak_planks();
+        backend.craftable.insert(planks.clone());
+        backend.next_error = Some(ApiError::MissingIngredients);
+
+        let mut state = RequesterState::new(1);
+        state.set_slot_key(0, Some(planks), 4);
+        state.set_slot_amount(0, 16);
+
+        let pos = [5, 64, 5];
+        assert!(tick_requester_with(&mut backend, pos, &mut state));
+        assert_eq!(state.slots[0].status, RequestStatus::Missing);
+
+        // Re-planning asynchronously must not blink back to Plan / Idle.
+        backend.next_error = Some(ApiError::Calculating);
+        state.tick_cooldown = 0;
+        assert!(!tick_requester_with(&mut backend, pos, &mut state));
+        assert_eq!(state.slots[0].status, RequestStatus::Missing);
+
+        // Once ingredients arrive and planning finishes, Missing advances to Link.
+        backend.next_error = None;
+        state.tick_cooldown = 0;
+        assert!(tick_requester_with(&mut backend, pos, &mut state));
+        assert_eq!(state.slots[0].status, RequestStatus::Link);
     }
 }
