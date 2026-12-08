@@ -4,7 +4,9 @@
 //!   mode shows (ShowPatternProviders: the visible ones, the visible ones with an empty slot, all of them; a provider
 //!   is visible unless its own "show in pattern access terminal" is off), each with its group (PatternContainerGroup:
 //!   the machine it faces, by its item; facing several, the provider itself and the machines in its tooltip; facing
-//!   none, the provider), its sort value, its position and its slots. In the "not full" mode a provider shown once
+//!   none, the provider), its sort value, its position and its slots. A formed Assembler Matrix's pattern cores are
+//!   listed as providers (group: the core's own block, no machines; slots: the role's; crafting-type patterns only).
+//!   In the "not full" mode a provider shown once
 //!   stays while the terminal is open (pinnedHosts), so it doesn't vanish as its last slot fills.
 //! - **Clicks** (PatternAccessTermMenu.doAction), all checked on the server: the provider is one the player was
 //!   sent, still a provider on the terminal's online grid; only an encoded pattern goes in, one to a slot; Shift
@@ -14,6 +16,7 @@
 //!   provider, the terminal style's rows, the scroll bar, the search box (a pattern's outputs' names or the group's
 //!   name), the toolbar's terminal style and display mode buttons, tooltips (the group's machines, the patterns).
 
+use crate::api::hosts::MatrixRole;
 use crate::api::menu::{PatternClick, PatternProviderView};
 use crate::autocraft::{ENC, NET_PAT, PAT_SLOT, is_pattern, is_provider};
 use crate::cells::*;
@@ -77,6 +80,32 @@ pub(crate) fn group_word(own: &str, machines: &[String]) -> String {
         1 => distinct[0].clone(),
         _ => format!("{own}|{}", distinct.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")),
     }
+}
+
+/// The slots of an Assembler Matrix pattern core the terminal lists: its role's, once its matrix has formed.
+pub(crate) fn core_slots(role: Option<MatrixRole>, formed: bool) -> Option<usize> {
+    match role {
+        Some(MatrixRole::Pattern { slots }) if formed => Some(slots),
+        _ => None,
+    }
+}
+
+/// Whether a carried item goes into a listed device's slot: any encoded pattern for a provider, only a crafting-type
+/// one for a matrix pattern core.
+pub(crate) fn takes_pattern(core: bool, item: &str) -> bool {
+    is_pattern(item) && (!core || crate::matrix::assembler_pattern(item))
+}
+
+/// The slots of a grid device the terminal lists (a pattern provider, or a formed matrix's pattern core); None for any other block.
+fn listed_slots(dim: &'static str, pos: Pos, block: &str) -> Option<usize> {
+    if is_provider(block) {
+        return Some(crate::api::hosts::provider_slots(block));
+    }
+    core_slots(crate::api::hosts::matrix_role(block).map(|(role, _)| role), crate::net::matrix_of(dim, pos).is_some())
+}
+
+fn is_core(block: &str) -> bool {
+    !is_provider(block) && matches!(crate::api::hosts::matrix_role(block), Some((MatrixRole::Pattern { .. }, _)))
 }
 
 /// What a slot click does (doAction): the slot's new content and the cursor's, or None for no change.
@@ -170,9 +199,13 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
         });
         return format!("#s {mode}\n#off\n");
     };
-    let mut list: Vec<(Pos, String)> = crate::net::grid_devices(dim, pos, true).unwrap_or_default().into_iter().filter(|(_, b)| is_provider(b)).collect();
-    list.retain(|(p, _)| online_grid(dim, *p) == Some(grid));
-    list.sort_by_key(|(p, _)| (sort_value(*p), *p));
+    let mut list: Vec<(Pos, String, usize)> = crate::net::grid_devices(dim, pos, true)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(p, b)| listed_slots(dim, p, &b).map(|n| (p, b, n)))
+        .collect();
+    list.retain(|(p, _, _)| online_grid(dim, *p) == Some(grid));
+    list.sort_by_key(|(p, _, _)| (sort_value(*p), *p));
     let pinned = with_server(|s| {
         if mode != 1 {
             s.pinned.remove(&player);
@@ -182,10 +215,9 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
     let mut out = format!("#s {mode}\n");
     let mut sent = Vec::new();
     let mut pin = HashSet::new();
-    for (p, b) in &list {
+    for (p, b, n_slots) in &list {
         let hidden = crate::bus::nbt_at(&*host, level, *p).is_some_and(|n| nbt_i64(&n, "pat_hide") != 0);
-        let n_slots = crate::api::hosts::provider_slots(b);
-        let slots: Vec<Option<ItemStack>> = (0..n_slots).map(|i| crate::bus::item_slot(&*host, level, *p, i)).collect();
+        let slots: Vec<Option<ItemStack>> = (0..*n_slots).map(|i| crate::bus::item_slot(&*host, level, *p, i)).collect();
         let full = slots.iter().all(Option::is_some);
         if !shown(mode, hidden, full, pinned.contains(p)) {
             continue;
@@ -196,8 +228,12 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
         if sent.len() >= MAX_PROVIDERS || out.len() > 28_000 {
             break;
         }
-        let own = if crate::api::hosts::base_of(b) == "ae2:cable_pattern_provider" { "ae2:cable_pattern_provider" } else { "ae2:pattern_provider" };
-        let group = group_word(own, &machines(host, level, *p, b));
+        let group = if is_core(b) {
+            group_word(b, &[])
+        } else {
+            let own = if crate::api::hosts::base_of(b) == "ae2:cable_pattern_provider" { "ae2:cable_pattern_provider" } else { "ae2:pattern_provider" };
+            group_word(own, &machines(host, level, *p, b))
+        };
         out.push_str(&provider_line(&group, *p));
         for st in slots {
             match st {
@@ -231,7 +267,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
     let dim = host.dimension();
     let Some((term, _, _)) = crate::storage::viewer_for_button(&*host, player) else { return };
     let block = crate::net::block_id(&*host, level, at);
-    if !is_provider(&block) || slot >= crate::api::hosts::provider_slots(&block) || online_grid(dim, at).is_none() || online_grid(dim, at) != online_grid(dim, term) {
+    if listed_slots(dim, at, &block).is_none_or(|n| slot >= n) || online_grid(dim, at).is_none() || online_grid(dim, at) != online_grid(dim, term) {
         return;
     }
     if click == PatternClick::Shift {
@@ -249,7 +285,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, id: i32, fields: &
         let n = c.count();
         (c, n)
     });
-    let pattern = carried.as_ref().is_some_and(|c| is_pattern(sid(c)));
+    let pattern = carried.as_ref().is_some_and(|c| takes_pattern(is_core(&block), sid(c)));
     let Some((into, back)) = slot_action(click, held.clone(), cursor, pattern, creative) else { return };
     let into = into.and_then(|s| with_count(&s, 1));
     let back = back.and_then(|(s, n)| with_count(&s, n));
@@ -894,6 +930,53 @@ mod tests {
         assert_eq!(rows_of(&records, "iron", &name, &outputs), vec![Row::Header(1, 1), Row::Slots(1, 0)]);
         // By the group's name.
         assert_eq!(rows_of(&records, "SMOK", &name, &outputs), vec![Row::Header(0, 1), Row::Slots(0, 0)]);
+    }
+
+    #[test]
+    fn a_formed_pattern_core_is_listed_with_its_slots() {
+        assert_eq!(core_slots(Some(MatrixRole::Pattern { slots: 36 }), true), Some(36));
+        assert_eq!(core_slots(Some(MatrixRole::Pattern { slots: 12 }), true), Some(12));
+        assert_eq!(group_word("t:pattern", &[]), "t:pattern");
+        assert_eq!(group_parts("t:pattern"), ("t:pattern", Vec::new()));
+    }
+
+    #[test]
+    fn only_formed_pattern_cores_are_listed() {
+        assert_eq!(core_slots(Some(MatrixRole::Pattern { slots: 36 }), false), None);
+        for role in [MatrixRole::Casing, MatrixRole::Crafter { threads: 8 }, MatrixRole::Speed] {
+            assert_eq!(core_slots(Some(role), true), None, "{role:?}");
+        }
+        assert_eq!(core_slots(None, true), None);
+        // No matrix registered: the net never forms one, so no device but a provider is listed.
+        assert_eq!(listed_slots("eae3c:access", [0, 64, 0], "ae2:crafting_unit"), None);
+        assert_eq!(listed_slots("eae3c:access", [0, 64, 0], "ae2:pattern_provider"), Some(9));
+    }
+
+    #[test]
+    fn pat_hide_hides_a_core_as_a_provider() {
+        assert!(!shown(0, true, false, false));
+        assert!(shown(0, false, false, false));
+        assert!(shown(2, true, false, false));
+        assert!(!shown(1, true, false, false));
+    }
+
+    #[test]
+    fn a_core_takes_crafting_patterns_only() {
+        let click = |core: bool, item: &str| slot_action(PatternClick::Pickup, None, Some(("p", 1)), takes_pattern(core, item), false);
+        for item in ["ae2:crafting_pattern", "ae2:smithing_table_pattern", "ae2:stonecutting_pattern"] {
+            assert_eq!(click(true, item), Some((Some("p"), None)), "{item}");
+        }
+        assert_eq!(click(true, "ae2:processing_pattern"), None);
+        assert_eq!(click(true, "minecraft:stick"), None);
+        // A provider keeps taking every encoded pattern.
+        assert_eq!(click(false, "ae2:processing_pattern"), Some((Some("p"), None)));
+        assert_eq!(click(false, "ae2:crafting_pattern"), Some((Some("p"), None)));
+        assert_eq!(click(false, "minecraft:stick"), None);
+        // A swap with a crafting pattern on the cursor works; with a processing one it does not.
+        assert_eq!(slot_action(PatternClick::Pickup, Some("q"), Some(("p", 1)), takes_pattern(true, "ae2:crafting_pattern"), false), Some((Some("p"), Some(("q", 1)))));
+        assert_eq!(slot_action(PatternClick::Pickup, Some("q"), Some(("p", 1)), takes_pattern(true, "ae2:processing_pattern"), false), None);
+        // Taking a pattern out needs nothing in the cursor.
+        assert_eq!(slot_action::<&str>(PatternClick::Pickup, Some("q"), None, false, false), Some((None, Some(("q", 1)))));
     }
 
     #[test]
