@@ -1,0 +1,112 @@
+== ae2-storage-devices in game: commit 9ce4e60, 2026-12-08T04:10Z, Linux x86_64, Sunrise 814d486, world AE2TestStorage
+== suite tests/ae2/storage_devices.sh
+== portable item cell: the item menu opens, stores and extracts, and uses charge
+PASS using a charged portable item cell opens its screen
+  screenshot ae2-storage-devices-9ce4e60-portable-item-cell-screen.png
+PASS 64 cobblestone are in the cell (creative)
+PASS creative insert costs no charge
+PASS a click on the list entry picks up the stack
+PASS the cell is empty after the stack was taken out
+PASS the cobblestone is in the inventory
+PASS survival extraction used charge (19931.0 left of 20000)
+PASS the screen closes cleanly
+== portable fluid cell: stores a bucket of water and gives it back for charge
+PASS using a charged portable fluid cell opens its screen
+PASS the cell holds 1000 mB of water
+PASS the bucket in the hand is now empty
+  screenshot ae2-storage-devices-9ce4e60-portable-fluid-cell-screen.png
+PASS a click on the water entry fills the carried bucket
+  charge 20000.0, 19995.0 after 8 idle ticks, 19989.0 after 8 ticks with the bucket taken: 1.0 AE more than idle
+PASS survival extraction of one bucket costs 1 AE over the idle drain
+PASS the screen closes cleanly
+== io port: filling direction, fullness modes and cards
+PASS the network is online
+PASS the IO port screen opens
+  screenshot ae2-storage-devices-9ce4e60-io-port-screen.png
+PASS the direction button switches the port to filling the cell (mode 1)
+PASS empty mode: the filled cell stays in the input slot
+PASS the cell took the network's 10 diamonds and 20 iron
+PASS the network no longer holds diamonds
+PASS work-done mode (full: 1): the cell moves to the output slot
+PASS the cell is in output slot 6
+PASS and left input slot 0
+PASS fullness button cycles on to full mode (full: 2)
+PASS full mode: a cell that is still filling stays in the input
+PASS full mode: the full 1k cell (8128 cobblestone) moves to the output
+  ticks to fill a 1k cell with no cards: 33
+PASS no cards: 256 operations a tick take at least 24 ticks (33)
+PASS three speed cards: the same cell is full
+  ticks to fill a 1k cell with three speed cards: 4
+PASS three speed cards (2048 operations a tick) fill it within 12 ticks (4)
+PASS three speed cards are more than twice as fast as none (4 against 33)
+PASS the redstone card's button sets active-with-signal (redstone: 2)
+  screenshot ae2-storage-devices-9ce4e60-io-port-redstone-card.png
+PASS redstone card, no signal: the cell stays in the input
+PASS redstone card, no signal: nothing was moved
+PASS redstone card, signal on: the port works and fills the cell
+PASS and moves the full cell out
+== condenser: trash, matter balls and singularities
+PASS the condenser screen opens
+  screenshot ae2-storage-devices-9ce4e60-condenser-screen.png
+PASS trash mode: the stack was destroyed (no items kept)
+PASS trash mode makes no product
+PASS the output button switches to matter balls (mode 1)
+PASS matter balls: 256 items made one matter ball in the output
+PASS and the matter ball count is 1
+PASS the 256 items left no power over
+  screenshot ae2-storage-devices-9ce4e60-condenser-matter-ball.png
+PASS singularity mode (mode 2)
+PASS a 64k component keeps 255936 power below the singularity cost
+PASS singularities: 64 more items reached 256000 and made a singularity
+  screenshot ae2-storage-devices-9ce4e60-condenser-singularity.png
+PASS a 1k component (8192 power) never makes a singularity
+PASS and holds at most its 8192 power (8192.0)
+PASS a hopper above the condenser fed its input (5 items are 5 power)
+== pattern access terminal: lists a provider and moves a pattern
+PASS the network is online
+PASS the pattern access terminal was placed on the cable
+PASS the terminal is on the network
+PASS the pattern access terminal screen opens
+  screenshot ae2-storage-devices-9ce4e60-pattern-access-terminal-lists-provider.png
+PASS a click on the listed provider's first slot put the pattern into the provider
+PASS and it is in the provider's slot 0
+  screenshot ae2-storage-devices-9ce4e60-pattern-access-terminal-pattern-inserted.png
+PASS a click on the pattern lifts it out
+PASS the provider is empty again
+== wireless access point: linking, range and boosters
+PASS the network is online
+PASS the access point is on the network
+PASS the access point screen opens
+PASS the wireless terminal was linked and moved to the out slot
+PASS the wireless crafting terminal was linked too
+  screenshot ae2-storage-devices-9ce4e60-wireless-access-point-screen.png
+PASS the linked terminal carries its access point
+PASS 10 m, no boosters: the wireless terminal opens
+PASS 10 m, no boosters: the wireless crafting terminal opens
+PASS 20 m, no boosters (range 16): the wireless terminal does not open
+PASS 20 m, no boosters: the wireless crafting terminal does not open
+PASS 20 m, 4 boosters (range 24): the wireless terminal opens
+PASS 20 m, 4 boosters: the wireless crafting terminal opens
+PASS 30 m, 4 boosters (range 24): the wireless terminal does not open
+PASS 30 m, 16 boosters (range 80): the wireless terminal opens
+PASS 30 m, 16 boosters: the wireless crafting terminal opens
+  screenshot ae2-storage-devices-9ce4e60-wireless-terminal-in-range.png
+PASS the terminal is open before walking away
+PASS the open terminal closes when the range shrinks below the distance
+== crafting CPU named in an anvil
+PASS the anvil screen opens
+PASS the anvil offers the renamed storage block
+PASS the taken item carries the custom name
+PASS the network is online
+PASS the terminal is on the network
+PASS the unnamed storage block forms a CPU
+  screenshot ae2-storage-devices-9ce4e60-cpu-status-unnamed.png
+PASS the renamed block formed a CPU
+PASS the block entity keeps the custom name
+PASS the renamed block opens the CPU screen
+  screenshot ae2-storage-devices-9ce4e60-cpu-status-named.png
+  pixels that differ in the first CPU row's name line, named against unnamed: 0
+FAIL the crafting status list shows the CPU's custom name: the named CPU's row is pixel-identical to the unnamed one's (CPU #1); autocraft::cpu_name returns no name for the renamed block
+RESULT pass=82 fail=1 skip=0
+== the game log's warnings and errors (last 40)
+WARNING: radv is not a conformant Vulkan implementation, testing use only.
