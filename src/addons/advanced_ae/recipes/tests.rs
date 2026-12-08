@@ -264,6 +264,115 @@ fn every_shipped_slice2_file_parses() {
     assert_parses(&SLICE2);
 }
 
+struct Crafted {
+    name: &'static str,
+    json: &'static str,
+    shaped: bool,
+    grid: &'static [&'static [&'static str]],
+    result: &'static str,
+}
+
+const SLICE3: [Crafted; 7] = [
+    Crafted {
+        name: "smalladvpatpro",
+        json: include_str!("../../../../data/advanced_ae/recipe/smalladvpatpro.json"),
+        shaped: true,
+        grid: &[&["ae2:pattern_provider", "minecraft:redstone"], &["minecraft:ender_pearl", "ae2:logic_processor"]],
+        result: "advanced_ae:small_adv_pattern_provider",
+    },
+    Crafted {
+        name: "smalladvpatpro2",
+        json: include_str!("../../../../data/advanced_ae/recipe/smalladvpatpro2.json"),
+        shaped: false,
+        grid: &[&["advanced_ae:small_adv_pattern_provider_part"]],
+        result: "advanced_ae:small_adv_pattern_provider",
+    },
+    Crafted {
+        name: "smalladvpatpropart",
+        json: include_str!("../../../../data/advanced_ae/recipe/smalladvpatpropart.json"),
+        shaped: false,
+        grid: &[&["advanced_ae:small_adv_pattern_provider"]],
+        result: "advanced_ae:small_adv_pattern_provider_part",
+    },
+    Crafted {
+        name: "eaeadvpatpro",
+        json: include_str!("../../../../data/advanced_ae/recipe/eaeadvpatpro.json"),
+        shaped: true,
+        grid: &[&["extendedae:ex_pattern_provider", "minecraft:redstone"], &["minecraft:ender_pearl", "ae2:logic_processor"]],
+        result: "advanced_ae:adv_pattern_provider",
+    },
+    Crafted {
+        name: "smallappupgrade",
+        json: include_str!("../../../../data/advanced_ae/recipe/smallappupgrade.json"),
+        shaped: true,
+        grid: &[&["#c:ingots", "minecraft:redstone"], &["minecraft:ender_pearl", "ae2:logic_processor"]],
+        result: "advanced_ae:adv_pattern_provider_upgrade",
+    },
+    Crafted {
+        name: "largeappupgrade",
+        json: include_str!("../../../../data/advanced_ae/recipe/largeappupgrade.json"),
+        shaped: true,
+        grid: &[&["#c:ingots", "ae2:capacity_card"], &["ae2:capacity_card", "ae2:engineering_processor"]],
+        result: "advanced_ae:adv_pattern_provider_capacity_upgrade",
+    },
+    Crafted {
+        name: "advpartenc",
+        json: include_str!("../../../../data/advanced_ae/recipe/advpartenc.json"),
+        shaped: true,
+        grid: &[
+            &["ae2:charged_certus_quartz_crystal", "minecraft:redstone", "ae2:charged_certus_quartz_crystal"],
+            &["minecraft:redstone", "ae2:engineering_processor", "minecraft:redstone"],
+            &["ae2:charged_certus_quartz_crystal", "minecraft:redstone", "ae2:charged_certus_quartz_crystal"],
+        ],
+        result: "advanced_ae:adv_pattern_encoder",
+    },
+];
+
+const SLICE3_IDS: [&str; 6] = [
+    "advanced_ae:small_adv_pattern_provider",
+    "advanced_ae:adv_pattern_provider",
+    "advanced_ae:small_adv_pattern_provider_part",
+    "advanced_ae:adv_pattern_provider_upgrade",
+    "advanced_ae:adv_pattern_provider_capacity_upgrade",
+    "advanced_ae:adv_pattern_encoder",
+];
+
+fn registered(id: &str) -> bool {
+    let shipped = |file: String| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file).is_file();
+    if let Some((ns, path)) = id.strip_prefix('#').and_then(|tag| tag.split_once(':')) {
+        return shipped(format!("data/{ns}/tags/item/{path}.json"));
+    }
+    match id.split_once(':') {
+        Some(("minecraft", _)) => true,
+        Some(("advanced_ae", _)) => SLICE3_IDS.contains(&id),
+        Some((ns, path)) => ["item", "block"].iter().any(|kind| shipped(format!("data/{ns}/sunrise/{kind}/{path}.json"))),
+        None => false,
+    }
+}
+
+#[test]
+fn every_slice3_crafting_file_parses_and_names_registered_ids() {
+    for want in &SLICE3 {
+        let json: Value = serde_json::from_str(want.json).unwrap_or_else(|e| panic!("{}: {e}", want.name));
+        let id = |v: &Value| v.as_str().unwrap_or_else(|| panic!("{}: not an id: {v}", want.name)).to_owned();
+        let grid: Vec<Vec<String>> = if want.shaped {
+            assert_eq!(json["type"], "minecraft:crafting_shaped", "{}", want.name);
+            let rows: Vec<String> = json["pattern"].as_array().unwrap().iter().map(&id).collect();
+            let symbols: HashSet<char> = rows.iter().flat_map(|row| row.chars()).collect();
+            assert_eq!(json["key"].as_object().unwrap().len(), symbols.len(), "{}: unused key", want.name);
+            rows.iter().map(|row| row.chars().map(|c| id(&json["key"][c.to_string()])).collect()).collect()
+        } else {
+            assert_eq!(json["type"], "minecraft:crafting_shapeless", "{}", want.name);
+            vec![json["ingredients"].as_array().unwrap().iter().map(&id).collect()]
+        };
+        assert_eq!(grid, want.grid, "{}", want.name);
+        assert_eq!(json["result"], serde_json::json!({ "id": want.result }), "{}", want.name);
+        for used in grid.iter().flatten().map(String::as_str).chain([want.result]) {
+            assert!(registered(used), "{}: {used} is not registered", want.name);
+        }
+    }
+}
+
 #[test]
 fn load_sorts_by_id_and_skips_a_file_without_energy() {
     const NO_ENERGY: &str = r##"{"type":"advanced_ae:reaction",
