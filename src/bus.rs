@@ -1897,8 +1897,7 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         }
         return Some(if f(host, click.player, hosted(pos, side), pos) { InteractionResult::SuccessServer } else { InteractionResult::Pass });
     }
-    let screen = crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id);
-    if !screen {
+    if !part_has_screen(&id) {
         return Some(InteractionResult::Pass);
     }
     let player = host.player(click.player)?;
@@ -1968,7 +1967,7 @@ pub(crate) fn queue_part_open(host: &mut dyn ServerHost, player: u128, pos: Pos,
     let Some(level) = here(&*host) else { return false };
     let Some(c) = cell(&*host, level, pos) else { return false };
     let Some(id) = c.parts.get(side).cloned().flatten() else { return false };
-    if !(crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id)) {
+    if !part_has_screen(&id) {
         return false;
     }
     with_open(|o| o.players.insert(player, (pos, side)));
@@ -2005,8 +2004,12 @@ pub(crate) fn predict_claims(host: &dyn Host, level: LevelRef, click: &BlockClic
     if crate::api::hosts::part_use(&id).is_some() {
         return !sneaking(host, click.player);
     }
-    let screen = crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id);
-    screen && !sneaking(host, click.player)
+    part_has_screen(&id) && !sneaking(host, click.player)
+}
+
+/// Whether a use of this part opens a screen; a variant answers as the AE2 part it extends.
+fn part_has_screen(id: &str) -> bool {
+    crate::devices::MENU_BLOCKS.contains(&crate::api::hosts::base_of(id)) || crate::parts::has_screen(id) || crate::autocraft::has_screen(id)
 }
 
 /// The part a player's cable bus menu shows: its node, id and side.
@@ -3432,6 +3435,20 @@ mod swap_part_tests {
         assert_eq!(swapped_part(&c, 3, "ae2:export_bus"), None);
         assert_eq!(swapped_part(&c, 6, "ae2:export_bus"), None);
         assert_eq!(swapped_part(&c, 2, "ae2:import_bus"), None);
+    }
+}
+
+#[cfg(test)]
+mod part_screen_tests {
+    use super::*;
+    use crate::api::hosts::{HostKind, HostSpec, record_host};
+
+    #[test]
+    fn a_crafting_terminal_variant_part_opens_a_screen_as_ae2s_does() {
+        record_host(HostSpec::new("tbus:ex_crafting_terminal", HostKind::CraftingTerminal)).expect("record test terminal");
+        assert!(part_has_screen("ae2:crafting_terminal"));
+        assert!(part_has_screen("tbus:ex_crafting_terminal"));
+        assert!(!part_has_screen("ae2:quartz_fiber"));
     }
 }
 

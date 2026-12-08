@@ -7,6 +7,7 @@ use crate::api::crafting::{PatternCells, encode_pattern, pattern_cells};
 use crate::api::menu::{rate_ok, slot_accepts};
 use crate::api::storage::{key_of_stack, stack_of_key};
 use mod_api::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -175,12 +176,18 @@ fn read_slots(host: &dyn Host, menu: MenuRef) -> Vec<Option<ItemStack>> {
     (0..SLOTS).map(|i| menu.slot(host, i).flatten()).collect()
 }
 
+thread_local! {
+    /// Set during the modifier's own slot writes, which `ItemPlace::MenuSlot` also puts to `menu_slot_rules`.
+    static WRITING: Cell<bool> = const { Cell::new(false) };
+}
+
 /// The menu's slots changed from `now` to `new`, all or nothing.
 fn write_slots(host: &mut dyn ServerHost, menu: MenuRef, now: &[Option<ItemStack>], new: &[Option<ItemStack>]) -> bool {
     if now == new {
         return true;
     }
-    host.transaction(|host, tx| {
+    WRITING.set(true);
+    let done = host.transaction(|host, tx| {
         for (slot, (a, b)) in now.iter().zip(new).enumerate().filter(|(_, (a, b))| a != b) {
             let place = ItemPlace::MenuSlot { menu, slot };
             if let Some(a) = a
@@ -194,9 +201,11 @@ fn write_slots(host: &mut dyn ServerHost, menu: MenuRef, now: &[Option<ItemStack
                 return Err(());
             }
         }
-        Ok(())
+        Ok::<(), ()>(())
     })
-    .is_ok()
+    .is_ok();
+    WRITING.set(false);
+    done
 }
 
 /// The slots onto the item (upstream's inventories save on each change).
@@ -392,7 +401,7 @@ impl MenuPart for ModifierMenu {
                 event.may_place = false;
                 event.may_pickup = false;
             }
-            MenuContainer::Main => {
+            MenuContainer::Main if !WRITING.get() => {
                 let blank = is_item(host, event.stack, BLANK_PATTERN);
                 event.may_place &= inventory::may_place(event.slot, page, is_encoded(event.stack), blank);
                 event.may_pickup &= inventory::may_pickup(event.slot, page);

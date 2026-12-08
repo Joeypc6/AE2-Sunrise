@@ -31,8 +31,11 @@ struct Package;
 #[mod_api::sunrise_part]
 impl ItemPart for Package {
     fn use_on(&self, side: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
-        let HostSide::Server(host) = side else { return None };
-        world::package_use(host, event)
+        match side {
+            HostSide::Server(host) => world::package_use(host, event),
+            // Unanswered, the client goes on to the off hand, which opens the part just placed.
+            HostSide::Client(_) => world::packed_of(event.stack).map(|_| InteractionResult::Success),
+        }
     }
 
     fn tooltip(&self, _host: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {

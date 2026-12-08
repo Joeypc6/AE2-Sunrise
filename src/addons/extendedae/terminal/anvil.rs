@@ -279,7 +279,10 @@ fn level_tag(levels: &Levels) -> Tag {
 
 fn apply(host: &dyn Host, left: &ItemStack, o: &Outcome) -> Option<ItemStack> {
     let mut out = left.clone();
-    out.set_damage(o.damage);
+    // An unchanged value is not written: it would add a damage component to an item that has none.
+    if o.damage != left.damage() {
+        out.set_damage(o.damage);
+    }
     let book = left.item().id(host) == Some(BOOK);
     let mut patch = Compound::new();
     if !o.levels.is_empty() || read_levels(host, left, if book { STORED } else { ENCHANTMENTS }).is_some() {

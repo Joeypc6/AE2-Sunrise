@@ -11,6 +11,7 @@ pub(crate) mod cutter;
 pub(crate) mod drive;
 pub(crate) mod export_bus;
 pub(crate) mod filter;
+pub(crate) mod fishbig;
 pub(crate) mod fixer;
 pub(crate) mod infinity;
 pub(crate) mod inscriber;
@@ -270,7 +271,7 @@ fn register_slice3c(r: &mut dyn Registrar, cx: &RegistrationContext) {
     matrix_screen::register(r, cx);
 }
 
-/// Slices 3d and 3e; `silicon_block` and `fishbig` are plain data blocks and need no code.
+/// Slices 3d and 3e; `silicon_block` is a plain data block and needs no code.
 fn register_slice3d(r: &mut dyn Registrar, cx: &RegistrationContext) {
     wireless::register(r, cx);
     wireless_tools::register(r, cx);
@@ -278,6 +279,7 @@ fn register_slice3d(r: &mut dyn Registrar, cx: &RegistrationContext) {
     modifier::register(r, cx);
     terminal::register(r, cx);
     oversize::register(r, cx);
+    fishbig::register(r);
     // Its item hosts name the terminal and pattern access hosts, so it runs after both.
     wireless_terms::register(r, cx);
 }

@@ -579,5 +579,568 @@ check "after the restart the upgraded export bus part keeps its id" "$(ae2say da
 check "after the restart the ex terminal part is still on its cable bus" "$(ae2say data get block 26 100 2)" 'id: "extendedae:ex_pattern_access_part"'
 me_online "after the restart the ex terminal part is back on the network" 26 100 2 1
 
-section "extendedae: slice 3 (remaining 1.20.1-forge features)"
-skip "slice 3: remaining 1.20.1-forge features, one check each as PARITY.md lists them"
+# ---- Slices 3d and 3e: their own pad at x 96..146, away from the slice 1 and 2 fixtures.
+# SHOT GUIW X Y RRGGBB: the line of the game's bitmap font drawn at GUI point X Y in that colour, read glyph by glyph.
+eae_text(){
+  python3 - "$RESOURCES/assets/minecraft/textures/font/ascii.png" "$@" <<'PY'
+import sys
+from PIL import Image
+font = Image.open(sys.argv[1]).convert("RGBA")
+im = Image.open(sys.argv[2]).convert("RGB")
+k = im.width / float(sys.argv[3]); x0, y0 = int(float(sys.argv[4])), int(float(sys.argv[5]))
+want = tuple(bytes.fromhex(sys.argv[6]))
+glyphs = {}
+for code in range(33, 127):
+    cx, cy = code % 16 * 8, code // 16 * 8
+    cols = [tuple(font.getpixel((cx + x, cy + y))[3] > 0 for y in range(8)) for x in range(8)]
+    while cols and not any(cols[-1]): cols.pop()
+    glyphs[chr(code)] = cols
+def column(x):
+    px = []
+    for y in range(8):
+        sx, sy = int((x + 0.5) * k), int((y0 + y + 0.5) * k)
+        px.append(sx < im.width and sy < im.height and all(abs(a - b) <= 8 for a, b in zip(im.getpixel((sx, sy)), want)))
+    return tuple(px)
+out, x, blank = "", x0, 0
+while blank < 3 and x < x0 + 260:
+    if not any(column(x)):
+        x += 4; blank += 1; continue
+    best = None
+    for ch, cols in glyphs.items():
+        if all(column(x + i) == c for i, c in enumerate(cols)) and not any(column(x + len(cols))):
+            if best is None or len(cols) > len(glyphs[best]): best = ch
+    if best is None:
+        out += "?"; x += 1; blank = 0; continue
+    out += " " * (blank if out else 0) + best; blank = 0
+    x += len(glyphs[best]) + 1
+print(out)
+PY
+}
+# IX IY: sets OX OY to the open screen's origin, from where its first inventory slot (declared at IX IY) was drawn.
+eae_origin(){
+  read -r OX OY <<< "$(c ui | python3 -c '
+import json, sys
+w = next((w for w in json.load(sys.stdin)["widgets"] if w["id"] == "slot-9"), None)
+print(int(w["bounds"][0]) - int(sys.argv[1]), int(w["bounds"][1]) - int(sys.argv[2])) if w else print(0, 0)' "$1" "$2")"
+}
+# SHOT DX DY: the dark text drawn at that point of the open screen in the screenshot SHOT.
+eae_line_at(){ eae_text "$EVIDENCE_STEM-$1.png" "$(eae_gui_width)" "$((OX + $2))" "$((OY + $3))" 404040; }
+eae_bar(){ c messages 1 | python3 -c 'import json, sys; print(json.load(sys.stdin).get("actionbar") or "")'; }
+# DX DY [right]: clicks the open screen at that offset from its origin; with no screen found, nothing (a world click breaks).
+eae_click(){ [ "$OX" -gt 0 ] || return 1; c click-at "$((OX + $1))" "$((OY + $2))" ${3:-} >/dev/null; w 8; }
+# N [right]: clicks the middle of the open menu's container slot N.
+eae_at(){ local x y; read -r x y <<< "$(eae_widget "$1")"; c click-at "$((x + 8))" "$((y + 8))" ${2:-} >/dev/null; w 6; }
+# HOTBAR N: puts the whole hotbar stack into container slot N.
+eae_put(){ c click-slot "$1" >/dev/null; w 2; eae_at "$2"; }
+# HOTBAR N: puts one of the hotbar stack into container slot N and the rest back.
+eae_put_one(){ c click-slot "$1" >/dev/null; w 2; eae_at "$2" right; c click-slot "$1" >/dev/null; w 4; }
+# The open screen's occupied slots as "slot=item*count" words, then "carried=item*count" or "carried=-".
+eae_inv(){
+  c screen | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+words = ["%d=%s*%d" % (s["slot"], s["item"], s.get("count", 1)) for s in d.get("slots", []) if s["item"]]
+h = d.get("carried")
+print(" ".join(words + ["carried=%s" % ("%s*%d" % (h["item"], h["count"]) if h else "-")]))'
+}
+# The custom data and components of the held stack, or of inventory slot SLOT.
+eae_held(){ ae2say data get entity @s SelectedItem.components; }
+eae_inv_data(){ ae2say data get entity @s "Inventory[{Slot:${1}b}].components"; }
+eae_hotbar_clear(){ local i; for i in 0 1 2 3 4 5 6 7 8; do cmd "item replace entity @s hotbar.$i with minecraft:air"; done; w 3; }
+# SLOT ITEM [COUNT]
+eae_give(){ cmd "item replace entity @s hotbar.$1 with $2 ${3:-1}"; w 3; }
+# HOTBAR INVENTORY: moves a stack out of the hotbar into the inventory, where later steps leave it alone.
+eae_stash(){ cmd "item replace entity @s inventory.$2 from entity @s hotbar.$1"; cmd "item replace entity @s hotbar.$1 with minecraft:air"; w 3; }
+# X Y Z: stands 2 blocks south of a block and uses the held item on it.
+eae_use_at(){ eae_stand "$1.5" "$2" "$(($3 + 2)).5"; c look-at block "$1" "$2" "$3" >/dev/null; w 3; c interact "$1" "$2" "$3" >/dev/null; w 8; }
+# X Y Z: the same with an empty hand, to open the block's screen.
+eae_open_at(){ c close >/dev/null; c select 9 >/dev/null; w 2; eae_use_at "$@"; w 8; }
+eae_use_air(){ c look 0 -80 >/dev/null; w 2; c use-item >/dev/null; w 10; }
+eae_sneak_air(){ c look 0 -80 >/dev/null; c key shift down >/dev/null; w 5; c use-item >/dev/null; w 8; c key shift up >/dev/null; w 3; }
+eae_grid(){ me_node "$@" | grep -o 'grid=[0-9]*' || echo none; }
+eae_is(){ ae2say execute if block "$@"; }
+# "Test failed" when no item lies within 8 blocks of the player.
+eae_dropped(){ ae2say "execute if entity @e[type=item,distance=..8]"; }
+eae_break(){ c break "$@" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(" ".join("%s*%d" % kv for kv in sorted((d.get("drops") or {}).items())) or "nothing")'; }
+# PATH_X PATH_Y PATH_Z: "key amount" pairs of an oversize interface's stock, in slot order.
+eae_stock(){ ae2say data get block "$@" oversize | python3 -c 'import re, sys; print(" ".join("%s:%s" % (k, a) for a, k in re.findall(r"amount: (\d+)L, key: \"([^\"|]+)", sys.stdin.read())))'; }
+# The extended terminal's origin x and its crafting part's top, from the grid's first slot N.
+eae_ct_geom(){ local x y; read -r x y <<< "$(eae_widget "$1")"; CT_GRID=$1; OX=$((x - 37)); CT_TOP=$((y - 16)); OY=$((CT_TOP - 71)); }
+eae_ct_cell(){ eae_at "$((CT_GRID + $1))" ${2:-}; }
+eae_ct_tab(){ c click-at "$((OX + 182))" "$((CT_TOP + 20 * $1 + 9))" >/dev/null; w 10; }
+eae_ct_result(){ c click-at "$((OX + 139))" "$((CT_TOP + 42))" >/dev/null; w 10; }
+eae_ct_choice(){ c click-at "$((OX + 102 + 18 * $1))" "$((CT_TOP + 64))" >/dev/null; w 10; }
+eae_ct_part(){ ae2say data get block 98 100 2 p3; }
+eae_ct_open(){ c close >/dev/null; c select 9 >/dev/null; eae_stand 98.5 100 4.5; c look-at 98.5 100.5 2.7 >/dev/null; w 3; c interact 98 100 2 south >/dev/null; w 20; eae_ct_geom 55; }
+eae_levels(){ ae2result "xp query @s levels"; }
+eae_mod_open(){ c close >/dev/null; w 5; eae_stand 108.5 100 16.5; c select extendedae:pattern_modifier >/dev/null; w 3; eae_use_air; w 10; eae_origin 8 110; }
+
+section "extendedae: slice 3d fixture: network A and the controller-less network B"
+c close >/dev/null; cmd "gamemode creative"; eae_hotbar_clear
+pad 96 -4 124 20 100; pad 132 -4 146 14 100
+c tp 104 101 8 >/dev/null; w 40
+me_network 100 100 0
+cmd "setblock 138 100 0 ae2:creative_energy_cell"; cmd "setblock 137 100 0 ae2:drive"; cmd "setblock 136 100 0 ae2:interface"
+cmd "setblock 137 100 1 ae2:fluix_glass_cable"; cmd "setblock 137 100 2 ae2:fluix_glass_cable"
+cmd "item replace block 137 100 0 container.0 with ae2:item_storage_cell_1k"
+cmd "data merge block 137 100 0 {priority:10}"
+w 20
+c container 136 100 0 diamond 64 >/dev/null; w 40
+me_online "network A is online" 101 100 2
+me_online "network B is online" 137 100 2
+cmd "setblock 101 100 3 extendedae:wireless_connect"; cmd "setblock 137 100 3 extendedae:wireless_connect"; w 20
+same "before pairing, A holds none of B's diamonds" "$(me_count minecraft:diamond)" 0
+
+section "extendedae: slice 3d wireless connector pair"
+eae_hotbar_clear; eae_give 0 extendedae:wireless_tool; c select 1 >/dev/null
+eae_use_at 101 100 3
+same "the wireless tool binds the first connector" "$(eae_bar)" "Bound to X: 101, Y: 100, Z: 3"
+check "the tool carries the bound position" "$(eae_held)" 'bind: {[^}]*pos: \[I; 101, 100, 3\]'
+check "and a frequency" "$(eae_held)" 'freq: -\?[0-9]\+L'
+eae_use_at 137 100 3
+same "using it on the second connector connects them" "$(eae_bar)" "Connected to X: 101, Y: 100, Z: 3"
+nocheck "and clears the tool" "$(eae_held)" 'bind'
+eventually "the first connector turns connected" 10 10 "Test passed" eae_is 101 100 3 'extendedae:wireless_connect[connected=true]'
+eventually "the second connector turns connected" 10 10 "Test passed" eae_is 137 100 3 'extendedae:wireless_connect[connected=true]'
+check "the connector keeps its link frequency" "$(ae2say data get block 101 100 3)" 'freq: -\?[0-9]\+L'
+same "the two networks are one grid" "$(eae_grid 137 100 2)" "$(eae_grid 101 100 2)"
+same "A's terminal side sees B's 64 diamonds" "$(me_count minecraft:diamond)" 64
+cmd "gamemode creative"; eae_hotbar_clear
+eae_open_at 101 100 3; eae_origin 8 169; shot connector
+same "the connector screen title" "$(eae_line_at connector 8 6)" "ME Wireless Connector"
+same "its status is Working" "$(eae_line_at connector 8 20)" "Status: Working"
+same "its power for 36 blocks" "$(eae_line_at connector 8 32)" "Power Usage: 129.01 AE/t"
+check "its channels are out of 32" "$(eae_line_at connector 8 44)" '^Channel: [0-9]*/32$'
+same "its screen names the other end" "$(eae_line_at connector 8 56)" "Position X: 137, Y: 100, Z: 3"
+eae_give 0 ae2:speed_card; eae_give 1 ae2:energy_card 4
+c click-slot 0 shift >/dev/null; w 5
+check "a speed card is refused" "$(eae_inv)" '\b0=ae2:speed_card\*1'
+c click-slot 1 shift >/dev/null; w 30; shot connector-cards
+same "four energy cards go into its card slots" "$(eae_inv | grep -o '10000[0-3]=ae2:energy_card' | wc -l)" 4
+same "and bring the power down" "$(eae_line_at connector-cards 8 32)" "Power Usage: 77.40 AE/t"
+eae_click -10 16
+check "the highlight button points at the other connector" "$(eae_bar)" 'highlighted at: \[137, 100, 3\].*36 blocks away'
+c close >/dev/null
+
+section "extendedae: slice 3d wireless tool failures"
+eae_hotbar_clear; eae_give 0 extendedae:wireless_tool; c select 1 >/dev/null
+eae_use_at 101 100 3; eae_use_at 101 100 3
+same "the same connector twice is refused" "$(eae_bar)" "Can't connect to itself"
+cmd "forceload add 1301 3"; cmd "fill 1298 99 1 1304 99 7 minecraft:stone"; cmd "setblock 1301 100 3 extendedae:wireless_connect"; w 20
+eae_sneak_air; eae_use_at 101 100 3; eae_use_at 1301 100 3; w 20
+[ "$(eae_bar)" = "The Wireless Node is too far" ] || eae_use_at 1301 100 3
+same "a connector 1,200 blocks away is out of range" "$(eae_bar)" "The Wireless Node is too far"
+cmd "setblock 1301 100 3 minecraft:air"; cmd "forceload remove 1301 3"
+eae_sneak_air; eae_use_at 101 100 3
+cmd "execute in minecraft:the_nether run forceload add 0 0 16 16"; w 20
+cmd "execute in minecraft:the_nether run fill 4 99 4 12 99 12 minecraft:stone"
+cmd "execute in minecraft:the_nether run fill 4 100 4 12 103 12 minecraft:air"
+cmd "execute in minecraft:the_nether run setblock 8 100 6 extendedae:wireless_connect"
+cmd "execute in minecraft:the_nether run tp @s 8.5 100 8.5"; w 60
+c look-at block 8 100 6 >/dev/null; w 3; c interact 8 100 6 >/dev/null; w 10
+same "a connector in another dimension is refused" "$(eae_bar)" "The Wireless Connectors must in the same dimension"
+cmd "execute in minecraft:the_nether run forceload remove all"
+cmd "execute in minecraft:overworld run tp @s 101.5 100 5.5"; w 60
+eae_sneak_air
+same "sneak-use in the air clears the tool" "$(eae_bar)" "The setting is cleared"
+cmd "setblock 108 100 6 extendedae:wireless_connect"; cmd "setblock 110 100 6 extendedae:wireless_connect"; w 10
+eae_use_at 108 100 6; cmd "setblock 108 100 6 minecraft:air"; w 5; eae_use_at 110 100 6
+same "a bound connector that is gone is reported" "$(eae_bar)" "The Wireless Connector is missing"
+cmd "setblock 110 100 6 minecraft:air"
+
+section "extendedae: slice 3d breaking one end"
+cmd "gamemode creative"; eae_hotbar_clear
+eae_stand 137.5 100 5.5; c break 137 100 3 >/dev/null; w 10
+eventually "the remaining connector turns off" 10 10 "Test passed" eae_is 101 100 3 'extendedae:wireless_connect[connected=false]'
+nocheck "the networks are two grids again" "$(eae_grid 137 100 2)" "^$(eae_grid 101 100 2)\$"
+same "A no longer sees B's diamonds" "$(me_count minecraft:diamond)" 0
+cmd "gamemode creative"; eae_hotbar_clear
+eae_open_at 101 100 3; eae_origin 8 169; shot connector-broken
+same "its status is Remote Error" "$(eae_line_at connector-broken 8 20)" "Status: Remote Error"
+same "it draws 1 AE/t" "$(eae_line_at connector-broken 8 32)" "Power Usage: 1.00 AE/t"
+same "and uses no channel" "$(eae_line_at connector-broken 8 44)" "Channel: 0/32"
+c close >/dev/null
+cmd "setblock 137 100 3 extendedae:wireless_connect"; w 10
+eae_give 0 extendedae:wireless_tool; c select 1 >/dev/null; eae_use_at 101 100 3; eae_use_at 137 100 3
+eventually "a replaced connector pairs again" 10 10 "Test passed" eae_is 101 100 3 'extendedae:wireless_connect[connected=true]'
+
+section "extendedae: slice 3d wireless hub and the advanced tool"
+eae_hotbar_clear
+cmd "setblock 100 100 1 extendedae:wireless_hub"
+for i in 0 1 2 3 4 5 6 7 8; do
+  cmd "setblock $((106 + 2 * i)) 100 10 extendedae:wireless_connect"; cmd "setblock $((106 + 2 * i)) 100 11 ae2:creative_energy_cell"
+done
+w 20
+eae_give 0 extendedae:wireless_advanced_tool; c select 1 >/dev/null; eae_stand 110.5 100 14.5; eae_use_air
+same "the advanced tool starts to add" "$(eae_bar)" "Swapped Mode to: §bAdd"
+eae_use_at 106 100 10; eae_use_at 106 100 10
+same "a connector is queued only once" "$(eae_bar)" "§4Cant add a duplicate connector"
+eae_sneak_air
+same "sneak-use in the air empties the queue" "$(eae_bar)" "Cleared all saved connections"
+eae_use_at 100 100 1; eae_use_at 100 100 1; eae_use_at 100 100 1
+same "the hub can be queued once per port" "$(eae_bar)" "Added to list X: 100, Y: 100, Z: 1"
+eae_stand 110.5 100 14.5; eae_use_air
+same "the next air use swaps to use" "$(eae_bar)" "Swapped Mode to: §dUse"
+for x in 106 108 110; do
+  eae_use_at $x 100 10
+  same "the connector at $x connects to the hub" "$(eae_bar)" "Connected to X: 100, Y: 100, Z: 1"
+done
+w 30
+HUB=$(ae2say data get block 100 100 1)
+for i in 0 1 2; do check "hub port $i holds a link" "$HUB" "freq$i: -\\?[1-9]"; done
+same "the first small network joins A" "$(eae_grid 106 100 11)" "$(eae_grid 101 100 2)"
+same "the third small network joins A" "$(eae_grid 110 100 11)" "$(eae_grid 101 100 2)"
+nocheck "an unlinked one does not" "$(eae_grid 112 100 11)" "^$(eae_grid 101 100 2)\$"
+eae_open_at 100 100 1; eae_origin 8 169; shot hub
+same "the hub screen title" "$(eae_line_at hub 8 6)" "ME Wireless Hub"
+check "its power line" "$(eae_line_at hub 8 18)" '^Power Usage: [0-9.]* AE/t$'
+check "its channel line" "$(eae_line_at hub 8 30)" '^Channel: [0-9]*/32$'
+eae_click 63 52; w 30
+check "the first port's button disconnects it" "$(ae2say data get block 100 100 1)" 'freq0: 0L'
+nocheck "that network leaves" "$(eae_grid 106 100 11)" "^$(eae_grid 101 100 2)\$"
+eventually "and its connector turns off" 10 10 "Test passed" eae_is 106 100 10 'extendedae:wireless_connect[connected=false]'
+c close >/dev/null
+c select 1 >/dev/null; eae_stand 110.5 100 14.5; eae_use_air
+same "back to adding" "$(eae_bar)" "Swapped Mode to: §bAdd"
+for _ in 1 2 3 4 5 6 7; do eae_use_at 100 100 1; done
+eae_stand 110.5 100 14.5; eae_use_air
+for x in 112 114 116 118 120 122; do eae_use_at $x 100 10; done
+w 30
+same "six more connectors fill the eight ports" "$(ae2say data get block 100 100 1 | grep -o 'freq[0-7]: -\?[1-9]' | wc -l)" 8
+eae_use_at 106 100 10
+same "a ninth connection is refused" "$(eae_bar)" "The Wireless Hub has no available ports"
+HUB_LINKS=$(ae2say data get block 100 100 1 | grep -o 'freq[0-7]: -\?[0-9]*L' | sort | tr '\n' ' ')
+TOOL_DATA=$(eae_held)
+check "the advanced tool keeps the entry it could not use" "$TOOL_DATA" '100, 100, 1'
+eae_stash 0 1
+
+section "extendedae: slice 3d packing tape and package: a block"
+for x in $(seq 102 114); do cmd "setblock $x 100 2 ae2:fluix_glass_cable"; done
+cmd "setblock 105 100 3 ae2:pattern_provider"; w 10
+put_pattern "105 100 3" 0 "1*minecraft:oak_log" "4*minecraft:oak_planks"
+put_pattern "105 100 3" 5 "1*minecraft:birch_log" "4*minecraft:birch_planks"
+cmd "data merge block 105 100 3 {priority:7,blocking:1b}"; w 20
+cmd "gamemode survival"; eae_hotbar_clear; cmd "kill @e[type=item]"
+eae_give 0 extendedae:me_packing_tape; c select 1 >/dev/null
+eae_sneak_block x 105 100 3
+check "the tape takes the pattern provider away" "$(eae_is 105 100 3 minecraft:air)" "Test passed"
+check "the tape wears by one" "$(eae_held)" '"minecraft:damage": 1'
+eae_stand 105.5 100 3.5; w 30
+same "one package comes of it" "$(eae_have extendedae:package)" 1
+check "and no item is left lying" "$(eae_dropped)" "Test failed"
+same "no provider item" "$(eae_have ae2:pattern_provider)" 0
+same "no loose pattern" "$(eae_have ae2:processing_pattern)" 0
+c select extendedae:package >/dev/null; eae_stand 107.5 100 5.5; c look-at 107.5 100.0 3.5 >/dev/null; w 3
+c interact 107 99 3 up >/dev/null; w 40
+UNPACKED=$(ae2say data get block 107 100 3)
+check "the package puts the provider down" "$(eae_is 107 100 3 ae2:pattern_provider)" "Test passed"
+check "with its first pattern" "$UNPACKED" 'Slot: 0b, id: "ae2:processing_pattern"'
+check "with its second pattern" "$UNPACKED" 'Slot: 5b, id: "ae2:processing_pattern"'
+check "with its priority" "$UNPACKED" 'priority: 7'
+check "with blocking mode" "$UNPACKED" 'blocking: 1b'
+same "and the package is used up" "$(eae_have extendedae:package)" 0
+me_online "the unpacked provider joins the grid" 107 100 3
+cmd "setblock 104 100 3 ae2:1k_crafting_storage"; w 30
+plan_begin 101 100 2 minecraft:oak_planks 4 >/dev/null
+check "the grid plans with the unpacked pattern" "$(plan_wait 101 100 2 200)" 'minecraft:oak_log|0|0|:1'
+cmd "setblock 104 100 3 minecraft:air"
+
+section "extendedae: slice 3d packing tape and package: a cable part"
+me_insert minecraft:cobblestone 64
+eae_bus_cell 105 100 3 "4=ae2:cable_interface"
+cmd 'data merge block 105 100 3 {p4:{nbt:{ghosts:"minecraft:cobblestone|0|0| 32;;;;;;;;",priority:5}}}'; w 60
+check "the interface part stocks 32 cobblestone" "$(ae2say data get block 105 100 3)" 'count: 32.*id: "minecraft:cobblestone"'
+c select 1 >/dev/null; cmd "kill @e[type=item]"; eae_sneak_west 105 100 3
+nocheck "the tape takes the part off the cable" "$(ae2say data get block 105 100 3)" 'cable_interface'
+check "the part's node is gone" "$(me_node 105 100 3 4)" 'no grid'
+eae_stand 105.5 100 3.5; w 30
+same "one package comes of it" "$(eae_have extendedae:package)" 1
+check "and no item is left lying" "$(eae_dropped)" "Test failed"
+same "no loose cobblestone" "$(eae_have minecraft:cobblestone)" 0
+PACK=$(ae2say data get entity @s 'Inventory[{id:"extendedae:package"}].components')
+check "the package holds the part" "$PACK" 'id: "ae2:cable_interface"'
+check "its config" "$PACK" 'minecraft:cobblestone|0|0| 32'
+check "and its stock" "$PACK" 'count: 32'
+cmd 'setblock 107 100 3 minecraft:air'; cmd 'setblock 107 100 3 ae2:cable_bus{cable:"ae2:fluix_glass_cable"}'; cmd "setblock 105 100 3 minecraft:air"; w 10
+c select extendedae:package >/dev/null; eae_stand 105.5 100 3.5; c look-at 107.38 100.5 3.5 >/dev/null; w 3
+c interact 107 100 3 west >/dev/null; w 60
+PART=$(ae2say data get block 107 100 3)
+check "the package puts the part on the cable's west side" "$PART" 'p4: {.*ae2:cable_interface'
+check "with its config and priority" "$PART" 'priority: 5'
+check "and its stock" "$PART" 'count: 32'
+me_online "the unpacked part joins the grid" 107 100 3 4
+same "the package is used up" "$(eae_have extendedae:package)" 0
+same "placing it opens no screen" "$(eae_title)" ""
+c close >/dev/null; w 5
+
+section "extendedae: slice 3d packing tape refusals"
+cmd "setblock 109 100 3 ae2:charger"; w 10
+c select 1 >/dev/null; w 5; cmd "kill @e[type=item]"; TAPE=$(eae_held)
+check "the tape in hand has worn by two uses" "$TAPE" '"minecraft:damage": 2'
+eae_sneak_block x 109 100 3
+check "the tape leaves a charger alone" "$(eae_is 109 100 3 ae2:charger)" "Test passed"
+check "nothing drops" "$(eae_dropped)" "Test failed"
+same "and the tape does not wear" "$(eae_held)" "$TAPE"
+cmd "setblock 109 100 3 minecraft:air"; eae_bus_cell 111 100 3 "4=ae2:storage_bus"; w 20
+eae_sneak_west 111 100 3
+check "a storage bus part is not packed" "$(ae2say data get block 111 100 3)" 'ae2:storage_bus'
+check "and nothing drops for it" "$(eae_dropped)" "Test failed"
+eae_sneak_west 107 100 3; eae_stand 107.5 100 3.5; w 20
+same "the interface part is packed again" "$(eae_have extendedae:package)" 1
+c select extendedae:package >/dev/null; eae_stand 109.5 100 3.5; c look-at 111.05 100.5 3.5 >/dev/null; w 3
+c interact 111 100 3 west --sneak >/dev/null; w 20
+check "a package does not replace an occupied side" "$(ae2say data get block 111 100 3)" 'ae2:storage_bus'
+same "and is kept" "$(eae_have extendedae:package)" 1
+
+section "extendedae: slice 3d pattern modifier"
+eae_hotbar_clear
+eae_give 0 extendedae:pattern_modifier
+cmd 'item replace entity @s hotbar.1 with ae2:processing_pattern[minecraft:custom_data={"ae2:pattern":{in:["2*minecraft:iron_ingot|0|0|"],out:["1*minecraft:gold_ingot|0|0|"]}}]'
+cmd 'item replace entity @s hotbar.2 with ae2:crafting_pattern[minecraft:custom_data={"ae2:pattern":{in:["1*minecraft:oak_planks|0|0|","1*minecraft:oak_planks|0|0|"],out:["4*minecraft:stick|0|0|"],grid:"0,3"}}]'
+eae_give 3 ae2:blank_pattern
+eae_mod_open; shot modifier
+same "the modifier opens on the multiply page" "$(eae_line_at modifier 8 6)" "Pattern Modifier (Multiply Mode)"
+eae_put 1 0; eae_put 2 1
+eae_click 48 28
+check "x10 makes 20 iron into 10 gold" "$(eae_held)" '20\*minecraft:iron_ingot.*10\*minecraft:gold_ingot'
+eae_click 78 28
+check "/2 makes 10 into 5" "$(eae_held)" '10\*minecraft:iron_ingot.*5\*minecraft:gold_ingot'
+eae_click 78 28
+check "/2 of an odd amount is refused" "$(eae_held)" '10\*minecraft:iron_ingot.*5\*minecraft:gold_ingot'
+check "the crafting pattern is left alone" "$(eae_held)" 'in: \["1\*minecraft:oak_planks|0|0|", "1\*minecraft:oak_planks|0|0|"\]'
+eae_click -12 16
+eae_give 4 minecraft:iron_ingot; eae_give 5 minecraft:copper_ingot
+eae_put 4 33; c click-slot 4 >/dev/null; w 4; eae_put 5 34; c click-slot 5 >/dev/null; w 4
+eae_click 143 28
+check "replace turns iron into copper" "$(eae_held)" 'in: \["10\*minecraft:copper_ingot|0|0|"\]'
+eae_give 4 minecraft:oak_planks; eae_give 5 minecraft:oak_log
+eae_put 4 33; c click-slot 4 >/dev/null; w 4; eae_put 5 34; c click-slot 5 >/dev/null; w 4
+eae_click 143 28
+check "a replacement with no recipe leaves the crafting pattern" "$(eae_held)" 'in: \["1\*minecraft:oak_planks|0|0|", "1\*minecraft:oak_planks|0|0|"\]'
+eae_click -12 16
+cmd 'item replace entity @s hotbar.1 with ae2:processing_pattern[minecraft:custom_data={"ae2:pattern":{in:["3*minecraft:cobblestone|0|0|"],out:["1*minecraft:stone|0|0|"]}}]'; w 5
+eae_put 1 27; eae_put 3 28
+check "the clone page takes the blank pattern" "$(eae_held)" 'blankPatternInv: \[{count: 1'
+eae_click 87 43
+check "clone writes a copy" "$(eae_held)" 'clonePatternInv: \[{components.*3\*minecraft:cobblestone'
+nocheck "and uses the blank pattern up" "$(eae_held)" 'blankPatternInv'
+eae_mod_open; w 40
+same "a modifier with filled slots opens again" "$(eae_title)" "Pattern Modifier"
+check "with its clone still in it" "$(eae_held)" 'clonePatternInv'
+eae_click 148 28
+check "clear blanks both patterns" "$(eae_held)" 'patternInv: \[{count: 1, Slot: 0, id: "ae2:blank_pattern"}, {count: 1, Slot: 1, id: "ae2:blank_pattern"}\]'
+c close >/dev/null; w 10
+MOD_DATA=$(eae_held)
+eae_stash 0 0
+
+section "extendedae: slice 3d extended crafting terminal"
+cmd "gamemode survival"; eae_hotbar_clear
+cmd "setblock 100 100 2 ae2:fluix_glass_cable"; cmd "setblock 99 100 2 ae2:fluix_glass_cable"
+cmd 'setblock 98 100 2 ae2:cable_bus{cable:"ae2:fluix_glass_cable"}'; w 20
+eae_give 0 extendedae:ex_crafting_terminal; c select 1 >/dev/null
+eae_stand 98.5 100 4.5; c look-at 98.5 100.5 2.7 >/dev/null; w 3; c interact 98 100 2 south >/dev/null; w 30
+check "the terminal part is placed by hand" "$(eae_ct_part)" 'extendedae:ex_crafting_terminal'
+me_online "and joins the grid" 98 100 2 3
+eae_hotbar_clear; eae_ct_open
+same "using it opens its screen" "$(eae_widget 55 | grep -c .)" 1
+shot ex-ct
+eae_give 0 minecraft:oak_planks 4
+c click-slot 0 >/dev/null; w 3; eae_ct_cell 0 right; eae_ct_cell 3 right; c click-slot 0 >/dev/null; w 8
+eae_ct_result
+check "crafting mode makes sticks" "$(eae_inv)" 'carried=minecraft:stick\*4'
+c click-slot 1 >/dev/null; w 8
+eae_give 2 minecraft:stone 3; eae_ct_tab 1
+check "the stonecutter tab is kept on the part" "$(eae_ct_part)" '"x:craftingMode": "1"'
+eae_put 2 55; w 8; eae_ct_choice 2; eae_ct_result
+check "stonecutting gives two slabs" "$(eae_inv)" 'carried=minecraft:cobblestone_slab\*2'
+check "for one stone" "$(eae_inv)" '100055=minecraft:stone\*2'
+c click-slot 3 >/dev/null; w 8; eae_ct_cell 0; c click-slot 2 >/dev/null; w 8
+eae_give 4 minecraft:netherite_upgrade_smithing_template; eae_give 5 minecraft:diamond_sword; eae_give 6 minecraft:netherite_ingot
+eae_ct_tab 2; eae_put 4 55; eae_put 5 56; eae_put 6 57; w 8; eae_ct_result
+check "smithing upgrades a diamond sword" "$(eae_inv)" 'carried=minecraft:netherite_sword\*1'
+c click-slot 7 >/dev/null; w 8
+cmd "xp set @s 0 levels"; cmd "xp set @s 0 points"
+eae_ct_tab 3; eae_put_one 1 55
+c click-at "$((OX + 141))" "$((CT_TOP + 19))" >/dev/null; w 5; c type Wand >/dev/null; w 15
+check "the anvil's name is kept on the part" "$(eae_ct_part)" '"x:itemName": "Wand"'
+eae_ct_result
+check "with no levels and no fluid the rename is refused" "$(eae_inv)" '100055=minecraft:stick\*1 carried=-'
+cmd "xp set @s 3 levels"; w 10; eae_ct_result
+check "with levels it is taken" "$(eae_inv)" 'carried=minecraft:stick\*1'
+c click-slot 8 >/dev/null; w 8
+same "for one level" "$(eae_levels)" 2
+WAND=$(ae2say data get entity @s 'Inventory[{Slot:8b}]')
+check "and named Wand, with no damage or other component added" "$WAND" 'components: {"minecraft:custom_name": "Wand"}'
+c close >/dev/null; w 5
+# No mod here ships an experience fluid, so a world data pack tags water as one.
+XPPACK="$GAME_DIR/saves/$WORLD/datapacks/eae3d_xp"
+mkdir -p "$XPPACK/data/c/tags/fluid"
+echo '{"pack":{"description":"test: water counts as experience","min_format":1,"max_format":999,"pack_format":999}}' > "$XPPACK/pack.mcmeta"
+echo '{"values":["minecraft:water"]}' > "$XPPACK/data/c/tags/fluid/experience.json"
+cmd "reload"; w 100
+cmd 'item replace block 102 100 0 container.1 with ae2:fluid_storage_cell_1k[custom_data={"ae2:cell":{a:[L;1000L],k:["~minecraft:water|0|0|"]}}]'; w 30
+eae_ct_open; eae_put_one 1 55; w 8; eae_ct_result
+check "the rename is taken with experience fluid in the network" "$(eae_inv)" 'carried=minecraft:stick\*1'
+c click-slot 7 >/dev/null; w 10
+same "the player's levels are untouched" "$(eae_levels)" 2
+check "and the network pays 140 mB (7 points at 20 mB)" "$(ae2say data get block 102 100 0)" 'a: \[L; 860L\], k: \["~minecraft:water|0|0|"\]'
+eae_put_one 1 55; c close >/dev/null; w 10
+rm -rf "$XPPACK"; cmd "reload"; w 100
+cmd "item replace block 102 100 0 container.1 with minecraft:air"
+
+section "extendedae: slice 3d wireless extended terminals"
+cmd "gamemode creative"; eae_hotbar_clear
+cmd "setblock 100 100 3 ae2:wireless_access_point[facing=south]"; w 30
+me_online "the access point is online" 100 100 3
+me_insert minecraft:emerald 5
+cmd "setblock 113 100 3 ae2:pattern_provider"; w 20
+eae_give 0 extendedae:wireless_ex_ct; eae_give 1 extendedae:wireless_ex_pat
+eae_open_at 100 100 3; eae_origin 8 84
+for s in 0 1; do
+  c click-slot $s >/dev/null; w 3; eae_click 201 18; w 10; eae_click 201 76; c click-slot $s >/dev/null; w 5
+done
+check "the access point links the crafting terminal" "$(eae_inv_data 0)" '"ae2:link": \[I; 100, 100, 3\]'
+check "and the pattern access terminal" "$(eae_inv_data 1)" '"ae2:link": \[I; 100, 100, 3\]'
+c close >/dev/null; w 5
+cmd "gamemode survival"; c select extendedae:wireless_ex_ct >/dev/null; eae_use_air
+same "an uncharged terminal says so in survival" "$(eae_bar)" "Device is low on power."
+cmd "gamemode creative"; w 5; eae_use_air; w 10
+same "in range the wireless extended crafting terminal opens" "$(eae_title)" "Wireless Extended Crafting Terminal"
+eae_ct_geom 0
+eae_click 130 10; c type emerald >/dev/null; w 15; eae_click 16 26
+check "it shows network A's items" "$(eae_inv)" 'carried=minecraft:emerald\*5'
+eae_click 16 26; c close >/dev/null; w 5; eae_use_air; w 10; eae_ct_geom 0
+eae_give 2 ae2:energy_card 2; eae_give 3 ae2:speed_card; eae_give 4 minecraft:stone 3
+c click-slot 2 >/dev/null; w 2; eae_at 9 right; eae_at 10 right
+same "it takes two energy cards" "$(eae_inv | grep -o '1000\(09\|10\)=ae2:energy_card' | wc -l)" 2
+eae_ct_tab 1; eae_put 4 0; w 8; eae_ct_choice 2; eae_ct_result
+check "its stonecutter mode works" "$(eae_inv)" 'carried=minecraft:cobblestone_slab\*2'
+c click-slot 5 >/dev/null; w 8; c close >/dev/null; w 10
+WCT=$(eae_inv_data 0)
+check "the mode is saved on the item" "$WCT" 'craftingMode: "1"'
+check "the chosen recipe is saved on the item" "$WCT" 'stonecuttingRecipe: "minecraft:cobblestone_slab'
+check "the grid is saved on the item" "$WCT" '"ae2:craft_grid": \[{count: 2, id: "minecraft:stone"}'
+check "the cards are saved on the item" "$WCT" '"ae2:upgrades": \["ae2:energy_card", "ae2:energy_card"\]'
+c select extendedae:wireless_ex_pat >/dev/null; eae_use_air; w 20
+same "the wireless extended pattern access terminal opens" "$(eae_title)" "Wireless Extended Pattern Access Terminal"
+read -r OX OY _ <<< "$(eae_pat_geom ex)"; shot ex-pat
+same "it lists network A's provider" "$(eae_line_at ex-pat 34 57)" "ME Pattern Provider"
+eae_give 2 ae2:energy_card 2; c click-slot 2 >/dev/null; w 2; eae_at 0 right; eae_at 1 right; c close >/dev/null; w 10
+check "it takes two energy cards" "$(eae_inv_data 1)" '"ae2:upgrades": \["ae2:energy_card", "ae2:energy_card"\]'
+cmd "setblock 160 99 3 minecraft:stone"; eae_stand 160.5 100 3.5; w 20
+c select extendedae:wireless_ex_pat >/dev/null; eae_use_air
+same "out of range the pattern access terminal refuses" "$(eae_bar)" "Wireless Out Of Range."
+c select extendedae:wireless_ex_ct >/dev/null; eae_use_air
+same "out of range the crafting terminal refuses" "$(eae_bar)" "Wireless Out Of Range."
+c tp 104 101 8 >/dev/null; w 20
+WCT=$(eae_inv_data 0)
+eae_stash 0 2
+
+section "extendedae: slice 3d oversize interface"
+eae_hotbar_clear
+cmd 'item replace block 102 100 0 container.2 with ae2:item_storage_cell_64k[custom_data={"ae2:cell":{a:[L;4096L],k:["minecraft:cobblestone|0|0|"]}}]'
+cmd 'item replace block 102 100 0 container.3 with ae2:fluid_storage_cell_64k[custom_data={"ae2:cell":{a:[L;100000L],k:["~minecraft:water|0|0|"]}}]'
+cmd "setblock 108 100 1 extendedae:oversize_interface"; w 30
+me_online "the oversize interface is online" 108 100 1
+# North of it: the cable row runs along its south side.
+eae_oversize_open(){ c close >/dev/null; c select 9 >/dev/null; eae_from_north 108 100 1; c interact 108 100 1 >/dev/null; w 15; eae_origin 8 169; }
+# DY: in the amount screen, the "+1000" (-14) or "Set" (7) button beside the window's middle.
+eae_amount_button(){ local x y; read -r x y <<< "$(c ui | python3 -c 'import json, sys; w, h = json.load(sys.stdin)["gui_size"]; print(int(w // 2), int(h // 2))')"; c click-at "$((x + 51))" "$((y + $1))" >/dev/null; w 6; }
+eae_oversize_open
+same "its screen title" "$(eae_title)" "ME Oversize Interface"
+eae_give 0 minecraft:cobblestone; eae_give 1 minecraft:water_bucket
+c click-slot 0 >/dev/null; w 3; eae_click 16 61; c click-slot 0 >/dev/null; w 3
+c click-slot 1 >/dev/null; w 3; eae_click 34 61 right; c click-slot 1 >/dev/null; w 10
+eae_click 16 43; w 8
+same "the wrench opens the amount screen" "$(eae_title)" "Select Amount"
+eae_amount_button -14; eae_amount_button -14; eae_amount_button 7; w 40
+check "2,001 cobblestone is held to 1,024" "$(ae2say data get block 108 100 1)" 'ghosts: "minecraft:cobblestone|0|0| 1024;'
+eae_origin 8 169; eae_click 34 43; w 8; c type 00 >/dev/null; w 5; eae_amount_button 7; w 60
+eventually "it stocks 1,024 cobblestone and 64,000 mB of water" 20 10 "^minecraft:cobblestone:1024 ~minecraft:water:64000$" eae_stock 108 100 1
+eae_origin 8 169; w 10; shot oversize; GW=$(eae_gui_width)
+check "the screen draws the stored cobblestone" "$(eae_slot_look "$EVIDENCE_STEM-oversize.png" "$GW" "$((OX + 8))" "$((OY + 71))")" ' [1-9]'
+check "and the stored water" "$(eae_slot_look "$EVIDENCE_STEM-oversize.png" "$GW" "$((OX + 26))" "$((OY + 71))")" ' [1-9]'
+check "while the next cell is empty" "$(eae_slot_look "$EVIDENCE_STEM-oversize.png" "$GW" "$((OX + 44))" "$((OY + 71))")" ' 0$'
+eae_hotbar_clear
+eae_click 16 79
+check "a click on the stored cell takes a stack" "$(eae_inv)" 'carried=minecraft:cobblestone\*64'
+c click-slot 0 >/dev/null; w 6; eae_click 16 79 right
+check "a right click takes half" "$(eae_inv)" 'carried=minecraft:cobblestone\*32'
+c click-slot 1 >/dev/null; w 6; c key shift down >/dev/null; w 3; eae_click 16 79; c key shift up >/dev/null; w 10
+same "a shift click moves a stack to the inventory" "$(eae_have minecraft:cobblestone)" 160
+eae_click -10 36
+eae_give 8 minecraft:cobblestone 40; c click-slot 8 >/dev/null; w 3; eae_click 16 61; c click-slot 8 >/dev/null; w 3
+eventually "page 2 stocks its own cell" 20 10 "minecraft:cobblestone:1024 ~minecraft:water:64000 minecraft:cobblestone:40" eae_stock 108 100 1
+eae_hotbar_clear; eae_click 16 79
+check "a click on page 2's stored cell takes from it" "$(eae_inv)" 'carried=minecraft:cobblestone\*40'
+c click-slot 0 >/dev/null; w 6; c close >/dev/null
+cmd "setblock 108 99 1 minecraft:hopper[facing=down]"
+eventually "a hopper below pulls cobblestone" 20 10 'minecraft:cobblestone' ae2say data get block 108 99 1 Items
+cmd "setblock 108 99 1 minecraft:stone"
+eventually "and the stock is refilled" 20 10 "minecraft:cobblestone:1024 ~minecraft:water:64000 minecraft:cobblestone:40" eae_stock 108 100 1
+skip "oversize interface: a middle click opening the amount screen (menu screens receive left and right clicks only; the wrench is driven instead)"
+
+section "extendedae: slice 3e silicon block"
+eae_hotbar_clear; cmd "gamemode survival"
+cmd "setblock 110 100 16 extendedae:silicon_block"; w 10
+check "the block is in #c:storage_blocks/silicon" "$(eae_is 110 100 16 '#c:storage_blocks/silicon')" "Test passed"
+eae_stand 110.5 100 18.5; c look-at block 110 100 16 >/dev/null; w 3
+eae_give 0 minecraft:diamond_pickaxe; c select 1 >/dev/null
+same "mined with a pickaxe it drops itself" "$(eae_break 110 100 16)" "extendedae:silicon_block*1"
+eae_give 2 extendedae:silicon_block
+check "the item is in #c:storage_blocks/silicon" "$(ae2say 'execute if items entity @s container.* #c:storage_blocks/silicon')" "Test passed"
+# At the cable row's east end: the cutter connects on its sides, not its front or back.
+cmd "setblock 115 100 2 extendedae:circuit_cutter"; w 20
+cmd 'data merge block 115 100 2 {fluids:[{Fluid:"minecraft:water",Amount:1000}]}'
+cmd "item replace block 115 100 2 container.0 with extendedae:silicon_block"
+eventually "the circuit cutter makes 9 printed silicon of it" 40 10 'count: 9, Slot: 1b, id: "ae2:printed_silicon"' ae2say data get block 115 100 2
+check "for 100 mB of water" "$(ae2say data get block 115 100 2)" 'Amount: 900'
+
+section "extendedae: slice 3e fishbig"
+cmd "gamemode creative"; eae_hotbar_clear; eae_give 0 extendedae:fishbig; c select 1 >/dev/null
+# X FACING PX PZ: places fishbig at X 100 16 from the viewer at PX PZ.
+eae_fish(){
+  eae_stand "$3" 100 "$4"; c look-at "$1.5" 100.0 16.5 >/dev/null; w 5; c interact "$1" 99 16 up >/dev/null; w 10
+  check "fishbig placed from the $2 faces $2" "$(eae_is "$1" 100 16 "extendedae:fishbig[facing=$2]")" "Test passed"
+}
+eae_fish 112 south 112.5 18.5
+eae_fish 114 north 114.5 14.5
+eae_fish 116 west 114.5 16.5
+cmd "setblock 119 100 16 minecraft:water"; w 5
+eae_fish 119 east 121.5 16.5
+check "placed in water it is waterlogged" "$(eae_is 119 100 16 'extendedae:fishbig[waterlogged=true]')" "Test passed"
+check "placed in air it is not" "$(eae_is 112 100 16 'extendedae:fishbig[waterlogged=false]')" "Test passed"
+cmd "setblock 118 100 16 minecraft:air"; cmd "setblock 120 100 16 minecraft:air"
+eae_hotbar_clear; eae_open_at 112 100 16
+check "it has no screen" "$(c screen)" '"screen": *"playing"'
+
+section "extendedae: slice 3d/3e state persists across kit_relaunch"
+c close >/dev/null; c tp 104 101 8 >/dev/null; w 40
+CT_PART=$(eae_ct_part); STOCK=$(eae_stock 108 100 1)
+kit_relaunch
+c tp 104 101 8 >/dev/null; w 100
+eventually "after the restart the connector pair is still connected" 20 10 "Test passed" eae_is 101 100 3 'extendedae:wireless_connect[connected=true]'
+eventually "and still one grid" 20 10 "^$(eae_grid 101 100 2)\$" eae_grid 137 100 2
+cmd "gamemode creative"; eae_open_at 101 100 3; eae_origin 8 169; shot connector-restart
+same "its status is Working" "$(eae_line_at connector-restart 8 20)" "Status: Working"
+c close >/dev/null
+same "the hub keeps its eight links" "$(ae2say data get block 100 100 1 | grep -o 'freq[0-7]: -\?[0-9]*L' | sort | tr '\n' ' ')" "$HUB_LINKS"
+same "the advanced tool keeps its queue" "$(eae_inv_data 10)" "$TOOL_DATA"
+same "the pattern modifier keeps its inventories" "$(eae_inv_data 9)" "$MOD_DATA"
+same "the wireless terminal keeps its settings" "$(eae_inv_data 11)" "$WCT"
+check "the extended terminal part was in anvil mode" "$CT_PART" '"x:craftingMode": "3"'
+same "and keeps its mode and name" "$(eae_ct_part)" "$CT_PART"
+eae_hotbar_clear; eae_ct_open
+check "and its grid" "$(eae_inv)" '100055=minecraft:stick\*1'
+c close >/dev/null
+same "the oversize interface keeps its stock" "$(eae_stock 108 100 1)" "$STOCK"
+cmd "gamemode survival"; eae_hotbar_clear; eae_give 0 minecraft:diamond_pickaxe; c select 1 >/dev/null
+cmd "kill @e[type=item]"; eae_from_north 108 100 1
+same "breaking it drops the stock as items, with itself" "$(eae_break 108 100 1)" "extendedae:oversize_interface*1 minecraft:cobblestone*1064"
+cmd "kill @e[type=item]"; cmd "gamemode creative"; eae_hotbar_clear; c tp 104 101 8 >/dev/null; w 10
+
+section "extendedae: slice 3d/3e recipes"
+skip "slices 3d/3e: crafting-table recipes are not driven (sunrise-ctl has no recipe-craft command)"
+
+section "extendedae: slices 3a to 3c"
+skip "slices 3a to 3c: one check each as PARITY.md lists them is not part of this suite yet"
