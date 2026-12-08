@@ -111,7 +111,7 @@ use mod_api::*;
 pub(crate) struct Mod;
 
 /// Every payload registrar's version: bump it when any payload grammar, menu `extra` or `ModMenuOpen.data` changes.
-pub const PROTOCOL: &str = "ae2-s6-1";
+pub const PROTOCOL: &str = "ae2-mr2-1";
 
 /// The item tint source of the storage cells' status light (BasicStorageCell's item colour, index 1).
 const CELL_TINT: &str = "ae2:cell_status";
@@ -702,6 +702,7 @@ impl Hooks for Mod {
             wireless::player_tick(host, player);
             submenu::player_tick(host, player);
             access_term::player_tick(host, player);
+            api::menu::dispatch_server_tick(host, player);
             ct_transfer::player_tick(host, player);
             let tick = net::with_net(host.dimension(), |n| n.tick);
             handtools::player_tick(host, player, tick);
@@ -972,7 +973,7 @@ impl Hooks for Mod {
             tool::scrolled(event.scroll[1]);
             return Flow::Cancel;
         }
-        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) {
+        if submenu::scrolled(event.screen, event.scroll[1]) || term_ui::takes_input(event.screen) || access_term::scrolled(host, event.screen, event.scroll[1]) || craft_screens::scrolled(event.screen, event.scroll[1]) || part_screens::scrolled(event.screen, event.scroll[1]) || screens::scrolled(host, event.screen, event.scroll[1]) || api::menu::dispatch_screen_scroll(host, event.screen, event.scroll[1]) {
             event.cancelled = true;
             return Flow::Cancel;
         }

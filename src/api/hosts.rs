@@ -21,10 +21,11 @@
 
 use super::{Actionable, AeKey, ApiError, Pos};
 use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
-use mod_api::{Direction, Host, ItemStack, Registrar};
+use mod_api::{Direction, Host, ItemStack, Registrar, ServerHost};
 use std::sync::Mutex;
 
 static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
+static PART_USES: Mutex<Vec<(&'static str, PartUseFn)>> = Mutex::new(Vec::new());
 static CPU_BLOCKS: Mutex<Vec<(&'static str, CpuRole)>> = Mutex::new(Vec::new());
 static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new());
 static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
@@ -73,6 +74,7 @@ impl HostKind {
             Self::InterfacePart { .. } => "ae2:cable_interface",
             Self::ImportBus => "ae2:import_bus",
             Self::ExportBus => "ae2:export_bus",
+            Self::TerminalPart => "ae2:pattern_access_terminal",
         }
     }
 
@@ -82,11 +84,20 @@ impl HostKind {
             Self::Interface { .. } | Self::InterfacePart { .. } => "ae2:interface",
             Self::ImportBus => "ae2:import_bus",
             Self::ExportBus => "ae2:export_bus",
+            Self::TerminalPart => "ae2:pattern_access_terminal",
         }
     }
 
     fn is_part(self) -> bool {
-        matches!(self, Self::PatternProviderPart { .. } | Self::InterfacePart { .. } | Self::ImportBus | Self::ExportBus)
+        matches!(
+            self,
+            Self::PatternProviderPart { .. } | Self::InterfacePart { .. } | Self::ImportBus | Self::ExportBus | Self::TerminalPart
+        )
+    }
+
+    /// Whether it stands as a block of its own: a block variant, or a terminal part's flat form.
+    fn has_block(self) -> bool {
+        !self.is_part() || self == Self::TerminalPart
     }
 
     fn slots(self) -> Option<usize> {
@@ -95,7 +106,7 @@ impl HostKind {
             | Self::PatternProviderPart { slots }
             | Self::Interface { slots }
             | Self::InterfacePart { slots } => Some(slots),
-            Self::ImportBus | Self::ExportBus => None,
+            Self::ImportBus | Self::ExportBus | Self::TerminalPart => None,
         }
     }
 }
@@ -130,6 +141,11 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
             }
         }
         HostKind::ImportBus | HostKind::ExportBus => {}
+        HostKind::TerminalPart => {
+            if spec.menu.is_some() {
+                return Err(ApiError::Invalid(format!("terminal part {} opens its own menu through register_part_use", spec.id)));
+            }
+        }
     }
     Ok(())
 }
@@ -237,6 +253,8 @@ pub enum HostKind {
     ImportBus,
     /// An export bus part (`ae2:export_bus`).
     ExportBus,
+    /// A display part (`ae2:pattern_access_terminal`'s node) with no AE2 menu: it opens through `register_part_use`.
+    TerminalPart,
 }
 
 /// An addon block or part item and what it is.
@@ -281,18 +299,21 @@ impl HostSpec {
 }
 
 /// Makes `spec.id` an AE2 host of its kind: for a block, AE2's block entity Part, storage (container, tanks, FE) and
-/// capabilities on a block entity type of the addon's (`r`); for a part item, AE2's cable bus placement. Call it
-/// from the addon's `register` hook, after registering the block or item. Refused for a taken id, a part with more
-/// than 9 slots, a slot count other than 9 without a menu, or a speed of 0.
+/// capabilities on a block entity type of the addon's (`r`); for a part item, AE2's cable bus placement; for a
+/// terminal part, both its flat block's Part and cable bus placement. Call it from the addon's `register` hook, after
+/// registering the block or item. Refused for a taken id, a part with more than 9 slots, a slot count other than 9
+/// without a menu, a terminal part with a menu, or a speed of 0.
 pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiError> {
     if !record_host(spec)? {
         return Ok(());
     }
+    if spec.kind.has_block() {
+        let kind = spec.id.split_once(':').map_or(spec.id, |(_, path)| path);
+        crate::devices::register_device_blocks(r, kind, &[spec.id]);
+    }
     if spec.kind.is_part() {
         crate::devices::register_part_items(r, &[spec.id]);
     } else {
-        let kind = spec.id.split_once(':').map_or(spec.id, |(_, path)| path);
-        crate::devices::register_device_blocks(r, kind, &[spec.id]);
         crate::declare_storage_for(r, spec.id);
     }
     if let Some(menu) = spec.menu {
@@ -310,6 +331,27 @@ pub fn host_slots(block: &str) -> Option<usize> {
         "ae2:pattern_provider" | "ae2:cable_pattern_provider" | "ae2:interface" | "ae2:cable_interface" => Some(9),
         _ => None,
     }
+}
+
+// ---- Part use (IPart.onUseWithoutItem)
+
+/// A terminal part's use: `node` is its grid node, `anchor` the block used; true takes the use, false passes it.
+pub type PartUseFn = fn(host: &mut dyn ServerHost, player: u128, node: Pos, anchor: Pos) -> bool;
+
+/// Lets a registered `TerminalPart` take a player's use: one function an id, registering it again is a no-op.
+pub fn register_part_use(id: &'static str, f: PartUseFn) -> Result<(), ApiError> {
+    if !HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == id && h.kind == HostKind::TerminalPart) {
+        return Err(ApiError::Invalid(format!("{id} is not registered as a terminal part")));
+    }
+    let mut uses = PART_USES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = uses.iter().find(|(i, _)| *i == id) {
+        if *existing as usize == f as usize {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(id.to_owned()));
+    }
+    uses.push((id, f));
+    Ok(())
 }
 
 // ---- Storage cells (ICellHandler)
@@ -492,6 +534,11 @@ pub(crate) fn menu_base_of(menu: &str) -> Option<(&'static str, usize)> {
         .map(|h| (h.kind.base_menu(), h.kind.slots().unwrap_or(0)))
 }
 
+/// A registered terminal part's use (bus and devices' uses and predictions); None: AE2's answer stands.
+pub(crate) fn part_use(id: &str) -> Option<PartUseFn> {
+    PART_USES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, f)| *f)
+}
+
 /// A provider's pattern slots (9 for AE2's).
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn provider_slots(block: &str) -> usize {
@@ -639,6 +686,43 @@ mod tests {
         assert_eq!(host_slots("ae2:interface"), Some(9));
         assert_eq!(host_slots("ae2:cable_interface"), Some(9));
         assert_eq!(host_slots("ae2:drive"), None);
+        assert!(part_use("ae2:pattern_access_terminal").is_none());
+        assert!(part_use("unreg:terminal").is_none());
+    }
+
+    #[test]
+    fn terminal_part_is_a_display_part_in_both_forms() {
+        let spec = HostSpec::new("thost:terminal", HostKind::TerminalPart);
+        assert!(matches!(validate_host_spec(&spec.with_menu("thost:m")), Err(ApiError::Invalid(_))));
+        assert_eq!(record_host(spec), Ok(true));
+        assert_eq!(base_of("thost:terminal"), "ae2:pattern_access_terminal");
+        assert!(spec.kind.is_part() && spec.kind.has_block());
+        assert!(!HostKind::ImportBus.has_block() && HostKind::Interface { slots: 9 }.has_block());
+        assert_eq!(host_slots("thost:terminal"), None);
+        assert_eq!(menu_of("thost:terminal"), None);
+        assert!(crate::net::is_part("thost:terminal"));
+        assert!(!crate::devices::has_screen("thost:terminal"));
+    }
+
+    #[test]
+    fn part_use_registration() {
+        fn first(_: &mut dyn ServerHost, _: u128, _: Pos, _: Pos) -> bool {
+            true
+        }
+        fn second(_: &mut dyn ServerHost, _: u128, _: Pos, _: Pos) -> bool {
+            false
+        }
+        assert!(matches!(register_part_use("thost:unknown_terminal", first), Err(ApiError::Invalid(_))));
+        assert_eq!(record_host(HostSpec::new("thost:not_a_terminal", HostKind::ImportBus)), Ok(true));
+        assert!(matches!(register_part_use("thost:not_a_terminal", first), Err(ApiError::Invalid(_))));
+
+        assert_eq!(record_host(HostSpec::new("thost:used_terminal", HostKind::TerminalPart)), Ok(true));
+        assert!(part_use("thost:used_terminal").is_none());
+        assert_eq!(register_part_use("thost:used_terminal", first), Ok(()));
+        assert_eq!(register_part_use("thost:used_terminal", first), Ok(()));
+        assert!(matches!(register_part_use("thost:used_terminal", second), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(part_use("thost:used_terminal").map(|f| f as usize), Some(first as PartUseFn as usize));
+        assert_eq!(PART_USES.lock().unwrap().iter().filter(|(i, _)| *i == "thost:used_terminal").count(), 1);
     }
 
     #[test]

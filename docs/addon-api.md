@@ -311,3 +311,25 @@ A probe mod that depends on the fork and calls every seam:
 6. **Menu.** The probe's own screen draws keys and amounts as AE2 does.
 7. **Regression.** AE2's own stage tests and PARITY rows are unchanged, and a world saved before the seams loads
    with identical cells and CPUs.
+
+## 9. Amendment mr2 (API 1.1)
+
+Additions for ME Requester's terminal (`docs/addons/merequester/slices/mr2.md` §4.1). `API_VERSION` is `(1, 1)`.
+With nothing registered AE2 behaves as before.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `HostKind::TerminalPart` | `appeng.parts.reporting.AbstractDisplayPart` |
+| `hosts` | `PartUseFn`, `register_part_use` | `appeng.api.parts.IPart.onUseWithoutItem`, `appeng.menu.MenuOpener.open` |
+| `device` | `same_grid` | `appeng.api.networking.IGridNode.getGrid` |
+| `device` | `node_block` | `appeng.api.parts.IPartHost.getPart`, `appeng.api.networking.IGridNode.getOwner` |
+| `menu` | `ServerTickFn`, `register_server_tick` | `appeng.menu.AEBaseMenu.broadcastChanges` |
+| `menu` | `ScreenScrollFn`, `register_screen_scroll` | `appeng.client.gui.AEBaseScreen.mouseScrolled` |
+
+- A `TerminalPart` runs as `ae2:pattern_access_terminal`'s node and takes no `HostSpec.menu`. `register_host`
+  registers both its flat part block and its cable bus placement, and declares no storage.
+- `register_part_use` refuses an id that is not a registered `TerminalPart`. AE2 calls the function from
+  `bus::use_cell` and `devices::use_block` when the player is not sneaking, and predicts the click as taken.
+- `PROTOCOL` is `ae2-mr2-1`.
+- In-fork only (`pub(crate)`): `device::custom_name_of`, the block entity NBT's anvil name
+  (`appeng.blockentity.AEBaseBlockEntity.hasCustomName`).
