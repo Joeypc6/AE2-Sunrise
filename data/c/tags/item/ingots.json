@@ -15,6 +15,7 @@
     {
       "id": "#c:ingots/netherite",
       "required": false
-    }
+    },
+    "advanced_ae:quantum_alloy"
   ]
 }

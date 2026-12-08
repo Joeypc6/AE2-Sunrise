@@ -1060,6 +1060,10 @@
     "extendedae:ex_pattern_provider",
     "merequester:requester",
     "merequester:requester_terminal",
-    "advanced_ae:reaction_chamber"
+    "advanced_ae:reaction_chamber",
+    "advanced_ae:quantum_alloy_block",
+    "advanced_ae:quantum_alloy_stairs",
+    "advanced_ae:quantum_alloy_wall",
+    "advanced_ae:quantum_alloy_slab"
   ]
 }
