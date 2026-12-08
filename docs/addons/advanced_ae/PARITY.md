@@ -1,17 +1,17 @@
 # AdvancedAE for Sunrise: parity with Java AdvancedAE 1.3.6-1.20.1
 
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
-1.0.4), on `int/aae1` @ `0c44c02` (the scaffold: ids only, nothing registered).
+1.0.4), on `int/aae1` @ `ab6832a` (slice 1 wired).
 
-**Parity: 0%** (0 of 129 rows are Same).
+**Parity: 15%** (19 of 129 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 0 |
-| deliberate difference | 3 |
+| Same | 19 |
+| deliberate difference | 4 |
 | engine-blocked | 9 |
-| missing | 117 |
-| untested | 0 |
+| missing | 90 |
+| untested | 7 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -20,20 +20,22 @@ differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence;
 `cargo test` and `cargo build` alone don't count.
 
-Evidence: none yet. `tests/addons/advanced_ae/ingame.sh` has only the fixture and `skip` hooks. Block, item and fluid
+Evidence: `tests/addons/advanced_ae/ingame.sh` on `ab6832a` with `advanced_ae` added to `RELEASED` locally, Sunrise Dev
+`814d486`, native Linux x86_64: `pass=138 fail=1 skip=9`. The failure is the render bug named in the In-world render
+row. The kit writes the log and screenshots to `docs/evidence/`; they are not committed. Block, item and fluid
 rows are matched id by id against upstream's `AAEBlocks`, `AAEItems`, `AAEFluids` and `AAEMenus`
 (`common/definitions/*.java`). Recipe rows are matched against `src/generated/resources/data/advanced_ae/recipes/`
 (95 files).
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows
-say what differs or what is needed. The deliberate difference rows describe a planned behaviour that is not built
-yet; they count as not Same.
+say what differs or what is needed. Deliberate difference rows count as not Same. Of them, only Directional output has
+been checked in game.
 
 ## Block
 
 | Feature | Status | Notes |
 |---|---|---|
-| Reaction Chamber (`advanced_ae:reaction_chamber`) | missing | Slice 1 (`slices/aae1.md`) |
+| Reaction Chamber (`advanced_ae:reaction_chamber`) | Same | Slice 1; placed by hand facing the player, joins the grid, crafts, drops itself |
 | Quantum Alloy Block (`advanced_ae:quantum_alloy_block`) | missing | Slice 2 |
 | Quantum Alloy Stairs (`advanced_ae:quantum_alloy_stairs`) | missing | Slice 2 |
 | Quantum Alloy Wall (`advanced_ae:quantum_alloy_wall`) | missing | Slice 2 |
@@ -117,45 +119,45 @@ yet; they count as not Same.
 
 | Feature | Status | Notes |
 |---|---|---|
-| `advanced_ae:reaction` recipe type and serializer (items with amounts, one fluid, energy, item or fluid output) | missing | Slice 1 |
+| `advanced_ae:reaction` recipe type and serializer (items with amounts, one fluid, energy, item or fluid output) | untested | Slice 1; items, fluid, energy and item output ran in game, but no slice 1 recipe has a fluid output |
 
 ## Reaction Chamber
 
 | Feature | Status | Notes |
 |---|---|---|
-| 9 item input slots (3×3), 1 output slot, 64 per slot | missing | Slice 1 |
-| Input fluid tank and output fluid tank, 16 000 mB each, fluids only | missing | Slice 1 |
-| 4 upgrade slots taking up to 4 Speed Cards; 2/3/5/10/50 progress per tick of 200 | missing | Slice 1 |
-| Recipe energy spread over the run (`floor(energy / ceil(200 / speed))` AE a tick), ×AE2's power usage multiplier | missing | Slice 1; needs the `aae1-seam` power multiplier |
-| 500 000 AE internal buffer filled through its FE face; draws from the buffer or the grid, whichever has more | missing | Slice 1; needs the `aae1-seam` FE ratio |
-| Partial progress and the Insufficient Power alert when power runs short | missing | Slice 1 |
-| Grid node on all six sides, no channel, no idle power | missing | Slice 1 |
-| `working` blockstate and the animated rod model while it works | missing | Slice 1 |
-| Auto-Export toggle (default on) pushing the output item and output fluid to adjacent blocks | missing | Slice 1 |
-| Directional output: choose which of the six relative sides auto-export may push to | missing | Slice 1 |
-| Menu `advanced_ae:reaction_chamber`: progress bar, two fluid tank gauges with tooltips, flush-fluid buttons, toolbar, upgrade panel | missing | Slice 1 |
-| Input slots in the menu take only items some reaction recipe uses | missing | Slice 1 |
-| Filled or empty bucket used on the block fills the input tank or empties the output tank | missing | Slice 1 |
-| Automation: items in to the input slots and out of the output slot, fluid in to the input tank and out of the output tank, from every side | missing | Slice 1 |
-| In-world render of the input fluid and input items (`ReactionChamberTESR`), switchable with the client option `enableEffects` | missing | Slice 1 |
-| Breaking it drops the block, its items and its cards; fluid is lost | missing | Slice 1 |
-| Settings, slots, tanks, cards and progress kept across save and reload | missing | Slice 1 |
+| 9 item input slots (3×3), 1 output slot, 64 per slot | Same | Slice 1; slot places checked, 64 in one slot in and 64 out, 32 + 32 over two slots does not match |
+| Input fluid tank and output fluid tank, 16 000 mB each, fluids only | untested | Slice 1; both tanks and their gauges checked, the 16 000 mB limit and fluids-only rule not exercised |
+| 4 upgrade slots taking up to 4 Speed Cards; 2/3/5/10/50 progress per tick of 200 | Same | Slice 1; 100, 67, 40, 20 and 4 ticks for 0 to 4 cards, one card a slot, other cards refused |
+| Recipe energy spread over the run (`floor(energy / ceil(200 / speed))` AE a tick), ×AE2's power usage multiplier | untested | Slice 1; a craft drew its 20 000 AE from the grid at the default multiplier of 1, no other multiplier tried |
+| 500 000 AE internal buffer filled through its FE face; draws from the buffer or the grid, whichever has more | untested | Slice 1; stored FE became AE at 2 per FE and the buffer paid for a craft (both set by command), nothing fed the FE face |
+| Partial progress and the Insufficient Power alert when power runs short | Same | Slice 1; a short grid gave 16 of 50 steps, the alert drew, and the craft finished once power returned |
+| Grid node on all six sides, no channel, no idle power | Same | Slice 1; an interface on each free face came online through it, no channel, idle draw unchanged |
+| `working` blockstate and the animated rod model while it works | untested | Slice 1; the blockstate and the changed model checked, the rod's animation not |
+| Auto-Export toggle (default on) pushing the output item and output fluid to adjacent blocks | Same | Slice 1; item into a chest and fluid into a sky stone tank, nothing moves with the toggle off |
+| Directional output: choose which of the six relative sides auto-export may push to | deliberate difference | Slice 1; a panel inside the chamber's screen instead of a second screen (D-2). All six sides and clear checked in game |
+| Menu `advanced_ae:reaction_chamber`: progress bar, two fluid tank gauges with tooltips, flush-fluid buttons, toolbar, upgrade panel | Same | Slice 1; progress bar, both gauges, flush and bucket clicks checked, tank tooltip seen in the screenshot |
+| Input slots in the menu take only items some reaction recipe uses | Same | Slice 1; dirt stays on the cursor and is not shift-moved, printed silicon goes in |
+| Filled or empty bucket used on the block fills the input tank or empties the output tank | Same | Slice 1; water bucket into the input tank, empty bucket takes lava from the output tank |
+| Automation: items in to the input slots and out of the output slot, fluid in to the input tank and out of the output tank, from every side | untested | Slice 1; hopper in and out and an import bus taking output item and fluid checked, fluid insertion and the other faces not |
+| In-world render of the input fluid and input items (`ReactionChamberTESR`), switchable with the client option `enableEffects` | untested | Slice 1; fluid and `enableEffects` work. Bug: inputs a hopper inserts are not drawn until something else resyncs the block (`reaction/block.rs`, `tick`) |
+| Breaking it drops the block, its items and its cards; fluid is lost | Same | Slice 1; block, inputs, output and 4 cards dropped, no fluid |
+| Settings, slots, tanks, cards and progress kept across save and reload | Same | Slice 1; unchanged over two restarts, then the craft resumed from its saved `processing_time` |
 | Memory card copies the allowed output sides | engine-blocked | Sunrise's memory card handles only `ae2:` ids (`src/wrench.rs`, finding F-2 of `eae1`) |
 | Wrench rotation and sneak-dismantle | engine-blocked | Same as above (F-2) |
 | Recharging the internal buffer from AppliedFlux FE cells on the grid | engine-blocked | AppliedFlux is not ported to Sunrise |
-| Recipe `reactionchamber`: condenser, vibration chamber, bucket, fluix dust, glowstone dust | missing | Slice 1 |
+| Recipe `reactionchamber`: condenser, vibration chamber, bucket, fluix dust, glowstone dust | Same | Slice 1; crafted by a crafter |
 
 ## Reaction recipes
 
 | Feature | Status | Notes |
 |---|---|---|
-| `certuscharger`: 64 certus quartz crystal + 1000 mB water → 64 charged certus quartz crystal (1 300 000 AE) | missing | Slice 1 |
-| `quartzcrystal`: 16 charged certus + 16 certus dust + 500 mB water → 64 certus quartz crystal | missing | Slice 1 |
-| `fluixcrystals`: 16 charged certus + 16 redstone + 16 nether quartz + 500 mB water → 64 fluix crystal | missing | Slice 1 |
-| `fluixcrystalfromdust`: 32 charged certus + 32 fluix dust + 500 mB water → 64 fluix crystal | missing | Slice 1 |
-| `damagedbudding`, `chippedbudding`, `flawedbudding`: the budding quartz chain from quartz blocks | missing | Slice 1 |
-| `singularity`: 64 matter balls + 100 mB lava → 1 singularity | missing | Slice 1 |
-| `logic_`, `calculation_`, `engineering_processor_chamber`: 4 printed circuits + 4 printed silicon + 4 redstone dust + 100 mB water → 4 processors | missing | Slice 1 |
+| `certuscharger`: 64 certus quartz crystal + 1000 mB water → 64 charged certus quartz crystal (1 300 000 AE) | Same | Slice 1; ran in game |
+| `quartzcrystal`: 16 charged certus + 16 certus dust + 500 mB water → 64 certus quartz crystal | Same | Slice 1; ran in game |
+| `fluixcrystals`: 16 charged certus + 16 redstone + 16 nether quartz + 500 mB water → 64 fluix crystal | Same | Slice 1; ran in game |
+| `fluixcrystalfromdust`: 32 charged certus + 32 fluix dust + 500 mB water → 64 fluix crystal | Same | Slice 1; ran in game |
+| `damagedbudding`, `chippedbudding`, `flawedbudding`: the budding quartz chain from quartz blocks | Same | Slice 1; all three ran in game |
+| `singularity`: 64 matter balls + 100 mB lava → 1 singularity | Same | Slice 1; ran in game |
+| `logic_`, `calculation_`, `engineering_processor_chamber`: 4 printed circuits + 4 printed silicon + 4 redstone dust + 100 mB water → 4 processors | Same | Slice 1; all three ran in game |
 | `shatteredsingularity`: singularity + ender dust + sky dust + 100 mB lava → 2 shattered singularity | missing | Slice 2 (its output is a slice 2 item) |
 | `quantum_infusion`: quantum infused dust + 4000 mB water → 1000 mB Quantum Infusion (fluid output) | missing | Slice 2 |
 | `quantum_alloy`, `quantum_alloy_plate`, `quantum_processor_chamber` | missing | Slice 2 |
