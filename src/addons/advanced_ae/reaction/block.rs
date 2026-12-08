@@ -172,27 +172,28 @@ fn tick(scope: &mut BlockEntityScope<'_>, pos: Pos, handle: BlockEntityRef, snap
 
     let data = host::data_slots(&state, &bench.tanks);
     let sync = bench.tanks != tanks_before || view_of(&bench) != view_of(&bench_before);
-    let changed = scope
+    let (changed, synced_nbt) = scope
         .with_view(|mut v| {
             let mut changed = false;
             for (slot, stack) in slot_writes {
                 changed |= v.set_item_slot(slot as u32, stack).unwrap_or(false);
             }
             changed |= host::write_state(&mut v, &state) && state != before;
-            changed |= host::write_tanks(&mut v, &bench.tanks);
-            changed |= host::write_view(&mut v, &bench);
+            let tanks_written = host::write_tanks(&mut v, &bench.tanks);
+            let view_written = host::write_view(&mut v, &bench);
+            changed |= tanks_written || view_written;
             if fe_left != fe {
                 changed |= v.set_nbt(js("energy"), Some(Tag::Int(fe_left)));
             }
             v.set_data_slots(&data);
-            changed
+            (changed, tanks_written || view_written)
         })
-        .unwrap_or(false);
+        .unwrap_or((false, false));
     let host = scope.host();
     if changed {
         let _ = handle.set_changed(host);
     }
-    if sync {
+    if sync || synced_nbt {
         let _ = handle.sync(host);
     }
 
