@@ -131,6 +131,8 @@ fn with_cells<R>(f: impl FnOnce(&mut HashMap<(&'static str, Pos), Cell>) -> R) -
 pub(crate) fn forget_all() {
     *CELLS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    RESYNC.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    drop_item_shapes(false);
 }
 
 pub(crate) fn logged_out(player: u128) {
@@ -150,9 +152,7 @@ pub(crate) fn client_forget() {
     EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *AIM_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *AIM_OUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if let Some(t) = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        t.retain(|(client, _), _| !*client);
-    }
+    drop_item_shapes(true);
 }
 
 /// The cell at `pos` (a real position), if one is there.
@@ -167,8 +167,7 @@ pub(crate) fn cell(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<Cell> {
 /// Only the server keeps `CELLS`; a client answers from what it draws (its data is `update_tag`'s) and caches nothing.
 fn cell_from(server: bool, dim: &'static str, pos: Pos, data: impl FnOnce() -> Option<Compound>) -> Option<Cell> {
     if !server {
-        let drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.get(&pos).map(|d| d.cell.clone()));
-        return drawn.or_else(|| Some(drawn_of(&data()?).cell));
+        return drawn_at(dim, pos).map(|d| d.cell).or_else(|| Some(drawn_of(&data()?).cell));
     }
     if let Some(c) = with_cells(|t| t.get(&(dim, pos)).cloned()) {
         return Some(c);
@@ -758,6 +757,12 @@ fn note_item_shapes(client: bool, dim: &str, pos: Pos, c: &Cell, arms: u32) {
     }
     if list.is_empty() {
         t.remove(&key);
+    }
+}
+
+fn drop_item_shapes(client: bool) {
+    if let Some(t) = ITEM_SHAPES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        t.retain(|(side, _), _| *side != client);
     }
 }
 
@@ -2135,7 +2140,15 @@ pub(crate) struct Drawn {
     arms: u32,
 }
 
-static DRAWN: Mutex<Option<HashMap<Pos, Drawn>>> = Mutex::new(None);
+static DRAWN: Mutex<Option<HashMap<(&'static str, Pos), Drawn>>> = Mutex::new(None);
+
+fn note_drawn(dim: &'static str, pos: Pos, d: Drawn) {
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert((dim, pos), d);
+}
+
+fn drawn_at(dim: &'static str, pos: Pos) -> Option<Drawn> {
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&(dim, pos)).cloned()
+}
 
 fn drawn_of(nbt: &Compound) -> Drawn {
     let mut c = Cell { cable: str_of(nbt.get(&java("cable"))).unwrap_or_default(), ..Cell::default() };
@@ -2162,7 +2175,7 @@ pub(crate) fn data_received(host: &dyn ClientHost, pos: Pos, nbt: &Compound) {
     let d = drawn_of(nbt);
     crate::misc_blocks::note_cell(true, host.dimension(), pos, &d.cell.parts);
     note_item_shapes(true, host.dimension(), pos, &d.cell, d.arms);
-    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(pos, d);
+    note_drawn(host.dimension(), pos, d);
     if let Some(t) = EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         t.remove(&pos);
     }
@@ -2184,7 +2197,7 @@ fn apply_extra_models(host: &mut dyn ClientHost) {
     };
     let mut seen = std::collections::HashSet::new();
     for pos in todo.into_iter().filter(|p| seen.insert(*p)) {
-        let Some(d) = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.get(&pos).cloned()) else { continue };
+        let Some(d) = drawn_at(host.dimension(), pos) else { continue };
         let (on, core) = cable_look(&d.cell, d.arms);
         let Some(pieces) = cable_pieces(&d.cell.cable, on, core) else { continue };
         let models: Option<Vec<ModelRef>> = {
@@ -2236,7 +2249,7 @@ fn note_draw_failure(id: &str, why: &str) {
 /// CableBusRenderer: the cable with its arms, each part's own model on its side, the facades as plates.
 pub(crate) fn submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     let d = drawn_of(event.entity.nbt());
-    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(event.pos, d.clone());
+    note_drawn(host.dimension(), event.pos, d.clone());
     // [blocks] The client's climbing reads it too.
     crate::misc_blocks::note_cell(true, host.dimension(), event.pos, &d.cell.parts);
     let draw = &mut *event.draw;
@@ -2374,7 +2387,7 @@ pub(crate) fn resolve_cable_models(host: &mut dyn ClientHost) {
     *CABLE_MODELS.lock().unwrap_or_else(|e| e.into_inner()) = Some(table);
     // The meshed pieces' handles are stale after a reload: every known cell's are set again.
     *EXTRA_SET.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let known: Vec<Pos> = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.keys().copied().collect()).unwrap_or_default();
+    let known: Vec<Pos> = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.keys().map(|k| k.1).collect()).unwrap_or_default();
     EXTRA_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).extend(known);
 }
 
@@ -2570,18 +2583,19 @@ fn part_mask(c: &Cell) -> u32 {
 }
 
 /// The block outline: none of the game's on a cell (`block_highlight`); the mod draws the aimed part's own.
-pub(crate) fn is_drawn_cell(pos: Pos) -> bool {
-    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.contains_key(&pos))
+pub(crate) fn is_drawn_cell(dim: &'static str, pos: Pos) -> bool {
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.contains_key(&(dim, pos)))
 }
 
 /// The aimed part's (or facade's, or the cable's) boxes, in world space.
 pub(crate) fn aimed_boxes(host: &dyn ClientHost) -> Option<(Pos, usize, Vec<[f64; 6]>)> {
     let CrosshairTarget::Block { pos, hit, .. } = host.crosshair_target()? else { return None };
     let pos = [pos.x, pos.y, pos.z];
-    let d = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&pos)?.clone();
-    let level = host.level(host.dimension())?;
+    let dim = host.dimension();
+    let d = drawn_at(dim, pos)?;
+    let level = host.level(dim)?;
     if !level.block(host, pos).is_some_and(|b| is_cell_block(b.id(host).unwrap_or_default())) {
-        DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|t| t.remove(&pos));
+        DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|t| t.remove(&(dim, pos)));
         return None;
     }
     let at = [hit.point[0] - f64::from(pos[0]), hit.point[1] - f64::from(pos[1]), hit.point[2] - f64::from(pos[2])];
@@ -2600,7 +2614,7 @@ pub(crate) fn aimed_boxes(host: &dyn ClientHost) -> Option<(Pos, usize, Vec<[f64
 pub(crate) fn aimed_thing(host: &dyn ClientHost) -> Option<(Pos, String, bool)> {
     let CrosshairTarget::Block { pos, hit, .. } = host.crosshair_target()? else { return None };
     let pos = [pos.x, pos.y, pos.z];
-    let d = DRAWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&pos)?.clone();
+    let d = drawn_at(host.dimension(), pos)?;
     let at = [hit.point[0] - f64::from(pos[0]), hit.point[1] - f64::from(pos[1]), hit.point[2] - f64::from(pos[2])];
     match pick_point(&d.cell, at)? {
         s if s < 6 => Some((pos, d.cell.parts[s].clone()?, false)),
@@ -2695,23 +2709,12 @@ pub(crate) fn draw_placement_preview(host: &dyn ClientHost, draw: &mut dyn World
     let pos = [pos.x, pos.y, pos.z];
     let Some(side) = side_of(hit.face) else { return };
     let sneaking = e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false);
-    let on_bus = DRAWN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|t| t.get(&pos).map(|d| if facade { d.cell.facades[side].is_none() } else { d.cell.parts[side].is_none() }));
+    let dim = host.dimension();
+    let free_on = |p: Pos, s: usize| drawn_at(dim, p).is_some_and(|d| if facade { d.cell.facades[s].is_none() } else { d.cell.parts[s].is_none() });
     let at = [pos[0] + hit.face[0], pos[1] + hit.face[1], pos[2] + hit.face[2]];
-    let free_on = |p: Pos, s: usize| {
-        DRAWN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|t| t.get(&p).map(|d| if facade { d.cell.facades[s].is_none() } else { d.cell.parts[s].is_none() }))
-            .unwrap_or(false)
-    };
     let target = if sneaking {
         None
-    } else if on_bus == Some(true) {
+    } else if free_on(pos, side) {
         Some((pos, side))
     } else if free_on(at, side ^ 1) {
         // The cable bus in front, on its side toward the aimed block.
@@ -2724,7 +2727,7 @@ pub(crate) fn draw_placement_preview(host: &dyn ClientHost, draw: &mut dyn World
         if facade {
             return None;
         }
-        let free = host.level(host.dimension()).and_then(|l| l.block_state(host, at)).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
+        let free = host.level(dim).and_then(|l| l.block_state(host, at)).and_then(|s| host.block_states().replaceable(s)).unwrap_or(false);
         free.then_some((at, side ^ 1))
     });
     let Some((at, s)) = target else { return };
@@ -3368,6 +3371,36 @@ mod s6_tests {
         assert_eq!(part(cell_from(true, dim, pos, || Some(saved))).as_deref(), Some("ae2:interface"));
         assert_eq!(part(cell_from(true, dim, pos, || None)).as_deref(), Some("ae2:interface"));
         with_cells(|t| t.remove(&(dim, pos)));
+    }
+
+    #[test]
+    fn a_drawn_cell_belongs_to_its_dimension() {
+        let (overworld, nether, pos) = ("minecraft:overworld", "minecraft:the_nether", [5700, 1, 0]);
+        let part = |c: Option<Cell>| c.and_then(|c| c.parts[2].clone());
+        note_drawn(overworld, pos, drawn_of(&update_tag(&nbt("ae2:fluix_glass_cable", "ae2:interface"))));
+        assert!(is_drawn_cell(overworld, pos));
+        assert!(!is_drawn_cell(nether, pos));
+        assert_eq!(part(cell_from(false, nether, pos, || None)), None);
+        note_drawn(nether, pos, drawn_of(&update_tag(&nbt("ae2:fluix_glass_cable", "ae2:storage_bus"))));
+        assert_eq!(part(cell_from(false, overworld, pos, || None)).as_deref(), Some("ae2:interface"));
+        assert_eq!(part(cell_from(false, nether, pos, || None)).as_deref(), Some("ae2:storage_bus"));
+        if let Some(t) = DRAWN.lock().unwrap().as_mut() {
+            t.retain(|k, _| k.1 != pos);
+        }
+    }
+
+    #[test]
+    fn item_shapes_are_dropped_by_side() {
+        let (dim, pos) = ("minecraft:overworld", [5800, 1, 0]);
+        let mut c = Cell { cable: "ae2:fluix_glass_cable".to_owned(), ..Cell::default() };
+        c.facades[0] = Some("minecraft:stone".to_owned());
+        note_item_shapes(false, dim, pos, &c, 0);
+        note_item_shapes(true, dim, pos, &c, 0);
+        let held = |client| ITEM_SHAPES.lock().unwrap().as_ref().is_some_and(|t| t.contains_key(&(client, pos)));
+        drop_item_shapes(false);
+        assert!(!held(false) && held(true));
+        drop_item_shapes(true);
+        assert!(!held(true));
     }
 
     #[test]

@@ -705,8 +705,8 @@ impl Hooks for Mod {
     }
 
     /// No game outline on a cable bus: the aimed part's own is drawn (`render_level_stage`).
-    fn block_highlight(&self, _host: &dyn ClientHost, event: &mut BlockHighlightEvent) -> Flow {
-        if bus::is_drawn_cell(event.pos) { Flow::Cancel } else { Flow::Continue }
+    fn block_highlight(&self, host: &dyn ClientHost, event: &mut BlockHighlightEvent) -> Flow {
+        if bus::is_drawn_cell(host.dimension(), event.pos) { Flow::Cancel } else { Flow::Continue }
     }
 
     fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
@@ -814,6 +814,7 @@ impl Hooks for Mod {
         sky_chest::client_forget();
         anchor::client_forget();
         misc_blocks::client_forget();
+        handtools::client_forget();
         addons::client_forget();
     }
 

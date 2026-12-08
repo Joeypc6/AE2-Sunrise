@@ -1,6 +1,6 @@
 //! The assembler matrix (ExtendedAE's `TileAssemblerMatrix*`): its menu (ContainerAssemblerMatrix) and pattern capability.
 
-use crate::access_term::{slot_action, sort_value};
+use crate::access_term::{slot_action, sort_value, take_shifts};
 use crate::api::Pos;
 use crate::api::hosts::{MatrixRole, MatrixRule, matrix_role, matrix_rule};
 use crate::api::menu::{MatrixView, PatternClick, PatternProviderView};
@@ -164,8 +164,8 @@ const VIEW_LIMIT: usize = 1_000_000;
 struct Server {
     /// The pattern cores each viewer was last sent, in order.
     sent: HashMap<u128, Vec<Pos>>,
-    /// Shift-clicks waiting for the player's tick: (player, menu block, core, slot).
-    shifts: Vec<(u128, Pos, Pos, usize)>,
+    /// Shift-clicks waiting for the player's tick: (player, dimension, (menu block, core, slot)).
+    shifts: Vec<(u128, &'static str, (Pos, Pos, usize))>,
 }
 
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
@@ -277,7 +277,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, pos: Pos, id: i32,
     if click == PatternClick::Shift {
         with_server(|s| {
             if s.shifts.len() < 256 {
-                s.shifts.push((player, pos, core, slot));
+                s.shifts.push((player, dim, (pos, core, slot)));
             }
         });
         return;
@@ -296,16 +296,12 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, pos: Pos, id: i32,
 
 /// The player's tick: their shift-clicks on core slots, each pattern into the inventory if it fits there.
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
-    let mine: Vec<(Pos, Pos, usize)> = with_server(|s| {
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut s.shifts).into_iter().partition(|(p, ..)| *p == player);
-        s.shifts = rest;
-        mine.into_iter().map(|(_, menu, core, slot)| (menu, core, slot)).collect()
-    });
+    let dim = host.dimension();
+    let mine = with_server(|s| take_shifts(&mut s.shifts, player, dim));
     if mine.is_empty() {
         return;
     }
     let Some(level) = here(&*host) else { return };
-    let dim = host.dimension();
     for (menu, core, slot) in mine {
         if !active(dim, menu).is_some_and(|m| has_slot(&m.patterns, core, slot)) {
             continue;
@@ -507,6 +503,18 @@ mod tests {
         assert_eq!(first_empty(&cores, |_, _| false), Some((A, 0)));
         assert_eq!(first_empty(&cores, |core, _| core == A), Some((B, 0)));
         assert_eq!(first_empty(&cores, |_, _| true), None);
+    }
+
+    #[test]
+    fn a_queued_shift_click_never_crosses_dimensions() {
+        let mut s = Server::default();
+        s.shifts.push((1, "minecraft:overworld", (A, B, 0)));
+        s.shifts.push((1, "minecraft:the_nether", (A, B, 1)));
+        s.shifts.push((2, "minecraft:overworld", (A, B, 2)));
+        assert_eq!(take_shifts(&mut s.shifts, 1, "minecraft:the_nether"), [(A, B, 1)]);
+        assert_eq!(take_shifts(&mut s.shifts, 1, "minecraft:overworld"), []);
+        assert_eq!(take_shifts(&mut s.shifts, 2, "minecraft:overworld"), [(A, B, 2)]);
+        assert!(s.shifts.is_empty());
     }
 
     /// The one test that touches the client's view.
