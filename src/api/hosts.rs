@@ -21,7 +21,7 @@
 
 use super::{Actionable, AeKey, ApiError, Pos};
 use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
-use mod_api::{Direction, Host, ItemStack, Registrar, ServerHost};
+use mod_api::{BlockClick, Direction, Host, ItemStack, Registrar, ServerHost};
 use std::sync::Mutex;
 
 static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
@@ -475,6 +475,16 @@ fn upgrade_allowed(current: &str, to: &str) -> bool {
 
 fn is_registered_host(id: &str) -> bool {
     HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == id)
+}
+
+/// IPartHost.selectPartLocal: the cable bus side and id of the part a click is on, else None and the clicked block's id.
+pub fn aimed_host(host: &dyn Host, click: &BlockClick<'_>) -> Option<(Option<usize>, String)> {
+    let level = crate::util::here(host)?;
+    if let Some(node) = crate::bus::aimed_node(host, level, click) {
+        return Some((Some(crate::util::host_cell(node).1), crate::bus::part_at(host, level, node)?));
+    }
+    let block = level.block(host, click.pos)?.id(host)?;
+    Some((None, block.to_owned()))
 }
 
 // ---- Crafting CPU blocks
