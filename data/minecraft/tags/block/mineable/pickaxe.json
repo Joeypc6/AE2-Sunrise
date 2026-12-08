@@ -1085,6 +1085,12 @@
     "extendedae:assembler_matrix_glass",
     "extendedae:assembler_matrix_pattern",
     "extendedae:assembler_matrix_crafter",
-    "extendedae:assembler_matrix_speed"
+    "extendedae:assembler_matrix_speed",
+    "extendedae:wireless_connect",
+    "extendedae:wireless_hub",
+    "extendedae:oversize_interface",
+    "extendedae:silicon_block",
+    "extendedae:fishbig",
+    "extendedae:ex_crafting_terminal"
   ]
 }
