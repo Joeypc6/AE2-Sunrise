@@ -71,6 +71,7 @@ mod toolbox;
 // enc: the encoder's panel, the pattern access terminal, JEI's "+" on the crafting terminal.
 mod encoder;
 mod access_term;
+mod matrix;
 mod ct_transfer;
 // jeix: JEI's "+" on the wireless crafting terminal, and the facades JEI lists.
 mod wct_transfer;
@@ -154,6 +155,10 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
+        if channel == matrix::NET_MTX {
+            matrix::from_server(&String::from_utf8_lossy(data));
+            return Ok(());
+        }
         if config::from_server(channel, data) || submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
             return Ok(());
         }
@@ -243,6 +248,10 @@ impl Mod {
                 insert_rules: Vec::new(),
                 menu: Some(bus::MENU.to_owned()),
             });
+        }
+        // The assembler matrix: a pattern core's slots; every member's menu.
+        if let Some(c) = matrix::container_of(block) {
+            return Some(c);
         }
         // Stage 4's parts and the cell workbench: their cards (and an interface's nine stored stacks, which hoppers and
         // pipes reach: its ITEMS provider in `parts` keeps each to its config).
@@ -445,6 +454,7 @@ impl Hooks for Mod {
                 autocraft::NET_ENC,
                 autocraft::NET_PAT,
                 autocraft::NET_ASM,
+                matrix::NET_MTX,
                 storage::NET_ITEMS,
                 storage::NET_EXTRAS,
                 tool::NET_STATUS,
@@ -752,6 +762,7 @@ impl Hooks for Mod {
             wireless::player_tick(host, player);
             submenu::player_tick(host, player);
             access_term::player_tick(host, player);
+            matrix::player_tick(host, player);
             api::menu::dispatch_server_tick(host, player);
             ct_transfer::player_tick(host, player);
             let tick = net::with_net(host.dimension(), |n| n.tick);
@@ -794,6 +805,7 @@ impl Hooks for Mod {
         part_screens::client_forget();
         encoder::client_forget();
         access_term::client_forget();
+        matrix::client_forget();
         wireless::client_forget();
         ct_transfer::client_forget();
         sky_chest::client_forget();
@@ -827,6 +839,7 @@ impl Hooks for Mod {
         wireless::forget_all();
         submenu::forget_all();
         access_term::forget_all();
+        matrix::forget_all();
         ct_transfer::forget_all();
         handtools::forget_all();
         links::forget_all();

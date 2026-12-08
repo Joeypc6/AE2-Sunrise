@@ -1013,6 +1013,12 @@
     "advanced_ae:data_entangler",
     "advanced_ae:quantum_accelerator",
     "advanced_ae:quantum_multi_threader",
-    "advanced_ae:quantum_structure"
+    "advanced_ae:quantum_structure",
+    "extendedae:assembler_matrix_frame",
+    "extendedae:assembler_matrix_wall",
+    "extendedae:assembler_matrix_glass",
+    "extendedae:assembler_matrix_pattern",
+    "extendedae:assembler_matrix_crafter",
+    "extendedae:assembler_matrix_speed"
   ]
 }

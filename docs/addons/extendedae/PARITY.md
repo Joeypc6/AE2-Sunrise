@@ -2,19 +2,21 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 41%** (35 of 85 rows are Same).
+**Parity: 46%** (41 of 89 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 35 |
-| deliberate difference | 10 |
+| Same | 41 |
+| deliberate difference | 13 |
 | engine-blocked | 6 |
-| missing | 24 |
+| missing | 19 |
 | untested | 10 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
+
+Evidence: Slice 3c (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3C`) ran `RESULT pass=257 fail=1 skip=2`: every Slice 3c check passed, with the matrix menu's show/hide icon fixed in this run; the 1 fail is the Slice 2 restart check described next. Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
 Evidence: Slice 3b (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3B`, `int/eae3b` `01f304a`) ran `RESULT pass=265 fail=2 skip=3`; all Slice 3b checks passed, the 2 fails are older Slice 1/2 checks (the highlight's red box, and `me_count` returning 0 right after `kit_relaunch`, as in the Slice 2 run). Slice 3a (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3`, `int/eae3` `38ca363`) ran `RESULT pass=276 fail=1 skip=3`: all 138 Slice 3a checks passed. Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2`. Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
@@ -37,12 +39,12 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Caner (`extendedae:caner`) | Same | Slice 3b — FILL and EMPTY of a bucket through a pattern push (2000 mB moved each way), own screen and persisted mode verified in-game (`eae3b-ingame` 265/2/3) |
 | Circuit Cutter (`extendedae:circuit_cutter`) | Same | Slice 3b — gold block and 100 mB water make 9 printed logic processors, auto-export skips a cutter neighbour, own screen ("Circuit Slicer") and persistence verified in-game (`eae3b-ingame` 265/2/3). `cutter/silicon` waits for Slice 3e's silicon block (F-19) |
 | ME Ingredient Buffer (`extendedae:ingredient_buffer`) | Same | Slice 3b — a provider pushes iron and lava into separate slots, breaking drops the iron and not the lava, slots persist verified in-game (`eae3b-ingame` 265/2/3) |
-| Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | missing | Slice 3c |
-| Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | missing | Slice 3c |
-| Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | missing | Slice 3c |
-| Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | missing | Slice 3c |
-| Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | missing | Slice 3c |
-| Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | missing | Slice 3c |
+| Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | Same | Slice 3c — recipe, self-drop, edge shapes (also placed by hand), 3×3×4 to 5×5×5 forming on one channel, break and re-form, restart (`eae3c-ingame` 257/1/2). The 7-block edge limit is only checked from above (8 does not form); idle AE draw is not read back |
+| Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | Same | Slice 3c — recipe, self-drop, faces of formed matrices, opens the menu (`eae3c-ingame` 257/1/2) |
+| Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | Same | Slice 3c — recipe, self-drop, counts as a face, cores visible through it, opens the menu (`eae3c-ingame` 257/1/2). Its connected texture is the difference row below |
+| Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | Same | Slice 3c — recipe, 36 slots, crafting patterns in by hopper, menu and terminal (processing refused), drops them, menu scroll/search/show-or-hide, restart (`eae3c-ingame` 257/1/2). Smithing and stonecutting patterns are not exercised in-game |
+| Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | Same | Slice 3c — recipe, self-drop, 8 threads a core (16 over two), Running Jobs, cancel returns the ingredients, CPU ETA (`eae3c-ingame` 257/1/2) |
+| Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | Same | Slice 3c — recipe, self-drop, 5 / 4 / 1 ticks a craft with 0 / 1 / 23 cores (capped at 5) (`eae3c-ingame` 257/1/2). AE per craft is not read back |
 | ME Wireless Connector (`extendedae:wireless_connect`) | missing | Slice 3d |
 | ME Wireless Hub (`extendedae:wireless_hub`) | missing | Slice 3d |
 | ME Oversize Interface (`extendedae:oversize_interface`) | missing | Slice 3e |
@@ -136,6 +138,15 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Extended Molecular Assembler: where a finished craft goes and how it looks | deliberate difference | Slice 3b (F-21). Upstream's threads push outputs to neighbours and play their own animation; as with AE2's assembler here, the crafting CPU is credited directly |
 | Extended Molecular Assembler and Extended Inscriber job pages | deliberate difference | Slice 3b (F-25). Upstream syncs the page through the menu; Sunrise keeps it per screen on the client |
 | ME Ingredient Buffer item access | deliberate difference | Slice 3b (F-22). Upstream exposes no item handler; Sunrise adds one so pattern providers can push items, which also lets hoppers in |
+
+## Assembler Matrix
+
+| Feature | Status | Notes |
+|---|---|---|
+| Where a finished matrix craft goes | deliberate difference | Slice 3c (F-28). Upstream's craft cores buffer outputs and flush them into ME storage (jamming above 128 items); Sunrise credits the crafting CPU directly, so the jam cannot happen |
+| Connected glass texture | deliberate difference | Slice 3c (F-29, D-9). Upstream's model joins neighbouring glass; Sunrise draws the static `glass/full` model |
+| Terminal group tooltip "Only accepts crafting pattern" | deliberate difference | Slice 3c (F-34, D-10). The pattern access terminal group has the core's icon and name only |
+| Cables draw no arm to a matrix block that is not formed | missing | Cable arms follow the static `connects_to` block tag, so a cable draws one to an unformed matrix block, which it does not join (seen in-game, `eae3c-ingame`) |
 
 ## Integration
 

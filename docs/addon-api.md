@@ -512,3 +512,42 @@ With nothing registered AE2 behaves as before.
   return to no screen.
 - A registered powered item's capacity is the one given: Energy Cards do not raise it. Its bar is AE2's, always shown.
   Ids in the `ae2` namespace are refused.
+
+## 13. Amendment eae3c (API 1.5)
+
+Additions for ExtendedAE's assembler matrix (`docs/addons/extendedae/slices/eae3c.md` §3.2). `API_VERSION` is
+`(1, 5)`. With nothing registered AE2 behaves as before: no block is a matrix block, no matrix forms and the pattern
+scan, assembler pushes and access terminal answer AE2's current value.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `MatrixRole`, `register_matrix_block` | `appeng.me.cluster.IAEMultiBlock`, `appeng.api.networking.crafting.ICraftingProvider` |
+| `hosts` | `MatrixRule`, `register_matrix_rule` | `appeng.me.cluster.MBCalculator`, `appeng.api.networking.GridFlags.MULTIBLOCK` |
+| `menu` | `MatrixView`, `client_matrix_view`, `matrix_slot_button` | `appeng.menu.AEBaseMenu` over a block's many slots (`PatternAccessTermMenu` is the nearest AE2 model) |
+| `menu` | `MATRIX_CANCEL`, `MATRIX_SHOW` | the toolbar's buttons of the addon's own screen |
+
+- A matrix is a core multiblock kind with an addon-supplied rule, as the quantum computer's `ClusterRule` but its own
+  registry: a matrix block is a grid device, never a crafting CPU. The core forms the matrix (face-connected blocks of
+  one rule, at most `max_edge` long on each axis, then `valid`), gives it one channel and no grid sides until it forms.
+- `MatrixRole` is `Casing` (frame, wall, glass), `Pattern { slots }` (a pattern core), `Crafter { threads }` (a craft
+  core) or `Speed`.
+- `register_matrix_block(r, block, role, idle_power)` refuses an empty or `ae2:` id, an id already a host or CPU
+  block (either order), `Pattern { slots }` outside `1..=36`, `Crafter { threads }` outside `1..=8`, an idle power that
+  is not finite and at least 0, a block a second rule owns, and a second, different role or idle power. The same call
+  again is Ok.
+- `register_matrix_rule(r, rule)` registers `rule.menu()` and refuses a `max_edge` outside `3..=17`, an empty menu, a
+  `pace(n)` for any `n` in `0..=4096` with more than 5 cards or a speed outside `1..=8`, and a rule that owns a matrix
+  block another rule owns. The same rule again is Ok. Register the rule before its blocks.
+- `MatrixRule::pace(speed_cores)` is the AE2 acceleration cards (0 to 5) and speed multiplier the matrix's crafts run
+  at, as a `MolecularAssembler { speed }` host does (`speed` times AE2's per-tick bonus and AE).
+- `MatrixView` is what the open menu last received: each pattern core's slots in position order (a core's `group` is
+  its block id), the busy craft threads over all craft cores, and whether the cores show in pattern access terminals.
+  `matrix_slot_button(core, slot, click)` is a slot click as `pattern_slot_button` is, with `core` an index in
+  `MatrixView::cores`. `MATRIX_CANCEL` stops every craft core's jobs and returns their ingredients; `MATRIX_SHOW`
+  toggles the show-in-terminal setting.
+- In-fork only (`pub(crate)`): `hosts::{matrix_role, matrix_rule}`, `net::matrix_of` and `autocraft::{matrix_running,
+  matrix_cancel}`, plus `matrix::{Matrix, assembler_pattern, ...}`. `eae3c-core-net`, `eae3c-core-autocraft`,
+  `eae3c-core-access` and `eae3c-core-matrix` wire them in; until then `net::matrix_of` answers `None`, `matrix_running`
+  0 and `matrix_cancel` and the matrix menu's server side do nothing.
+- Button ids: the matrix's `MATRIX_CANCEL` and `MATRIX_SHOW` are `ENC | 80` and `ENC | 81` (the spec's `ENC | 70` and
+  `71` fall inside `PP_PRIORITY..PP_PRIORITY + 8`).

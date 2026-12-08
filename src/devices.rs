@@ -126,6 +126,7 @@ pub(crate) fn register_device_blocks(r: &mut dyn Registrar, kind: &str, blocks: 
             r.block_entity_capability_before_game(&FLUIDS, &ty, capdefer::items(crate::parts::p2p_present, crate::parts::p2p_fluids));
             r.block_entity_capability_before_game(&ENERGY, &ty, capdefer::energy(crate::parts::p2p_present, crate::parts::p2p_energy));
         }
+        _ if blocks.iter().any(|b| crate::api::hosts::matrix_role(b).is_some()) => r.block_entity_capability_before_game(&ITEMS, &ty, capdefer::items(capdefer::always, crate::matrix::items)),
         _ => {}
     }
 }
@@ -425,13 +426,17 @@ pub(crate) fn has_screen(block: &str) -> bool {
         || crate::wireless::has_screen(block)
         || crate::qnb::has_screen(block)
         || crate::anchor::has_screen(block)
+        || crate::api::hosts::matrix_role(block).is_some()
         // SpatialIOPortBlock.onActivated (SpatialIOPortMenu).
         || block == "ae2:spatial_io_port"
 }
 
-/// A crafting block that is part of a formed CPU (its `structure` state).
-fn formed(host: &dyn Host, level: LevelRef, pos: Pos) -> bool {
-    level.block_property(host, pos, "structure") == Some("true")
+/// The state a multiblock member says it is formed with: a crafting CPU's or an assembler matrix's.
+fn formed_property(block: &str) -> Option<&'static str> {
+    if crate::net::is_crafting(block) {
+        return Some("structure");
+    }
+    crate::api::hosts::matrix_role(block).map(|_| "formed")
 }
 
 /// The answer the server's use of an AE2 block gives (`use_block`, the tunnels' `p2p_use`, and the uses claimed in
@@ -464,7 +469,7 @@ fn predict_claims(host: &dyn Host, click: &BlockClick<'_>) -> bool {
         // CrankBlock.onActivated: always turns.
         crate::misc_blocks::CRANK => true,
         b if crate::api::hosts::part_use(b).is_some() => !sneak,
-        b if has_screen(b) => !sneak && (!crate::net::is_crafting(b) || formed(host, level, pos)),
+        b if has_screen(b) => !sneak && formed_property(b).is_none_or(|p| level.block_property(host, pos, p) == Some("true")),
         _ => false,
     }
 }
@@ -499,9 +504,8 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
     if !has_screen(&block) {
         return None;
     }
-    // A crafting block opens its CPU's status only when formed and on a powered network
-    // (AbstractCraftingUnitBlock.use: isFormed and isActive).
-    if crate::net::is_crafting(&block) && !(formed(&*host, level, pos) && crate::net::device_state(host.dimension(), pos).1) {
+    // A multiblock member opens only when formed and on a powered network (isFormed and isActive).
+    if formed_property(&block).is_some_and(|p| level.block_property(&*host, pos, p) != Some("true") || !crate::net::device_state(host.dimension(), pos).1) {
         return None;
     }
     crate::cells::ids(&*host);
@@ -1179,13 +1183,16 @@ fn block_quick_move(host: &mut dyn ServerHost, pos: Pos, container_slots: usize,
     }
     // An empty slot: nothing to move.
     let Some(stack) = source.clone() else { return Flow::Continue };
+    let block = here(&*host).map(|l| crate::net::block_id(&*host, l, pos)).unwrap_or_default();
+    if slot >= container_slots && crate::api::hosts::matrix_role(&block).is_some() {
+        return if crate::matrix::quick_move(host, pos, source) { Flow::Cancel } else { Flow::Continue };
+    }
     if crate::storage::quick_move(host, pos, slot, container_slots, entity, source) {
         return Flow::Cancel;
     }
     // A drive's or an ME chest's cell slots, from the inventory (AEBaseMenu.quickMoveStack: the stack goes to the
     // first slot that takes it), when this hook is asked (a LAN guest's click on main), one cell per slot.
     if slot >= container_slots && crate::cells::is_cell_item(crate::cells::sid(&stack)) {
-        let block = here(&*host).map(|l| crate::net::block_id(&*host, l, pos)).unwrap_or_default();
         let cell_slots = match crate::api::hosts::base_of(&block) {
             "ae2:drive" => crate::api::hosts::drive_slots(&block) as usize,
             "ae2:chest" if !entity.items.is_empty() => 1,

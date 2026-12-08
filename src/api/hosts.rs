@@ -17,7 +17,9 @@
 //! `StorageCells.addCellHandler` / `StorageCell`, `appeng.blockentity.crafting.CraftingBlockEntity` /
 //! `ICraftingUnitType` (getStorageBytes, getAcceleratorThreads), `appeng.me.cluster.implementations.CraftingCPUCalculator`
 //! (the cluster rule), `appeng.api.crafting.PatternDetailsHelper.registerDecoder` / `IPatternDetailsDecoder`
-//! (a pattern item AE2 decodes), `appeng.api.crafting.IPatternDetails.pushInputsToExternalInventory` (where inputs go).
+//! (a pattern item AE2 decodes), `appeng.api.crafting.IPatternDetails.pushInputsToExternalInventory` (where inputs go),
+//! `appeng.me.cluster.IAEMultiBlock` / `appeng.me.cluster.MBCalculator` / `appeng.api.networking.GridFlags.MULTIBLOCK`
+//! (a multiblock on one channel) and `appeng.api.networking.crafting.ICraftingProvider` (an assembler matrix's cores).
 //! Amendment aae3's mirrors are in docs/addon-api.md §12.
 
 use super::{Actionable, AeKey, ApiError, Pos};
@@ -30,6 +32,8 @@ static PART_USES: Mutex<Vec<(&'static str, PartUseFn)>> = Mutex::new(Vec::new())
 static ADVANCED_BLOCKS: Mutex<Vec<(BlockKey, &'static str)>> = Mutex::new(Vec::new());
 static CPU_BLOCKS: Mutex<Vec<(&'static str, CpuRole)>> = Mutex::new(Vec::new());
 static CELL_HANDLERS: Mutex<Vec<&'static dyn CellHandler>> = Mutex::new(Vec::new());
+static MATRIX_BLOCKS: Mutex<Vec<(&'static str, MatrixRole, f64)>> = Mutex::new(Vec::new());
+static MATRIX_RULES: Mutex<Vec<&'static dyn MatrixRule>> = Mutex::new(Vec::new());
 static CLUSTER_RULES: Mutex<Vec<&'static dyn ClusterRule>> = Mutex::new(Vec::new());
 static PATTERN_EXTS: Mutex<Vec<&'static dyn PatternExtension>> = Mutex::new(Vec::new());
 static BUS_LOGICS: Mutex<Vec<(&'static str, &'static dyn BusLogic)>> = Mutex::new(Vec::new());
@@ -223,7 +227,7 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
 
 pub(crate) fn record_host(spec: HostSpec) -> Result<bool, ApiError> {
     validate_host_spec(&spec)?;
-    if CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _)| *id == spec.id) {
+    if CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _)| *id == spec.id) || matrix_registered(spec.id) {
         return Err(ApiError::AlreadyRegistered(spec.id.to_owned()));
     }
     let mut hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -250,7 +254,7 @@ pub(crate) fn record_cpu_block(block: &'static str, role: CpuRole) -> Result<boo
         }
         _ => {}
     }
-    if HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == block) {
+    if HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == block) || matrix_registered(block) {
         return Err(ApiError::AlreadyRegistered(block.to_owned()));
     }
     let mut cpus = CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -771,6 +775,127 @@ pub fn register_cluster_rule(rule: &'static dyn ClusterRule) -> Result<(), ApiEr
     Ok(())
 }
 
+// ---- Assembler matrix blocks (API 1.5; docs/addon-api.md §13)
+
+/// What a block is to an assembler matrix (ExtendedAE's TileAssemblerMatrix* roles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MatrixRole {
+    /// Frame, wall or glass: shape only (which one goes where is the rule's business).
+    Casing,
+    /// A pattern core: `slots` pattern slots of crafting-type patterns (TileAssemblerMatrixPattern.INV_SIZE).
+    Pattern { slots: usize },
+    /// A craft core: `threads` crafting jobs at once (TileAssemblerMatrixCrafter.MAX_THREAD).
+    Crafter { threads: usize },
+    /// A speed core: counted by the rule's `pace`.
+    Speed,
+}
+
+/// The shape and pace of an assembler matrix (CalculatorAssemblerMatrix, ClusterAssemblerMatrix.addSpeedCore).
+pub trait MatrixRule: Send + Sync {
+    /// Whether `block` is one of this rule's blocks.
+    fn owns(&self, block: &str) -> bool;
+    /// Whether these face-connected blocks (all owned) form a working matrix.
+    fn valid(&self, blocks: &[(Pos, &str)]) -> bool;
+    /// The longest edge a matrix may have; the flood fill gives up past it (ExtendedAE: 7).
+    fn max_edge(&self) -> i32;
+    /// AE2 acceleration cards (0..=5) and pace multiplier for `speed_cores` speed cores (ExtendedAE: (min(n,5), 2)).
+    fn pace(&self, speed_cores: usize) -> (usize, u32);
+    /// The menu every formed block opens.
+    fn menu(&self) -> &'static str;
+}
+
+fn matrix_registered(block: &str) -> bool {
+    MATRIX_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(b, _, _)| *b == block)
+}
+
+fn record_matrix_block(block: &'static str, role: MatrixRole, idle_power: f64) -> Result<bool, ApiError> {
+    if block.is_empty() || block.starts_with("ae2:") {
+        return Err(ApiError::Invalid(format!("{block} is not an addon block")));
+    }
+    match role {
+        MatrixRole::Pattern { slots } if !(1..=36).contains(&slots) => {
+            return Err(ApiError::Invalid(format!("matrix pattern core {block} slots must be in 1..=36")));
+        }
+        MatrixRole::Crafter { threads } if !(1..=8).contains(&threads) => {
+            return Err(ApiError::Invalid(format!("matrix craft core {block} threads must be in 1..=8")));
+        }
+        _ => {}
+    }
+    if !idle_power.is_finite() || idle_power < 0.0 {
+        return Err(ApiError::Invalid(format!("matrix block {block} idle power must be finite and not negative")));
+    }
+    let rules = MATRIX_RULES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if rules.iter().filter(|r| r.owns(block)).count() > 1 {
+        return Err(ApiError::Invalid(format!("matrix block {block} is owned by two rules")));
+    }
+    if HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == block)
+        || CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(b, _)| *b == block)
+    {
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    let mut blocks = MATRIX_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing, power)) = blocks.iter().find(|(b, _, _)| *b == block) {
+        if *existing == role && *power == idle_power {
+            return Ok(false);
+        }
+        return Err(ApiError::AlreadyRegistered(block.to_owned()));
+    }
+    blocks.push((block, role, idle_power));
+    Ok(true)
+}
+
+/// Makes `block` a matrix block with `role`, drawing `idle_power` AE a tick (AE2's block entity Part on the addon's
+/// type; a pattern core also gets its slots). Refused: an empty or `ae2:` id, an id already a host or CPU block,
+/// `Pattern { slots }` outside 1..=36, `Crafter { threads }` outside 1..=8, an idle power not finite and >= 0, a
+/// second different role. The same call again is Ok.
+///
+/// Mirrors `appeng.me.cluster.IAEMultiBlock`, `appeng.me.cluster.MBCalculator`,
+/// `appeng.api.networking.GridFlags.MULTIBLOCK` and `appeng.api.networking.crafting.ICraftingProvider`.
+pub fn register_matrix_block(r: &mut dyn Registrar, block: &'static str, role: MatrixRole, idle_power: f64) -> Result<(), ApiError> {
+    if !record_matrix_block(block, role, idle_power)? {
+        return Ok(());
+    }
+    let kind = block.split_once(':').map_or(block, |(_, path)| path);
+    crate::devices::register_device_blocks(r, kind, &[block]);
+    crate::declare_storage_for(r, block);
+    Ok(())
+}
+
+fn record_matrix_rule(rule: &'static dyn MatrixRule) -> Result<bool, ApiError> {
+    if !(3..=17).contains(&rule.max_edge()) {
+        return Err(ApiError::Invalid("matrix rule max_edge must be in 3..=17".to_owned()));
+    }
+    if rule.menu().is_empty() {
+        return Err(ApiError::Invalid("matrix rule menu must not be empty".to_owned()));
+    }
+    for n in 0..=4096 {
+        let (cards, speed) = rule.pace(n);
+        if cards > 5 || !(1..=8).contains(&speed) {
+            return Err(ApiError::Invalid(format!("matrix rule pace({n}) must give at most 5 cards and a speed in 1..=8")));
+        }
+    }
+    let mut rules = MATRIX_RULES.lock().unwrap_or_else(|e| e.into_inner());
+    if rules.iter().any(|r| std::ptr::addr_eq(*r, rule)) {
+        return Ok(false);
+    }
+    let taken = MATRIX_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(b, _, _)| rule.owns(b) && rules.iter().any(|r| r.owns(b)));
+    if taken {
+        return Err(ApiError::AlreadyRegistered("a matrix block another rule owns".to_owned()));
+    }
+    rules.push(rule);
+    Ok(true)
+}
+
+/// Adds a matrix rule and registers its menu. Refused: `max_edge` outside 3..=17; a `pace(n)` for n in 0..=4096
+/// with cards > 5 or speed outside 1..=8 (probed once here); a second rule owning a block another rule owns.
+pub fn register_matrix_rule(r: &mut dyn Registrar, rule: &'static dyn MatrixRule) -> Result<(), ApiError> {
+    if record_matrix_rule(rule)? {
+        crate::devices::register_menu(r, rule.menu());
+    }
+    Ok(())
+}
+
 // ---- Processing-pattern extensions
 
 /// A pattern item AE2 decodes as one of its own, with data of its own (AdvancedAE's directional processing pattern:
@@ -1083,6 +1208,19 @@ pub(crate) fn drive_sprite_of(stack: &ItemStack) -> Option<&'static str> {
 #[allow(dead_code)] // Called once s0-seam-hooks lands.
 pub(crate) fn cpu_role(block: &str) -> Option<CpuRole> {
     CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| *b == block).map(|(_, role)| *role)
+}
+
+/// What a registered matrix block is, and the AE a tick it draws (net's device kind, formation and roles); None
+/// for anything else.
+pub(crate) fn matrix_role(block: &str) -> Option<(MatrixRole, f64)> {
+    MATRIX_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _, _)| *b == block).map(|(_, role, power)| (*role, *power))
+}
+
+/// The rule that owns `block`; None for anything not a matrix block.
+pub(crate) fn matrix_rule(block: &str) -> Option<&'static dyn MatrixRule> {
+    matrix_role(block)?;
+    let rules = MATRIX_RULES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    rules.into_iter().find(|r| r.owns(block))
 }
 
 /// The first registered rule owning one of `blocks`.
@@ -1581,6 +1719,109 @@ mod tests {
         assert_eq!(record_cpu_block("thost:menu_cpu", CpuRole::Unit), Ok(true));
         let container = crate::Mod::container_of("thost:menu_cpu").expect("a CPU block has a container");
         assert_eq!(container.menu.as_deref(), Some("ae2:crafting_cpu"));
+    }
+
+    struct TestMatrixRule {
+        prefix: &'static str,
+        edge: i32,
+        cards: fn(usize) -> usize,
+        speed: u32,
+    }
+    impl MatrixRule for TestMatrixRule {
+        fn owns(&self, block: &str) -> bool {
+            block.starts_with(self.prefix)
+        }
+        fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+            !blocks.is_empty()
+        }
+        fn max_edge(&self) -> i32 {
+            self.edge
+        }
+        fn pace(&self, n: usize) -> (usize, u32) {
+            ((self.cards)(n), self.speed)
+        }
+        fn menu(&self) -> &'static str {
+            "tmtx:menu"
+        }
+    }
+
+    #[test]
+    fn matrix_hooks_answer_not_a_matrix_for_ae2_blocks() {
+        for block in ["ae2:crafting_unit", "ae2:pattern_provider", "ae2:molecular_assembler", "unreg:block"] {
+            assert_eq!(matrix_role(block), None, "{block}");
+            assert!(matrix_rule(block).is_none(), "{block}");
+        }
+    }
+
+    #[test]
+    fn matrix_block_registration_is_checked() {
+        let bad = |block, role, idle| matches!(record_matrix_block(block, role, idle), Err(ApiError::Invalid(_)));
+        assert!(bad("", MatrixRole::Casing, 0.5));
+        assert!(bad("ae2:crafting_unit", MatrixRole::Casing, 0.5));
+        assert!(bad("tmtx:p0", MatrixRole::Pattern { slots: 0 }, 1.0));
+        assert!(bad("tmtx:p37", MatrixRole::Pattern { slots: 37 }, 1.0));
+        assert!(bad("tmtx:c0", MatrixRole::Crafter { threads: 0 }, 1.0));
+        assert!(bad("tmtx:c9", MatrixRole::Crafter { threads: 9 }, 1.0));
+        assert!(bad("tmtx:nan", MatrixRole::Casing, f64::NAN));
+        assert!(bad("tmtx:neg", MatrixRole::Casing, -0.5));
+        assert!(bad("tmtx:inf", MatrixRole::Casing, f64::INFINITY));
+        for block in ["tmtx:p0", "tmtx:p37", "tmtx:c0", "tmtx:c9", "tmtx:nan", "tmtx:neg", "tmtx:inf"] {
+            assert_eq!(matrix_role(block), None, "{block} was refused");
+        }
+
+        let specs = [
+            ("tmtx:frame", MatrixRole::Casing, 0.5),
+            ("tmtx:wall", MatrixRole::Casing, 0.5),
+            ("tmtx:glass", MatrixRole::Casing, 0.5),
+            ("tmtx:pattern", MatrixRole::Pattern { slots: 36 }, 1.0),
+            ("tmtx:crafter", MatrixRole::Crafter { threads: 8 }, 1.0),
+            ("tmtx:speed", MatrixRole::Speed, 1.0),
+        ];
+        for (block, role, idle) in specs {
+            assert_eq!(record_matrix_block(block, role, idle), Ok(true), "{block}");
+            assert_eq!(record_matrix_block(block, role, idle), Ok(false), "{block} again");
+            assert_eq!(matrix_role(block), Some((role, idle)));
+        }
+        assert!(matches!(record_matrix_block("tmtx:speed", MatrixRole::Casing, 1.0), Err(ApiError::AlreadyRegistered(_))));
+        assert!(matches!(record_matrix_block("tmtx:speed", MatrixRole::Speed, 2.0), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(base_of("tmtx:pattern"), "tmtx:pattern");
+    }
+
+    #[test]
+    fn matrix_block_never_also_a_cpu_or_host_block() {
+        assert_eq!(record_cpu_block("tmtx:was_cpu", CpuRole::Unit), Ok(true));
+        assert!(matches!(record_matrix_block("tmtx:was_cpu", MatrixRole::Casing, 0.5), Err(ApiError::AlreadyRegistered(_))));
+        let host = HostSpec::new("tmtx:was_host", HostKind::PatternProvider { slots: 9 });
+        assert_eq!(record_host(host), Ok(true));
+        assert!(matches!(record_matrix_block("tmtx:was_host", MatrixRole::Casing, 0.5), Err(ApiError::AlreadyRegistered(_))));
+
+        assert_eq!(record_matrix_block("tmtx:was_matrix", MatrixRole::Casing, 0.5), Ok(true));
+        assert!(matches!(record_cpu_block("tmtx:was_matrix", CpuRole::Unit), Err(ApiError::AlreadyRegistered(_))));
+        let host = HostSpec::new("tmtx:was_matrix", HostKind::PatternProvider { slots: 9 });
+        assert!(matches!(record_host(host), Err(ApiError::AlreadyRegistered(_))));
+    }
+
+    #[test]
+    fn matrix_rule_registration_is_checked() {
+        static SMALL: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 2, cards: |n| n.min(5), speed: 2 };
+        static BIG: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 18, cards: |n| n.min(5), speed: 2 };
+        static SIX_CARDS: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| n.min(6), speed: 2 };
+        static NO_SPEED: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| n.min(5), speed: 0 };
+        static FAST: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| n.min(5), speed: 9 };
+        static LATE_BAD: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| if n > 4000 { 6 } else { n.min(5) }, speed: 2 };
+        for rule in [&SMALL, &BIG, &SIX_CARDS, &NO_SPEED, &FAST, &LATE_BAD] {
+            assert!(matches!(record_matrix_rule(rule), Err(ApiError::Invalid(_))));
+        }
+
+        static GOOD: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| n.min(5), speed: 2 };
+        static OTHER: TestMatrixRule = TestMatrixRule { prefix: "tmtxr:", edge: 7, cards: |n| n.min(5), speed: 2 };
+        assert_eq!(record_matrix_rule(&GOOD), Ok(true));
+        assert_eq!(record_matrix_rule(&GOOD), Ok(false));
+        assert_eq!(record_matrix_block("tmtxr:core", MatrixRole::Speed, 1.0), Ok(true));
+        assert!(matrix_rule("tmtxr:core").is_some_and(|r| r.max_edge() == 7 && r.pace(9) == (5, 2)));
+        assert!(matrix_rule("tmtxr:unregistered").is_none());
+        assert!(matches!(record_matrix_rule(&OTHER), Err(ApiError::AlreadyRegistered(_))));
+        assert!(matrix_rule("ae2:crafting_unit").is_none());
     }
 
     #[test]
