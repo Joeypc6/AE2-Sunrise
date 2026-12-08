@@ -1139,12 +1139,13 @@ pub(crate) fn crafting_clusters(blocks: &HashMap<Pos, String>) -> (HashMap<Pos, 
         if !is_crafting(name) || !seen.insert(*start) {
             continue;
         }
+        let family = crate::api::hosts::cluster_family(name);
         let mut cluster = vec![*start];
         let mut i = 0;
         while i < cluster.len() {
             for d in SIDES {
                 let q = add(cluster[i], d);
-                if blocks.get(&q).is_some_and(|b| is_crafting(b)) && seen.insert(q) {
+                if blocks.get(&q).is_some_and(|b| is_crafting(b) && crate::api::hosts::cluster_family(b) == family) && seen.insert(q) {
                     cluster.push(q);
                 }
             }
@@ -1178,6 +1179,35 @@ pub(crate) fn crafting_clusters(blocks: &HashMap<Pos, String>) -> (HashMap<Pos, 
         clusters.push(cluster);
     }
     (out, clusters)
+}
+
+/// A CPU's blocks (of one cluster family), and a spatial structure's pylons: one channel between each such group.
+fn channel_multiblocks(blocks: &HashMap<Pos, String>) -> Vec<Vec<Pos>> {
+    let kind = |name: &str| {
+        let pylon = ae2_name(name) == Some("spatial_pylon");
+        (pylon || is_crafting(name)).then(|| (pylon, crate::api::hosts::cluster_family(name)))
+    };
+    let mut seen: HashSet<Pos> = HashSet::new();
+    let mut groups = Vec::new();
+    for (start, name) in blocks {
+        let Some(wanted) = kind(name) else { continue };
+        if !seen.insert(*start) {
+            continue;
+        }
+        let mut members = vec![*start];
+        let mut i = 0;
+        while i < members.len() {
+            for d in SIDES {
+                let q = add(members[i], d);
+                if blocks.get(&q).is_some_and(|n| kind(n) == Some(wanted)) && seen.insert(q) {
+                    members.push(q);
+                }
+            }
+            i += 1;
+        }
+        groups.push(members);
+    }
+    groups
 }
 
 /// What the looks pass sets after a rebuild.
@@ -1323,30 +1353,10 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     drop(rb_span);
     let rb_span = crate::perf::sub("rb.cpus");
     let by_id: HashMap<u64, Pos> = positions.iter().map(|p| (pack(*p), *p)).collect();
-    // A CPU's blocks, and a spatial structure's pylons: one channel between them.
-    {
-        let wanted = |name: &str| is_crafting(name) || ae2_name(name) == Some("spatial_pylon");
-        let mut seen: HashSet<Pos> = HashSet::new();
-        for (start, name) in &blocks {
-            if !wanted(name) || !seen.insert(*start) {
-                continue;
-            }
-            let pylon = ae2_name(name) == Some("spatial_pylon");
-            let mut members = vec![*start];
-            let mut queue = vec![*start];
-            while let Some(p) = queue.pop() {
-                for d in SIDES {
-                    let q = add(p, d);
-                    if blocks.get(&q).is_some_and(|n| wanted(n) && (ae2_name(n) == Some("spatial_pylon")) == pylon) && seen.insert(q) {
-                        members.push(q);
-                        queue.push(q);
-                    }
-                }
-            }
-            let group = members.iter().copied().map(pack).min().unwrap_or(0);
-            for p in members {
-                graph.set_multiblock(pack(p), group);
-            }
+    for members in channel_multiblocks(&blocks) {
+        let group = members.iter().copied().map(pack).min().unwrap_or(0);
+        for p in members {
+            graph.set_multiblock(pack(p), group);
         }
     }
     drop(rb_span);
@@ -1995,5 +2005,75 @@ mod grid_idle_tests {
         assert_eq!(grid_idle(DIM, a), Some(3.0));
         assert_eq!(grid_idle(DIM, b), Some(3.0));
         with_net(DIM, |n| *n = LevelNet::default());
+    }
+}
+
+#[cfg(test)]
+mod crafting_cluster_tests {
+    use super::*;
+    use crate::api::hosts::{self, ClusterRule, CpuRole};
+
+    fn layout(blocks: &[(Pos, &str)]) -> HashMap<Pos, String> {
+        blocks.iter().map(|(p, b)| (*p, (*b).to_owned())).collect()
+    }
+
+    fn sorted(mut groups: Vec<Vec<Pos>>) -> Vec<Vec<Pos>> {
+        groups.iter_mut().for_each(|g| g.sort());
+        groups.sort();
+        groups
+    }
+
+    #[test]
+    fn ae2_blocks_cluster_as_a_cuboid_with_a_storage() {
+        let blocks = layout(&[
+            ([0, 0, 0], "ae2:1k_crafting_storage"),
+            ([1, 0, 0], "ae2:crafting_unit"),
+            ([5, 0, 0], "ae2:crafting_unit"),
+            ([9, 0, 0], "ae2:1k_crafting_storage"),
+            ([10, 0, 0], "ae2:crafting_unit"),
+            ([10, 1, 0], "ae2:crafting_accelerator"),
+        ]);
+        let (formed, clusters) = crafting_clusters(&blocks);
+        assert_eq!(sorted(clusters), vec![vec![[0, 0, 0], [1, 0, 0]]]);
+        assert_eq!(formed.len(), 2);
+    }
+
+    #[test]
+    fn a_rules_blocks_and_ae2s_stay_in_separate_clusters() {
+        struct Rule;
+        impl ClusterRule for Rule {
+            fn owns(&self, block: &str) -> bool {
+                block == "tnet:q"
+            }
+            fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+                blocks.iter().all(|(_, b)| *b == "tnet:q")
+            }
+        }
+        static RULE: Rule = Rule;
+        assert_eq!(hosts::record_cpu_block("tnet:q", CpuRole::Unit), Ok(true));
+        assert_eq!(hosts::register_cluster_rule(&RULE), Ok(()));
+        let blocks = layout(&[
+            ([0, 0, 0], "ae2:1k_crafting_storage"),
+            ([0, 0, 1], "ae2:1k_crafting_storage"),
+            ([1, 0, 0], "tnet:q"),
+        ]);
+        let separate = vec![vec![[0, 0, 0], [0, 0, 1]], vec![[1, 0, 0]]];
+        let (formed, clusters) = crafting_clusters(&blocks);
+        assert_eq!(sorted(clusters), separate);
+        assert_eq!(formed[&[0, 0, 0]], SIDES.map(|d| d == [0, 0, 1]));
+        assert_eq!(formed[&[1, 0, 0]], [false; 6]);
+        assert_eq!(sorted(channel_multiblocks(&blocks)), separate);
+    }
+
+    #[test]
+    fn crafting_blocks_and_pylons_take_separate_channels() {
+        let blocks = layout(&[
+            ([0, 0, 0], "ae2:crafting_unit"),
+            ([1, 0, 0], "ae2:crafting_accelerator"),
+            ([2, 0, 0], "ae2:spatial_pylon"),
+            ([3, 0, 0], "ae2:spatial_pylon"),
+            ([4, 0, 0], "ae2:drive"),
+        ]);
+        assert_eq!(sorted(channel_multiblocks(&blocks)), vec![vec![[0, 0, 0], [1, 0, 0]], vec![[2, 0, 0], [3, 0, 0]]]);
     }
 }
