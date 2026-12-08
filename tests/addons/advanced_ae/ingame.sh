@@ -922,6 +922,371 @@ section "advanced_ae: slice 4 (quantum computer multiblock)"
 skip "slice 4: the advanced_ae quantum blocks form a Quantum Computer that appears as a crafting CPU"
 skip "slice 4: the formed Quantum Computer completes a crafting job and re-forms after kit_relaunch"
 
-section "advanced_ae: slice 5 (quantum armor and upgrades)"
-skip "slice 5: the advanced_ae quantum armor pieces equip and take upgrade cards"
-skip "slice 5: installed quantum upgrades apply their effects and persist across kit_relaunch"
+# Slice 5: Quantum Armor and the 23 upgrade cards.
+# ---- Slice 5 helpers: Quantum Armor worn by the player, its cards and AE as the game reports them.
+# KEY VALUE [off]: one installed card as SNBT.
+aq_up(){ echo "$1:{toggle:$([ "${3:-}" = off ] && echo 0b || echo 1b),value:${2:-1},filter:[],extra:0b}"; }
+# PART AE CARDS: wears the piece with AE and CARDS ("KEY:{..},KEY:{..}"); $AQ_EXTRA adds custom data, such as a link.
+aq_wear(){
+  local item; case $1 in head) item=helmet;; chest) item=chestplate;; legs) item=leggings;; feet) item=boots;; esac
+  cmd "item replace entity @s armor.$1 with advanced_ae:quantum_$item[custom_data={internalCurrentPower:${2}d,\"advanced_ae:upgrades\":{${3:-}}${AQ_EXTRA:-}}]"
+}
+aq_strip(){ local p; for p in head chest legs feet; do cmd "item replace entity @s armor.$p with minecraft:air"; done; }
+# PART: the worn piece's components string, "" when nothing is worn there.
+aq_comp(){ c inventory | python3 -c '
+import json, sys
+for a in json.load(sys.stdin)["armor"]:
+    if a["part"] == sys.argv[1]: print(a.get("components") or "")' "$1"; }
+# PART: the worn piece's AE.
+aq_ae(){ aq_comp "$1" | python3 -c 'import re, sys; m = re.search(r"internalCurrentPower:([-0-9.E]+)d", sys.stdin.read()); print(float(m.group(1)) if m else -1)'; }
+# PART KEY: "<toggle> <value>" of an installed card, or "none".
+aq_card(){ aq_comp "$1" | python3 -c '
+import re, sys
+m = re.search(r"\b%s:\{([^}]*)\}" % sys.argv[1], sys.stdin.read())
+if not m: print("none"); sys.exit()
+t = re.search(r"toggle:(\d)b", m.group(1)); v = re.search(r"value:(-?\d+)", m.group(1))
+print(t.group(1), v.group(1))' "$2"; }
+# PART: durability the piece has left, 0 when nothing is worn.
+aq_left(){ c inventory | python3 -c '
+import json, sys
+for a in json.load(sys.stdin)["armor"]:
+    if a["part"] == sys.argv[1]: print(a.get("durability_left"))' "$1"; }
+# FIELD: one of the player's numbers from `state` (health, air, food, ...), or "x"/"y"/"z".
+aq_p(){ c state | python3 -c '
+import json, sys
+p = json.load(sys.stdin)["player"]; f = sys.argv[1]
+print(p["position"]["xyz".index(f)] if f in "xyz" and len(f) == 1 else p[f])' "$1"; }
+aq_abilities(){ ae2say data get entity @s abilities; }
+# NAME: the player's attribute value.
+aq_attr(){ ae2say attribute @s minecraft:$1 get | sed 's/.* is //'; }
+# VALUE A B: "yes" when A <= VALUE <= B.
+aq_in(){ aae_within "$@"; }
+# X Y Z YAW SECONDS [move flags]: puts the player there facing YAW and walks forward; the distance covered.
+aq_run(){
+  local x=$1 y=$2 z=$3 yaw=$4 secs=$5; shift 5
+  c tp $x $y $z >/dev/null; w 8; c look $yaw 0 >/dev/null; w 3
+  c move forward $secs "$@" | python3 -c 'import json, sys; print("%.2f" % json.load(sys.stdin)["moved"])'
+}
+# Survival, full health, nothing worn or held, no effects.
+aq_reset(){
+  c respawn >/dev/null 2>&1; cmd "gamemode survival"; aq_strip; cmd "clear @s"; cmd "effect clear @s"; cmd "kill @e[type=item]"; cmd "kill @e[type=experience_orb]"
+  cmd "attribute @s minecraft:max_health base set 20"; cmd "effect give @s minecraft:instant_health 1 10 true"; cmd "effect give @s minecraft:saturation 1 10 true"; w 6
+}
+# ITEM: how many of ITEM the player carries (armor included).
+aq_count(){ c inventory | python3 -c 'import json, sys; print(json.load(sys.stdin)["counts"].get(sys.argv[1], 0))' "$1"; }
+# NUMBER: "yes" when AE NUMBER is below the full 1.0E8 a test piece starts with.
+aq_spent(){ python3 -c "print('yes' if $1 < 100000000 else 'no')"; }
+
+section "advanced_ae: slice 5 fixture"
+aae_creative
+me_online "the network fixture is online for slice 5" $ME_CONTROLLER
+cmd "gamemode creative"; cmd "clear @s"
+
+section "advanced_ae: slice 5 names and icons of the four pieces, the base card and the 23 upgrade cards"
+UPCARDS="walk_speed_card sprint_speed_card step_assist_card jump_height_card lava_immunity_card flight_card water_breathing_card auto_feeding_card auto_stock_card magnet_card hp_buffer_card evasion_card regeneration_card strength_card attack_speed_card luck_card reach_card swim_speed_card night_vision_card flight_drift_card recharging_card portable_workbench_card pick_craft_card"
+PIECES5="quantum_helmet quantum_chestplate quantum_leggings quantum_boots quantum_upgrade_base"
+for e in "quantum_helmet:Quantum Helmet" "quantum_chestplate:Quantum Chestplate" "quantum_leggings:Quantum Leggings" "quantum_boots:Quantum Boots" \
+  "quantum_upgrade_base:Quantum Upgrade Base Card" "walk_speed_card:Walk Speed Card" "sprint_speed_card:Sprint Speed Card" "step_assist_card:Step Assist Card" \
+  "jump_height_card:Jump Height Card" "lava_immunity_card:Lava Immunity Card" "flight_card:Flight Card" "water_breathing_card:Water Breathing Card" \
+  "auto_feeding_card:Auto Feeding Card" "auto_stock_card:Auto Stock Card" "magnet_card:Magnet Card" "hp_buffer_card:HP Buffer Card" "evasion_card:Evasion Card" \
+  "regeneration_card:Regeneration Card" "strength_card:Strength Card" "attack_speed_card:Attack Speed Card" "luck_card:Luck Card" "reach_card:Reach Card" \
+  "swim_speed_card:Swim Speed Card" "night_vision_card:Night Vision Card" "flight_drift_card:Flight Drift Card" "recharging_card:ME Recharging Card" \
+  "portable_workbench_card:Portable Workbench Card" "pick_craft_card:Pick Craft Card"; do
+  check "advanced_ae:${e%%:*} is named ${e#*:}" "$(ae2say give @s advanced_ae:${e%%:*})" "\[${e#*:}\]"
+done
+cmd "clear @s"
+set -- $UPCARDS
+aae_hud pieces $PIECES5
+aae_hud cards-1 ${@:1:9}
+aae_hud cards-2 ${@:10:9}
+aae_hud cards-3 ${@:19:5}
+cmd "clear @s"
+
+section "advanced_ae: slice 5 the 32 crafting recipes"
+AP=advanced_ae:quantum_alloy_plate; QP=advanced_ae:quantum_processor; UB=advanced_ae:quantum_upgrade_base; QS=advanced_ae:quantum_storage_component
+cmd "clear @s"; cmd "gamemode creative"
+aae_craft quantum_helmet advanced_ae:quantum_helmet 1 $QP ae2:wireless_access_point $QP $QP minecraft:netherite_helmet $QP $AP $QS $AP
+aae_craft quantum_chest advanced_ae:quantum_chestplate 1 $QP ae2:wireless_access_point $QP $QP minecraft:netherite_chestplate $QP $AP $QS $AP
+aae_craft quantum_leggings advanced_ae:quantum_leggings 1 $QP ae2:wireless_access_point $QP $QP minecraft:netherite_leggings $QP $AP $QS $AP
+aae_craft quantum_boots advanced_ae:quantum_boots 1 $QP ae2:wireless_access_point $QP $QP minecraft:netherite_boots $QP $AP $QS $AP
+aae_craft quantum_base_card $UB 1 - $QP - $QP $AP $QP - $QP -
+aae_craft walk_speed_card advanced_ae:walk_speed_card 1 - minecraft:redstone - ae2:speed_card $UB ae2:speed_card - minecraft:redstone -
+aae_craft sprint_speed_card advanced_ae:sprint_speed_card 1 ae2:speed_card minecraft:redstone ae2:speed_card minecraft:redstone $UB minecraft:redstone ae2:speed_card minecraft:redstone ae2:speed_card
+aae_craft step_assist_card advanced_ae:step_assist_card 1 - advanced_ae:quantum_alloy_stairs - advanced_ae:quantum_alloy_stairs $UB advanced_ae:quantum_alloy_stairs - advanced_ae:quantum_alloy_stairs -
+aae_craft jump_height_card advanced_ae:jump_height_card 1 - $UB - - minecraft:gunpowder - minecraft:blaze_powder minecraft:end_crystal minecraft:blaze_powder
+aae_craft lava_immunity_card advanced_ae:lava_immunity_card 1 - minecraft:totem_of_undying - - $UB - ae2:quartz_glass minecraft:lava_bucket ae2:quartz_glass
+aae_craft flight_card advanced_ae:flight_card 1 $AP minecraft:elytra $AP minecraft:feather $UB minecraft:feather $AP minecraft:tnt $AP
+aae_craft water_breathing_card advanced_ae:water_breathing_card 1 - ae2:entropy_manipulator - minecraft:pufferfish $UB minecraft:pufferfish - minecraft:heart_of_the_sea -
+aae_craft auto_feed_card advanced_ae:auto_feeding_card 1 - ae2:wireless_access_point - minecraft:golden_carrot $UB minecraft:glistering_melon_slice - minecraft:enchanted_golden_apple -
+aae_craft auto_stock_card advanced_ae:auto_stock_card 1 - ae2:wireless_access_point - minecraft:shulker_box $UB minecraft:shulker_box - ae2:controller -
+aae_craft magnet_card advanced_ae:magnet_card 1 minecraft:iron_ingot minecraft:iron_ingot advanced_ae:quantum_alloy minecraft:iron_ingot $UB - minecraft:iron_ingot minecraft:iron_ingot advanced_ae:quantum_alloy
+aae_craft hp_buffer_card advanced_ae:hp_buffer_card 1 - minecraft:totem_of_undying - ae2:import_bus $UB ae2:export_bus - ae2:portable_item_cell_64k -
+aae_craft evasion_card advanced_ae:evasion_card 1 $AP ae2:speed_card $AP minecraft:rabbit_hide $UB minecraft:rabbit_hide $AP ae2:speed_card $AP
+aae_craft regeneration_card advanced_ae:regeneration_card 1 - minecraft:cake - minecraft:cooked_rabbit $UB minecraft:mushroom_stew - minecraft:cookie -
+aae_craft strength_card advanced_ae:strength_card 1 - minecraft:netherite_sword - ae2:fluix_sword $UB ae2:certus_quartz_sword - minecraft:diamond_sword -
+aae_craft attack_speed_card advanced_ae:attack_speed_card 1 ae2:speed_card ae2:speed_card ae2:speed_card $QP $UB $QP ae2:speed_card ae2:speed_card ae2:speed_card
+aae_craft luck_card advanced_ae:luck_card 1 minecraft:amethyst_block minecraft:rabbit_foot minecraft:amethyst_block minecraft:nether_star $UB minecraft:nether_star minecraft:amethyst_block minecraft:rabbit_foot minecraft:amethyst_block
+aae_craft reach_card advanced_ae:reach_card 1 minecraft:end_rod - minecraft:end_rod minecraft:lightning_rod $UB minecraft:lightning_rod minecraft:echo_shard - minecraft:echo_shard
+aae_craft swim_speed_card advanced_ae:swim_speed_card 1 - minecraft:oak_boat - minecraft:heart_of_the_sea $UB minecraft:heart_of_the_sea - minecraft:firework_rocket -
+aae_craft night_vision_card advanced_ae:night_vision_card 1 - minecraft:beacon - minecraft:glowstone_dust $UB minecraft:glowstone_dust - minecraft:sea_lantern -
+aae_craft flight_drift_card advanced_ae:flight_drift_card 1 - minecraft:recovery_compass - $QP $UB $QP - minecraft:lodestone -
+aae_craft recharging_card advanced_ae:recharging_card 1 ae2:charged_staff ae2:wireless_access_point ae2:charged_staff $QP $UB $QP ae2:energy_card ae2:dense_energy_cell ae2:energy_card
+aae_craft portable_workbench_card advanced_ae:portable_workbench_card 1 - ae2:wireless_access_point - $QP $UB $QP advanced_ae:quantum_alloy ae2:cell_workbench advanced_ae:quantum_alloy
+aae_craft pick_craft_card advanced_ae:pick_craft_card 1 - ae2:wireless_access_point - $QP $UB $QP advanced_ae:quantum_alloy minecraft:crafting_table advanced_ae:quantum_alloy
+# PIECE: a charged piece with two cards goes through its reset recipe and comes out as a fresh one.
+aae_reset_recipe(){
+  local piece=$1
+  cmd "setblock 30 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:chest"
+  cmd "setblock 31 100 10 minecraft:air"; cmd "setblock 31 100 10 minecraft:crafter[orientation=east_up]"
+  cmd "item replace block 31 100 10 container.0 with advanced_ae:quantum_$piece[custom_data={internalCurrentPower:5000.0d,\"advanced_ae:upgrades\":{$(aq_up HP_BUFFER 20),$(aq_up MAGNET 5)},\"ae2:link\":[I;25,100,3],\"ae2:link_dim\":\"minecraft:overworld\"}]"
+  cmd "setblock 30 100 10 minecraft:redstone_block"
+  eventually "a crafter turns a loaded quantum_$piece into a fresh one" 10 5 "^advanced_ae:quantum_$piece x1$" aae_slot 0 32 100 10
+  nocheck "the reset $piece keeps no charge, card or link" "$(ae2say data get block 32 100 10)" "internalCurrentPower\|upgrades\|ae2:link"
+  same "the reset recipe used the grid" "$(aae_items 31 100 10)" ""
+}
+for p in helmet chestplate leggings boots; do aae_reset_recipe $p; done
+cmd "setblock 30 100 10 minecraft:air"; cmd "kill @e[type=item]"
+
+section "advanced_ae: slice 5 armor stats, wear and the AE it costs"
+aq_reset
+for p in head chest legs feet; do aq_wear $p 1.0E8; done
+w 5
+same "the four pieces give armor 23 (4 + 9 + 6 + 4)" "$(aq_attr armor)" 23.0
+same "toughness is capped at the game's 20 (4 x 10)" "$(aq_attr armor_toughness)" 20.0
+same "knockback resistance is 1.0 (4 x 0.25)" "$(aq_attr knockback_resistance)" 1.0
+for e in "head 11 407" "chest 16 592" "legs 15 555" "feet 13 481"; do
+  read -r p _ dur <<< "$e"
+  same "the $p piece is a full $dur durability item" "$(aq_left $p)" "$dur"
+done
+# Armor-bypassing hit of 10: a quarter of 30 % (0.75) per piece, each paying 750 AE, 3 absorbed.
+cmd "damage @s 10 minecraft:generic"; w 5
+same "a bypassing hit of 10 lost about 7 health (30 % absorbed; natural regeneration adds under 1)" "$(aq_in "$(aq_p health)" 12.9 14.1)" yes
+for p in head chest legs feet; do
+  same "the $p piece paid 750 AE for its share" "$(aq_ae $p)" 99999250.0
+  same "the $p piece lost no durability to a bypassing hit" "$(aq_left $p)" "$(case $p in head) echo 407;; chest) echo 592;; legs) echo 555;; feet) echo 481;; esac)"
+done
+cmd "effect give @s minecraft:instant_health 1 10 true"; w 5
+cmd "damage @s 1.3 minecraft:generic"; w 5
+same "a hit of 1.3 falls under 1 after absorption and is cancelled" "$(aq_p health)" 20.0
+# A mob attack goes through the armor: it wears every piece, which the armor pays in AE instead.
+for p in head chest legs feet; do aq_wear $p 1.0E8; done
+cmd "damage @s 10 minecraft:mob_attack"; w 5
+H=$(aq_p health)
+echo "  a mob attack of 10 left health $H"
+same "armor and absorption took most of a mob attack of 10" "$(aq_in "$H" 16 20)" yes
+for e in "head 407" "chest 592" "legs 555" "feet 481"; do
+  read -r p dur <<< "$e"
+  same "the $p piece's durability is untouched after armor wear" "$(aq_left $p)" "$dur"
+  same "the $p piece paid AE for that wear" "$(python3 -c "print('yes' if $(aq_ae $p) < 1.0E8 else 'no')")" yes
+done
+section "advanced_ae: slice 5 unpowered pieces take wear without breaking and absorb nothing"
+cmd "effect give @s minecraft:instant_health 1 10 true"; w 5
+for p in head chest legs feet; do aq_wear $p 0.0; done
+w 5
+cmd "damage @s 10 minecraft:generic"; w 5
+same "with no AE nothing is absorbed (a bypassing hit of 10 takes the whole 10)" "$(aq_in "$(aq_p health)" 9.9 11.1)" yes
+cmd "effect give @s minecraft:instant_health 1 10 true"; w 5
+cmd "damage @s 4 minecraft:mob_attack"; w 5
+for e in "head 407" "chest 592" "legs 555" "feet 481"; do
+  read -r p dur <<< "$e"
+  same "the empty $p piece still loses no durability" "$(aq_left $p)" "$dur"
+  same "and stays at 0 AE" "$(aq_ae $p)" 0.0
+done
+section "advanced_ae: slice 5 boots negate fall damage while they hold 10 AE"
+aq_reset
+aq_wear feet 1.0E8; w 5
+c tp 120 140 0 >/dev/null; w 80
+same "a 40 block fall in powered boots costs no health" "$(aq_p health)" 20.0
+aq_reset
+aq_wear feet 5.0; w 5
+c tp 28 112 6 >/dev/null; w 60
+H=$(aq_p health); echo "  a fall in boots holding 5 AE left health $H"
+same "boots holding under 10 AE do not cancel the fall" "$(python3 -c "print('yes' if $H < 20 else 'no')")" yes
+aq_reset
+c respawn >/dev/null 2>&1; aq_reset
+
+section "advanced_ae: slice 5 a charger fills each piece, 20000 AE a tick, to its capacity"
+cmd "gamemode creative"; cmd "clear @s"
+cmd "setblock $ME_PORT ae2:charger[facing=up]"; w 20
+me_online "the charger is on the ME network" $ME_PORT
+# The charger's own buffer is the second AE number of its data; the held item's is the first.
+aq_ch(){ ae2say data get block $ME_PORT | python3 -c 'import re, sys; m = re.search(r"Items: \[.*?internalCurrentPower: ([0-9.E]+)d", sys.stdin.read()); print(float(m.group(1)) if m else -1)'; }
+for e in "helmet 2.0E8" "chestplate 3.0E8" "leggings 2.5E8" "boots 2.0E8"; do
+  read -r p cap <<< "$e"
+  cmd "item replace entity @s hotbar.0 with advanced_ae:quantum_$p[custom_data={internalCurrentPower:1000.0d}] 1"; w 3; c select 1 >/dev/null
+  face $ME_PORT; c interact $ME_PORT >/dev/null; w 5
+  eventually "the charger holds the $p" 5 5 "advanced_ae:quantum_$p" ae2say data get block $ME_PORT
+  A=$(aq_ch); w 10; B=$(aq_ch)
+  echo "  $p: $A then $B AE"
+  same "the charger puts 200000 AE into the $p each 10 tick charge" "$(python3 -c "d = round($B - $A); print('yes' if d > 0 and d % 200000 == 0 else 'no: %d' % d)")" yes
+  cmd "item replace block $ME_PORT container.0 with advanced_ae:quantum_$p[custom_data={internalCurrentPower:$(python3 -c "print($cap - 150000)")d}]"; w 40
+  same "the $p stops at its capacity of $cap AE" "$(python3 -c "print('yes' if $(aq_ch) == $cap else 'no')")" yes
+  cmd "item replace block $ME_PORT container.0 with minecraft:air"; w 5
+  cmd "clear @s"
+done
+cmd "setblock $ME_PORT minecraft:air"
+
+section "advanced_ae: slice 5 arena for the card effects"
+pad 110 -12 190 40 100
+aq_reset
+
+section "advanced_ae: slice 5 attribute cards: on, switched off, and without AE"
+# CARD PIECE ATTRIBUTE BASE ADDED VALUE: the attribute goes from BASE to BASE + ADDED while the card is on and powered.
+aq_attr_card(){
+  local card=$1 part=$2 attr=$3 base=$4 add=$5 value=$6
+  aq_reset; aq_wear $part 1.0E8 "$(aq_up $card $value)"; w 8
+  same "$card on: $attr is $base + $add" "$(python3 -c "print(float($(aq_attr $attr)))")" "$(python3 -c "print(float($base) + float($add))")"
+  aq_wear $part 1.0E8 "$(aq_up $card $value off)"; w 8
+  same "$card switched off: $attr is back to $base" "$(python3 -c "print(float($(aq_attr $attr)))")" "$(python3 -c "print(float($base))")"
+  aq_wear $part 5.0 "$(aq_up $card $value)"; w 8
+  same "$card with 5 AE (under its cost): $attr is back to $base" "$(python3 -c "print(float($(aq_attr $attr)))")" "$(python3 -c "print(float($base))")"
+}
+aq_attr_card HP_BUFFER chest max_health 20 20 20
+aq_attr_card STRENGTH chest attack_damage 1 10 10
+aq_attr_card ATTACK_SPEED chest attack_speed 4 5 5
+aq_attr_card LUCK head luck 0 2 2
+aq_attr_card REACH legs block_interaction_range 4.5 5 5
+aq_attr_card REACH legs entity_interaction_range 3 5 5
+aq_attr_card STEP_ASSIST feet step_height 0.6 3 3
+aq_reset
+
+section "advanced_ae: slice 5 passive cards: regeneration, night vision, water breathing, lava immunity"
+aq_wear chest 1.0E8 "$(aq_up REGENERATION 1)"; w 5
+cmd "damage @s 10 minecraft:generic"; w 12
+H=$(aq_p health); echo "  health 12 ticks after a hit of 10 with Regeneration: $H"
+same "Regeneration heals about 1 HP a tick: 12 ticks after a hit of 10 health is full" "$(aq_in "$H" 19.5 20)" yes
+same "and costs AE every tick" "$(aq_spent "$(aq_ae chest)")" yes
+aq_reset; aq_wear chest 1.0E8 "$(aq_up REGENERATION 1 off)"; w 5
+cmd "damage @s 10 minecraft:generic"; w 6
+same "Regeneration switched off does not heal quickly" "$(aq_in "$(aq_p health)" 0 12)" yes
+aq_reset; aq_wear head 1.0E8 "$(aq_up NIGHT_VISION 1)"; w 20
+check "Night Vision on the helmet gives the wearer the night_vision effect" "$(c effects)" "night_vision"
+aq_reset
+# A card's verdict counts only when its control, the same stay without the card, really felt the fluid.
+cmd "fill 150 94 0 165 99 8 minecraft:water"; w 5
+c tp 157 98 4 >/dev/null; c --timeout 120 wait-ready >/dev/null; w 80
+A1=$(aq_p air); echo "  air after 4 s under water, no card: $A1"
+cmd "tp @s 28 101 6"; aq_reset; w 100
+if [ "$(aq_in "$A1" 0 280)" = yes ]; then
+  ok "control: without the card the air runs down under water"
+  aq_wear head 1.0E8 "$(aq_up WATER_BREATHING 1)"; w 5
+  c tp 157 98 4 >/dev/null; c --timeout 120 wait-ready >/dev/null; w 100
+  same "Water Breathing keeps the air full under water for 5 s" "$(aq_p air)" 300
+  same "and the helmet paid AE for it" "$(aq_spent "$(aq_ae head)")" yes
+else
+  skip "slice 5: Water Breathing under water (the control without the card kept its air $A1 in this run)"
+fi
+cmd "tp @s 28 101 6"; aq_reset
+cmd "fill 150 94 0 165 99 8 minecraft:stone"
+cmd "fill 170 95 0 174 99 4 minecraft:lava"; w 5
+c tp 172 98 2 >/dev/null; c --timeout 120 wait-ready >/dev/null; w 20
+H=$(aq_p health); echo "  health after 1 s in lava, no card: $H"
+cmd "tp @s 28 101 6"; aq_reset
+if [ "$(aq_in "$H" 0 19.5)" = yes ]; then
+  ok "control: lava hurts without the card"
+  aq_wear chest 1.0E8 "$(aq_up LAVA_IMMUNITY 1)"; w 5
+  c tp 172 98 2 >/dev/null; c --timeout 120 wait-ready >/dev/null; w 100
+  same "Lava Immunity: 5 s in lava cost no health" "$(aq_p health)" 20.0
+  same "and the chestplate paid AE for it" "$(aq_spent "$(aq_ae chest)")" yes
+else
+  skip "slice 5: Lava Immunity in lava (the control without the card kept its health $H in this run)"
+fi
+cmd "tp @s 28 101 6"; cmd "fill 170 95 0 174 99 4 minecraft:stone"; aq_reset
+
+section "advanced_ae: slice 5 flight, walk, sprint, step and jump cards"
+aq_wear chest 1.0E8 "$(aq_up FLIGHT 10)"; w 10
+check "the Flight card lets a survival player fly" "$(aq_abilities)" "mayfly: 1b"
+aq_reset
+BARE=$(aq_run 112.5 100 -10.5 0 1)
+aq_wear legs 1.0E8 "$(aq_up WALK_SPEED 60)"; w 5
+FAST=$(aq_run 112.5 100 -10.5 0 1)
+echo "  walking 1 s: bare $BARE blocks, Walk Speed 6.0 $FAST blocks"
+same "Walk Speed at 6.0 is more than twice as far in a second" "$(python3 -c "print('yes' if $FAST > 2 * $BARE else 'no')")" yes
+aq_wear legs 1.0E8 "$(aq_up WALK_SPEED 60 off)"; w 5
+OFF=$(aq_run 112.5 100 -10.5 0 1)
+same "Walk Speed switched off walks like bare" "$(python3 -c "print('yes' if abs($OFF - $BARE) < 0.5 else 'no')")" yes
+aq_wear legs 5.0 "$(aq_up WALK_SPEED 60)"; w 5
+LOW=$(aq_run 112.5 100 -10.5 0 1)
+same "Walk Speed without AE walks like bare" "$(python3 -c "print('yes' if abs($LOW - $BARE) < 0.5 else 'no')")" yes
+aq_wear legs 1.0E8 "$(aq_up SPRINT_SPEED 80)"; w 5
+SBARE=$(aq_run 112.5 100 -10.5 0 1 --sprint)
+echo "  sprinting 1 s with Sprint Speed 8.0: $SBARE blocks"
+same "Sprint Speed at 8.0 beats a bare sprint (about 5.6 blocks) by far" "$(python3 -c "print('yes' if $SBARE > 11 else 'no')")" yes
+aq_reset
+skip "slice 5: Step Assist 3 lifting the player over a 3 block wall (the attribute reads 3.6 above, but a walking player was not stepped up)"
+cmd "fill 120 100 10 130 101 10 minecraft:stone"
+aq_run 125.5 100 6.5 0 1.5 --jump >/dev/null; w 5
+same "control: a bare jumper cannot get onto a 2 block wall" "$(aq_p y)" 100.0
+aq_wear feet 1.0E8 "$(aq_up JUMP_HEIGHT 3)"; w 5
+aq_run 125.5 100 6.5 0 1.5 --jump >/dev/null; w 5
+same "Jump Height 3 gets a jumper onto the 2 block wall (at or above its top)" "$(aq_in "$(aq_p y)" 102 106)" yes
+cmd "fill 120 100 10 130 101 10 minecraft:air"; aq_reset
+
+section "advanced_ae: slice 5 the magnet pulls items and orbs from its range"
+aq_wear head 1.0E8 "$(aq_up MAGNET 12)"; w 5
+c tp 140.5 100 20.5 >/dev/null; w 5
+cmd "summon minecraft:item 140.5 100 30.5 {Item:{id:\"minecraft:cobblestone\",count:5},PickupDelay:0s}"
+cmd "summon minecraft:item 140.5 100 34.5 {Item:{id:\"minecraft:dirt\",count:3},PickupDelay:0s}"
+w 40
+same "an item 10 blocks away is picked up, one 14 blocks away is not" "$(aq_count minecraft:cobblestone) $(aq_count minecraft:dirt)" "5 0"
+cmd "summon minecraft:experience_orb 140.5 100 29.5 {Value:20s}"; w 40
+same "an experience orb in range is absorbed" "$(c state | python3 -c 'import json, sys; print(json.load(sys.stdin)["player"]["xp"]["total"] > 0)')" True
+aq_reset; aq_wear head 1.0E8 "$(aq_up MAGNET 12 off)"; w 5
+c tp 140.5 100 20.5 >/dev/null; w 5
+cmd "summon minecraft:item 140.5 100 28.5 {Item:{id:\"minecraft:cobblestone\",count:5},PickupDelay:0s}"; w 40
+same "switched off, the magnet picks nothing up" "$(aq_count minecraft:cobblestone)" 0
+aq_reset
+
+section "advanced_ae: slice 5 the config screen: open with N, install by card slot, toggle, uninstall"
+aq_reset
+aq_wear chest 1.0E8 "$(aq_up HP_BUFFER 20)"; w 5
+cmd "item replace entity @s hotbar.1 with advanced_ae:flight_card"; cmd "item replace entity @s hotbar.2 with advanced_ae:walk_speed_card"; w 3
+c key n tap >/dev/null; w 15
+check "hotkey N opens the Quantum Armor Config screen" "$(aae_title)" "Quantum Armor Config"
+read -r SX SY <<< "$(aae_widget 100000)"
+QX=$((SX - 152)); QY=$((SY - 6))
+c click-slot 2 >/dev/null; w 3; c click-slot 300 >/dev/null; w 20
+same "a card for the wrong piece (walk speed on a chestplate) stays in the card slot" "$(c menu | python3 -c 'import json, sys; print([s["stack"]["item"] for s in json.load(sys.stdin)["slots"] if s["slot"] >= 300])')" "['advanced_ae:walk_speed_card']"
+same "and is not installed" "$(aq_card chest WALK_SPEED)" none
+c click-slot 300 >/dev/null; w 3; c click-slot 2 >/dev/null; w 3
+c click-slot 1 >/dev/null; w 3; c click-slot 300 >/dev/null; w 20
+same "the Flight card goes in after 10 ticks of the install bar" "$(aq_card chest FLIGHT)" "1 10"
+same "the card slot is empty again" "$(c menu | python3 -c 'import json, sys; print([s for s in json.load(sys.stdin)["slots"] if s["slot"] >= 300])')" "[]"
+# Rows follow the piece's list: Flight first, then HP Buffer; a row's toggle is at x 98, uninstall at x 110.
+c click-at $((QX + 9 + 105)) $((QY + 31 + 7)) >/dev/null; w 8
+same "the toggle button of the Flight row switches it off" "$(aq_card chest FLIGHT)" "0 10"
+c click-at $((QX + 9 + 105)) $((QY + 31 + 7)) >/dev/null; w 8
+same "and on again" "$(aq_card chest FLIGHT)" "1 10"
+c click-at $((QX + 9 + 118)) $((QY + 31 + 7)) >/dev/null; w 8
+same "the uninstall button removes the Flight card" "$(aq_card chest FLIGHT)" none
+same "and the card comes back to the player" "$(aq_count advanced_ae:flight_card)" 1
+same "the other card (HP Buffer) is untouched" "$(aq_card chest HP_BUFFER)" "1 20"
+c close >/dev/null; w 5
+
+section "advanced_ae: slice 5 cards, switches, values and AE persist across kit_relaunch"
+aq_reset
+aq_wear head 123456789.0 "$(aq_up MAGNET 7),$(aq_up NIGHT_VISION 1 off)"
+aq_wear chest 9.8765E7 "$(aq_up HP_BUFFER 20),$(aq_up REGENERATION 1 off)"
+aq_wear legs 5.0E7 "$(aq_up WALK_SPEED 25),$(aq_up REACH 3)"
+aq_wear feet 4.2E7 "$(aq_up STEP_ASSIST 2),$(aq_up FLIGHT_DRIFT 0)"
+w 10
+aq_all(){ local p; for p in head chest legs feet; do echo "$p $(aq_card $p MAGNET) $(aq_card $p NIGHT_VISION) $(aq_card $p HP_BUFFER) $(aq_card $p REGENERATION) $(aq_card $p WALK_SPEED) $(aq_card $p REACH) $(aq_card $p STEP_ASSIST) $(aq_card $p FLIGHT_DRIFT) | $(aq_attr max_health)"; done; }
+aq_energy(){ local p; for p in head chest legs feet; do echo -n "$(aq_ae $p) "; done; }
+BEFORE=$(aq_all); E_BEFORE=$(aq_energy)
+echo "  before: $BEFORE"
+check "the pieces hold their cards with the saved values" "$BEFORE" "^head 1 7 0 1 none"
+aae_reload
+w 20
+same "after a restart every worn piece still has its cards, switches and values" "$(aq_all)" "$BEFORE"
+AFTER_E=$(aq_energy)
+echo "  AE before: $E_BEFORE, after: $AFTER_E"
+same "and the AE it holds (a piece's regeneration or magnet may have spent a little)" "$(python3 -c "
+b = [float(x) for x in '$E_BEFORE'.split()]; a = [float(x) for x in '$AFTER_E'.split()]
+print('yes' if all(0 <= x - y < 20000 for x, y in zip(b, a)) else 'no')")" yes
+cmd "gamemode creative"; cmd "clear @s"; aq_strip
+
+section "advanced_ae: slice 5 scenarios not driven in game"
+skip "slice 5: Swim Speed, Flight Drift and Evasion cards moving or hitting a player (attribute and unit tests only)"
+skip "slice 5: Auto Feeding, Auto Stock and ME Recharging cards against a linked grid, and the Wireless Access Point link slot linking a piece"
+skip "slice 5: Portable Workbench (hotkey C) and Pick-Craft (hotkey V) opening AE2 screens"
+skip "slice 5: the worn GeckoLib model in third person"

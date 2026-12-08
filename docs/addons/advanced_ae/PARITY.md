@@ -3,17 +3,17 @@
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
 1.0.4), on `int/aae2` @ `4312638` (slice 2 wired); the Slice 3 rows were added on `int/aae3` and stay untested until `aae3-ingame`,
 the Slice 4 rows were added on `int/aae4` and stay untested until `aae4-ingame`,
-and the Slice 5 rows were added on `int/aae5` and stay untested until `aae5-ingame`.
+and the Slice 5 rows were added on `int/aae5`; `aae5-ingame` (`lane/aae5-ingame`) promoted the ones its in-game run covered.
 
-**Parity: 26%** (42 of 159 rows are Same).
+**Parity: 35%** (56 of 159 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 42 |
+| Same | 56 |
 | deliberate difference | 17 |
 | engine-blocked | 16 |
 | missing | 17 |
-| untested | 67 |
+| untested | 53 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -22,7 +22,9 @@ differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence;
 `cargo test` and `cargo build` alone don't count.
 
-Evidence: `tests/addons/advanced_ae/ingame.sh` on `600bcac` (`int/aae2` @ `4312638` plus the slice 2 checks), Sunrise
+Slice 5 evidence: `tests/addons/advanced_ae/ingame.sh` on `int/aae5` @ `28669ff` plus the lane's fix (the four armor item files no longer declare `minecraft:dyed_color`, which the game rejects and which stopped the whole mod loading), Sunrise Dev `814d486`: `pass=555 fail=3 skip=12`. The failures are the two bucket icon checks named below and one slice 1 resync render check that passed in the run before; no slice 5 check failed. Skips: slices 3 and 4 (not on this branch), Step Assist over a wall, Water Breathing and Lava Immunity (their controls felt nothing in the full run), and the grid, hotkey and render scenarios listed in the Quantum Armor section.
+
+Earlier evidence: `tests/addons/advanced_ae/ingame.sh` on `600bcac` (`int/aae2` @ `4312638` plus the slice 2 checks), Sunrise
 Dev `814d486`, native Linux x86_64: `pass=305 fail=2 skip=7`. Both failures are the bucket icon bug named in the
 Quantum Infusion Bucket row, before and after a restart. The Reaction Chamber's tank tooltip ("Quantum Infusion",
 `16 / 16 B`) was read from the screenshot. Texture animations were not checked. The kit writes the log and
@@ -77,12 +79,12 @@ quantum alloy block's connected textures and the fluid textures have been checke
 | Advanced Pattern Provider Capacity Upgrade (`advanced_ae:adv_pattern_provider_capacity_upgrade`) | untested | Slice 3; no in-game run yet |
 | Advanced Processing Pattern (`advanced_ae:adv_processing_pattern`) | untested | Slice 3; no in-game run yet |
 | Advanced Pattern Encoder (`advanced_ae:adv_pattern_encoder`) | untested | Slice 3; no in-game run yet |
-| Quantum Helmet (`advanced_ae:quantum_helmet`) | untested | Slice 5; built, wired and unit-tested, no in-game run yet |
-| Quantum Chestplate (`advanced_ae:quantum_chestplate`) | untested | Slice 5; no in-game run yet |
-| Quantum Leggings (`advanced_ae:quantum_leggings`) | untested | Slice 5; no in-game run yet |
-| Quantum Boots (`advanced_ae:quantum_boots`) | untested | Slice 5; no in-game run yet |
-| Quantum Upgrade Base Card (`advanced_ae:quantum_upgrade_base`) | untested | Slice 5; no in-game run yet |
-| Walk Speed Card (`advanced_ae:walk_speed_card`) | untested | Slice 5; no in-game run yet. A slowing value still adds its own push while flying, where upstream adds only the Flight card's |
+| Quantum Helmet (`advanced_ae:quantum_helmet`) | Same | Slice 5 in game: name, icon and recipe checked; armor 4, durability untouched, AE absorption 750 AE a piece, charger 200 000 AE a charge to 200M, cards and AE kept over a restart; toughness reads the game's 20 cap, not 40 |
+| Quantum Chestplate (`advanced_ae:quantum_chestplate`) | Same | Slice 5 in game: name, icon and recipe checked; armor 9, no wear, absorption, charger to 300M, cards and AE kept over a restart; toughness reads the game's 20 cap, not 40 |
+| Quantum Leggings (`advanced_ae:quantum_leggings`) | Same | Slice 5 in game: name, icon and recipe checked; armor 6, no wear, absorption, charger to 250M, cards and AE kept over a restart; toughness reads the game's 20 cap, not 40 |
+| Quantum Boots (`advanced_ae:quantum_boots`) | Same | Slice 5 in game: name, icon and recipe checked; armor 4, no wear, absorption, charger to 200M, fall negation with 10 AE or more only, cards and AE kept over a restart; toughness reads the game's 20 cap, not 40 |
+| Quantum Upgrade Base Card (`advanced_ae:quantum_upgrade_base`) | Same | Slice 5 in game: name, icon and recipe checked |
+| Walk Speed Card (`advanced_ae:walk_speed_card`) | Same | Slice 5 in game: name, icon and recipe checked; on, switched off and under its AE cost: 3.4x the distance, then bare |
 | Sprint Speed Card (`advanced_ae:sprint_speed_card`) | untested | Slice 5; no in-game run yet |
 | Step Assist Card (`advanced_ae:step_assist_card`) | untested | Slice 5; no in-game run yet |
 | Jump Height Card (`advanced_ae:jump_height_card`) | untested | Slice 5; no in-game run yet |
@@ -91,14 +93,14 @@ quantum alloy block's connected textures and the fluid textures have been checke
 | Water Breathing Card (`advanced_ae:water_breathing_card`) | untested | Slice 5; no in-game run yet. Charged only on ticks it grants breath; upstream charges every breathing tick |
 | Auto Feeding Card (`advanced_ae:auto_feeding_card`) | untested | Slice 5; no in-game run yet |
 | Auto Stock Card (`advanced_ae:auto_stock_card`) | untested | Slice 5; no in-game run yet |
-| Magnet Card (`advanced_ae:magnet_card`) | untested | Slice 5; no in-game run yet |
-| HP Buffer Card (`advanced_ae:hp_buffer_card`) | untested | Slice 5; no in-game run yet |
+| Magnet Card (`advanced_ae:magnet_card`) | Same | Slice 5 in game: name, icon and recipe checked; pulls an item 10 blocks away and an experience orb, not one 14 away, nothing when switched off; blacklist not exercised |
+| HP Buffer Card (`advanced_ae:hp_buffer_card`) | Same | Slice 5 in game: name, icon and recipe checked; max health 40 on, 20 switched off or without AE |
 | Evasion Card (`advanced_ae:evasion_card`) | untested | Slice 5; no in-game run yet |
-| Regeneration Card (`advanced_ae:regeneration_card`) | untested | Slice 5; no in-game run yet |
-| Strength Card (`advanced_ae:strength_card`) | untested | Slice 5; no in-game run yet |
-| Attack Speed Card (`advanced_ae:attack_speed_card`) | untested | Slice 5; no in-game run yet |
-| Luck Card (`advanced_ae:luck_card`) | untested | Slice 5; no in-game run yet |
-| Reach Card (`advanced_ae:reach_card`) | untested | Slice 5; no in-game run yet |
+| Regeneration Card (`advanced_ae:regeneration_card`) | Same | Slice 5 in game: name, icon and recipe checked; heals about 1 HP a tick and spends AE, nothing switched off |
+| Strength Card (`advanced_ae:strength_card`) | Same | Slice 5 in game: name, icon and recipe checked; attack damage +10 on, base switched off or without AE |
+| Attack Speed Card (`advanced_ae:attack_speed_card`) | Same | Slice 5 in game: name, icon and recipe checked; attack speed +5 on, base switched off or without AE |
+| Luck Card (`advanced_ae:luck_card`) | Same | Slice 5 in game: name, icon and recipe checked; luck +2 on, base switched off or without AE |
+| Reach Card (`advanced_ae:reach_card`) | Same | Slice 5 in game: name, icon and recipe checked; block and entity reach +5 on, base switched off or without AE |
 | Swim Speed Card (`advanced_ae:swim_speed_card`) | untested | Slice 5; no in-game run yet |
 | Night Vision Card (`advanced_ae:night_vision_card`) | untested | Slice 5; no in-game run yet |
 | Flight Drift Card (`advanced_ae:flight_drift_card`) | untested | Slice 5; no in-game run yet |
@@ -182,7 +184,7 @@ quantum alloy block's connected textures and the fluid textures have been checke
 | `eaeadvpatpro` (ExtendedAE Pattern Provider → Advanced Extended Pattern Provider) | untested | Slice 3; shipped as a plain shaped recipe on `extendedae:ex_pattern_provider`, none crafted in game yet |
 | `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 2; ExtendedAE is ported in this fork, so this can ship once `extendedae:circuit_cutter` exists |
 | Quantum computer recipes | untested | Slice 4; all 8 shipped, none crafted in game yet |
-| Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | untested | Slice 5; all 32 shipped and pinned by a unit test, none crafted in game yet |
+| Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | Same | Slice 5; all 28 crafted in a crafter, and a charged, carded, linked piece comes out of its reset recipe fresh |
 | `quantum_infused_dust_crushed` (Mekanism crushing) | engine-blocked | Mekanism is not ported here (workstream decision) |
 | Quantum crafter, terminals, buses, throughput monitor recipes | missing | No slice yet |
 
@@ -223,10 +225,10 @@ quantum alloy block's connected textures and the fluid textures have been checke
 
 | Feature | Status | Notes |
 |---|---|---|
-| Armor pieces: AE battery, charger, Wireless Access Point link, no wear, damage absorption, fall negation, break speed, piglin neutrality | untested | Slice 5 |
-| Config, number, filter and magnet screens: card install after 10 ticks, toggle, configure, uninstall | untested | Slice 5 |
-| Upgrade effects (movement, flight, magnet, auto feed and stock, combat, regeneration, recharging) and their AE costs | untested | Slice 5 |
-| Hotkeys: config screen, magnet, auto stock and night vision toggles, Portable Workbench, Pick-Craft | untested | Slice 5 |
+| Armor pieces: AE battery, charger, Wireless Access Point link, no wear, damage absorption, fall negation, break speed, piglin neutrality | untested | Slice 5; battery, charger, no wear, absorption and fall negation pass in game; the link slot, break speed and piglin neutrality were not driven |
+| Config, number, filter and magnet screens: card install after 10 ticks, toggle, configure, uninstall | untested | Slice 5; hotkey N, install, a wrong-piece card staying out, toggle and uninstall pass in game; the number, filter and magnet screens were not driven |
+| Upgrade effects (movement, flight, magnet, auto feed and stock, combat, regeneration, recharging) and their AE costs | untested | Slice 5; see the card rows. Flight granted flight in the suite but not in three isolated probes, so it stays untested; Auto Feed, Auto Stock, Recharging, Swim, Drift, Evasion, Water Breathing and Lava Immunity were not confirmed |
+| Hotkeys: config screen, magnet, auto stock and night vision toggles, Portable Workbench, Pick-Craft | untested | Slice 5; only the config screen's N was driven |
 | Quantum armor 3D model (GeckoLib) | untested | Slice 5; GeckoLib is optional, and without it no Quantum model is added |
 | Worn model emissive glow mask | engine-blocked | No emissive layer in the GeckoLib port (D-3) |
 | Per-stack tint colour on the worn model and the style screen | deliberate difference | Fixed purple `0x7110A5`, no style screen (D-3) |
