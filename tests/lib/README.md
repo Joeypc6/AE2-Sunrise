@@ -58,7 +58,7 @@ difficulty is peaceful and tile drops are on.
 - **World:**
   - `pad X0 Z0 X1 Z1 Y` makes a stone floor with air above it and keeps the area loaded.
   - `kit_relaunch` saves the world, stops the game and starts it again on the same world.
-  - `ae2_config SECTION KEY VALUE` edits `config/ae2/common.toml` for the next launch.
+  - `ae2_config SECTION KEY VALUE` edits `config/ae2/common.json` for the next launch (VALUE is JSON).
 - **Evidence:** `shot NAME` saves the next frame as `<log stem>-NAME.png`.
 
 ## `me.sh`: the powered ME network

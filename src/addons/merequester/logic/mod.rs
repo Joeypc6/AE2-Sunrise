@@ -242,6 +242,10 @@ fn try_request_slot(
         Err(ApiError::MissingIngredients) => {
             slot.status = RequestStatus::Missing;
         }
+        // Upstream's PLAN: the grid is still working the request out.
+        Err(ApiError::Calculating) => {
+            slot.status = RequestStatus::Plan;
+        }
         Err(_) => {
             slot.status = RequestStatus::Idle;
         }
@@ -652,5 +656,34 @@ mod tests {
         assert_eq!(backend.cancelled, vec![link]);
         assert_eq!(state.slots[0].link, None);
         assert_eq!(state.slots[0].status, RequestStatus::Idle);
+    }
+
+    #[test]
+    fn calculating_is_plan() {
+        let mut backend = MockBackend::default();
+        let planks = oak_planks();
+        backend.craftable.insert(planks.clone());
+        backend.next_error = Some(ApiError::Calculating);
+
+        let mut state = RequesterState::new(1);
+        state.set_slot_key(0, Some(planks.clone()), 4);
+        state.set_slot_amount(0, 16);
+
+        let pos = [4, 64, 4];
+        assert!(tick_requester_with(&mut backend, pos, &mut state));
+        assert_eq!(state.slots[0].status, RequestStatus::Plan);
+        assert_eq!(state.slots[0].status.to_client(), RequestStatus::Idle);
+
+        // Still calculating on the next active tick: stays Plan.
+        state.tick_cooldown = 0;
+        tick_requester_with(&mut backend, pos, &mut state);
+        assert_eq!(state.slots[0].status, RequestStatus::Plan);
+
+        // The calculation is done: the request is answered and Plan goes to Link.
+        backend.next_error = None;
+        state.tick_cooldown = 0;
+        assert!(tick_requester_with(&mut backend, pos, &mut state));
+        assert_eq!(state.slots[0].status, RequestStatus::Link);
+        assert!(state.slots[0].link.is_some());
     }
 }

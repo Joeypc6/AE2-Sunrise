@@ -82,25 +82,18 @@ kit_shutdown(){
 # Save, stop and start again on the same world: for what must survive a restart.
 kit_relaunch(){ c save >/dev/null; w 10; kit_shutdown; kit_launch "$@"; }
 kit_fresh_world(){ rm -rf "${GAME_DIR:?}/saves/${WORLD:?}"; }
-# SECTION KEY VALUE in the game dir's config/ae2/common.toml, for the next launch.
+# SECTION KEY VALUE in the game dir's config/ae2/common.json, for the next launch (VALUE is JSON: 5, true, "x").
 ae2_config(){
-  local f=$GAME_DIR/config/ae2/common.toml
+  local f=$GAME_DIR/config/ae2/common.json
   [ -f "$f" ] || { echo "  (no $f yet: launch once first)"; return 1; }
   python3 - "$f" "$@" <<'PY'
-import re, sys
+import json, sys
 path, section, key, value = sys.argv[1:]
-text = open(path).read()
-head = re.search(r"^\[%s\]\s*$" % re.escape(section), text, re.M)
-if not head:
-    text += "\n[%s]\n%s = %s\n" % (section, key, value)
-else:
-    nxt = re.search(r"^\[", text[head.end():], re.M)
-    end = head.end() + nxt.start() if nxt else len(text)
-    body = text[head.end():end]
-    line = re.compile(r"^(\s*%s\s*=).*$" % re.escape(key), re.M)
-    body = line.sub(lambda m: m.group(1) + " " + value, body) if line.search(body) else body.rstrip("\n") + "\n%s = %s\n" % (key, value)
-    text = text[:head.end()] + body + text[end:]
-open(path, "w").write(text)
+with open(path) as fh:
+    data = json.load(fh)
+data.setdefault(section, {})[key] = json.loads(value)
+with open(path, "w") as fh:
+    json.dump(data, fh, indent=2)
 PY
 }
 

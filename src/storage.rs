@@ -849,6 +849,18 @@ pub(crate) fn contents(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>) ->
     items
 }
 
+/// The listed contents with each amount replaced by `extract(Simulate)` from the same storage (one open, no power
+/// check: AE2's storage service inventory, not StorageHelper.poweredExtraction). Only > 0 kept.
+pub(crate) fn contents_extractable(host: &mut dyn ServerHost, scope: Scope, own: Own<'_>) -> Vec<(AeKey, i64)> {
+    let mut items: Vec<(AeKey, i64)> = with_storage(host, scope, own, |st| {
+        let listed: Vec<(AeKey, i64)> = st.contents().iter().map(|(k, a)| (k.clone(), a)).filter(|(_, a)| *a > 0).collect();
+        listed.into_iter().map(|(k, a)| (st.extract(&k, a, Actionable::Simulate), k)).filter(|(n, _)| *n > 0).map(|(n, k)| (k, n)).collect()
+    })
+    .unwrap_or_default();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.id().cmp(b.0.id())));
+    items
+}
+
 /// A terminal's insert slot (never shown): what the game routed there goes into the network, the rest stays.
 pub(crate) fn flush_insert_slot(host: &mut dyn ServerHost, pos: Pos, fields: &mut Fields) {
     let Some(stack) = fields.items.first().cloned().flatten() else { return };

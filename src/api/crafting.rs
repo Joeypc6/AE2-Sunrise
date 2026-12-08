@@ -2,8 +2,9 @@
 //!
 //! A mod asks the grid of a node to craft, and follows the job by its link: what ME Requester needs. The job is
 //! worked out and started as a machine's (AE2's Crafting Card on an export bus or interface: CRAFT_LESS, a CPU chosen
-//! for automation); its final output goes into the network, where the requester takes it from. Requests are
-//! answered at once (the plan is worked out on the server thread, bounded as a machine's).
+//! for automation); its final output goes into the network, where the requester takes it from. The first call begins
+//! the calculation and answers `Calculating`. Later calls with the same position and key answer it once it is planned
+//! and started, as AE2's `MultiCraftingTracker` polls its future.
 //!
 //! A link is a job id. AE2 forgets a finished job's end at a restart: `status` then answers `Unknown`, which a
 //! requester treats as "no job runs for this link" (ICraftingLink read back with no CPU is cancelled, as in Java).
@@ -112,7 +113,8 @@ pub fn is_requesting(host: &dyn Host, pos: Pos, key: Option<&AeKey>) -> bool {
 
 /// Asks the grid of `pos` to craft up to `amount` of `key` (CRAFT_LESS: as much as it can make now) for `requester`:
 /// the job's link and how much it will make. Refused with why (`NotOnGrid`, `Offline`, `NotCraftable`,
-/// `AlreadyCrafting`, `NoCpu`, `MissingIngredients`).
+/// `AlreadyCrafting`, `NoCpu`, `MissingIngredients`), or `Calculating` while the grid works the plan out: ask again
+/// with the same position and key.
 pub fn request(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, requester: Requester) -> Result<(CraftingLink, i64), ApiError> {
     let (grid, online, _) = crate::net::device_state(host.dimension(), pos);
     if grid.is_none() {
@@ -124,8 +126,10 @@ pub fn request(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, re
     if amount <= 0 {
         return Err(ApiError::Invalid("amount must be positive".into()));
     }
-    let (craft_id, qty) = crate::autocraft::request_for_machine(host, pos, key, amount).map_err(|e| map_request_error(&e))?;
-    Ok((record_request(craft_id, requester), qty))
+    match crate::autocraft::request_for_machine(host, pos, key, amount).map_err(|e| map_request_error(&e))? {
+        crate::autocraft::MachinePlan::Started { id, amount } => Ok((record_request(id, requester), amount)),
+        crate::autocraft::MachinePlan::Calculating => Err(ApiError::Calculating),
+    }
 }
 
 /// Where the job of `link` stands.
@@ -181,6 +185,16 @@ pub(crate) fn job_ended(craft_id: u128, done: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_signature_frozen() {
+        let _: fn(&mut dyn ServerHost, Pos, &AeKey, i64, Requester) -> Result<(CraftingLink, i64), ApiError> = request;
+    }
+
+    #[test]
+    fn calculating_has_its_text() {
+        assert_eq!(ApiError::Calculating.to_string(), "crafting calculation in progress");
+    }
 
     #[test]
     fn empty_job_ended_is_noop() {

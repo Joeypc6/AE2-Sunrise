@@ -1394,6 +1394,15 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
 
 // ---- From the server
 
+/// The overlay a `#plan` line and its rows make (the plan replaces Waiting); any other line leaves the overlay as it is.
+fn plan_overlay(head: &str, rows: std::str::Lines<'_>) -> Option<Overlay> {
+    let rest = head.strip_prefix("#plan ")?;
+    let mut w = rest.splitn(4, ' ');
+    let mut p = PlanView { bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0), simulation: w.next() == Some("1"), ..PlanView::default() };
+    p.rows.extend(rows.filter_map(parse_row));
+    Some(Overlay::Plan(p))
+}
+
 fn parse_row(line: &str) -> Option<(AeKey, i64, i64, i64)> {
     let mut f = line.splitn(4, '\t');
     let a = f.next()?.parse().ok()?;
@@ -1446,16 +1455,9 @@ pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8])
                 with(|c| c.confirm_cpu = ConfirmCpu { no_cpu, bytes, co, name });
                 return true;
             }
-            let overlay = if let Some(rest) = head.strip_prefix("#plan ") {
-                let mut w = rest.splitn(4, ' ');
-                let mut p = PlanView { bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0), simulation: w.next() == Some("1"), ..PlanView::default() };
-                p.rows.extend(lines.filter_map(parse_row));
-                Some(Overlay::Plan(p))
-            } else {
-                return true;
-            };
+            let Some(overlay) = plan_overlay(head, lines) else { return true };
             with(|c| {
-                c.overlay = overlay;
+                c.overlay = Some(overlay);
                 c.plan_kept = None;
             });
             if host.mod_screen() == Some(ERROR_SCREEN) {
@@ -1611,5 +1613,17 @@ mod tests {
         assert_eq!(entry_step(1000, "1.5", 1, 1, i64::from(i32::MAX)), "2.5");
         assert_eq!(entry_step(1000, "1", -1, 1, i64::from(i32::MAX)), "1", "at least a bucket (the minimum rounded up)");
         assert_eq!(entry_step(1000, "2147483", 1000, 1, i64::from(i32::MAX)), "2147483");
+    }
+
+    #[test]
+    fn plan_overlay_replaces_waiting() {
+        let planks = key_to_string(&AeKey::item("minecraft:oak_planks", "", 0, 0));
+        let rows = format!("0\t4\t0\t{planks}\n");
+        let Some(Overlay::Plan(p)) = plan_overlay(&format!("#plan 128 0 8 {planks}"), rows.lines()) else { panic!("not a plan") };
+        assert_eq!(p.bytes, 128);
+        assert!(!p.simulation);
+        assert_eq!(p.rows.len(), 1);
+        assert!(plan_overlay("#cpusel 1 64 0 ", "".lines()).is_none());
+        assert!(plan_overlay("#started 1", "".lines()).is_none());
     }
 }
