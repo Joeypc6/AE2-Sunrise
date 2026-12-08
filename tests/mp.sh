@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.." || exit 2
 mp_require_evidence
 . tests/lib/kit.sh
 . tests/lib/me.sh
+. tests/ae2/lib.sh
 . tests/mp/lib.sh
+. tests/mp/screens.sh
 
 MP_CLIENTS=${MP_CLIENTS:-2}
 case $MP_CLIENTS in 1|2) ;; *) echo "MP_CLIENTS must be 1 or 2"; exit 2;; esac

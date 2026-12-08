@@ -11,6 +11,8 @@ MP_SERVER_PID=
 MP_PLAYER=1
 declare -A MP_CLIENT_PID=() MP_SOCK=()
 MP_LOG_MARK=0
+MP_SERVER_RUN=0
+MP_SUITE_LOGS=()
 MP_BAD="panicked|a mod's payload handler failed|payload [a-z0-9_.-]+:[a-z0-9_./-]+ failed|failed on raw channel"
 
 mp_die(){ echo "FAIL $*"; exit 1; }
@@ -54,6 +56,8 @@ mp_stage(){
 
 mp_server_start(){
   mkdir -p "$MP_SERVER_DIR"
+  MP_SERVER_RUN=$((MP_SERVER_RUN + 1))
+  [ "$MP_SERVER_RUN" -eq 1 ] || MP_SERVER_LOG=$MP_DIR/server$MP_SERVER_RUN.log
   MP_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
   echo "eula=true" > "$MP_SERVER_DIR/eula.txt"
   python3 - "$MP_SERVER_DIR/ops.json" <<'PY'
@@ -106,6 +110,7 @@ mp_client_start(){ # N
   mp_wait_log "$log" "${MP_CLIENT_PID[$n]}" "control socket $sock" 300 || { tail -20 "$log"; mp_die "client mp$n did not open its socket"; }
   as "$n"
   c --timeout 300 wait-ready 280 >/dev/null || { tail -20 "$log"; mp_die "client mp$n did not join"; }
+  c options-set tutorialStep none >/dev/null
   echo "  client mp$n joined"
 }
 as(){ MP_PLAYER=$1; SOCK=${MP_SOCK[$1]}; }
@@ -161,14 +166,31 @@ me_insert(){
 }
 shot(){ c screenshot "$EVIDENCE_STEM-p$MP_PLAYER-$1.png" >/dev/null && echo "  screenshot $(basename "$EVIDENCE_STEM-p$MP_PLAYER-$1.png")"; }
 
-mp_suite_begin(){ MP_LOG_MARK=$(wc -l < "$MP_SERVER_LOG"); }
+# N: leaves the server but keeps the client program, so its own state survives into the next join.
+mp_leave(){ as "$1"; c disconnect >/dev/null; }
+mp_join(){ as "$1"; c connect "127.0.0.1:$MP_PORT" >/dev/null; c --timeout 300 wait-ready 280 >/dev/null || mp_die "mp$1 did not rejoin"; }
+# Everyone leaves, the server saves and stops, and a new server process loads the same world.
+mp_server_restart(){
+  local n
+  for n in "${!MP_SOCK[@]}"; do mp_leave "$n"; done
+  mp_console "save-all flush"
+  mp_server_quit
+  same "the server stopped cleanly before the restart" "$MP_SERVER_CLEAN" yes
+  mp_server_start
+  MP_SUITE_LOGS+=("$MP_SERVER_LOG")
+  for n in "${!MP_SOCK[@]}"; do mp_join "$n"; done
+  as 1
+}
+
+mp_suite_begin(){ MP_LOG_MARK=$(wc -l < "$MP_SERVER_LOG"); MP_SUITE_LOGS=("$MP_SERVER_LOG"); }
 mp_suite_end(){ # NAME
   local n bad
   for n in "${!MP_SOCK[@]}"; do
     as "$n"
     check "$1: mp$n is still in the world" "$(dimension 2>&1)" "^minecraft:"
   done
-  bad=$(tail -n +"$((MP_LOG_MARK + 1))" "$MP_SERVER_LOG" | grep -E "WARN|ERROR" | grep -E "ae2|merequester|extendedae|advanced_ae")
+  bad=$({ tail -n +"$((MP_LOG_MARK + 1))" "${MP_SUITE_LOGS[0]}"; for n in "${MP_SUITE_LOGS[@]:1}"; do cat "$n"; done; } |
+    grep -E "WARN|ERROR" | grep -E "ae2|merequester|extendedae|advanced_ae")
   same "$1: the server logged no WARN or ERROR naming the mod" "$bad" ""
 }
 
@@ -213,19 +235,19 @@ mp_stop(){
 mp_scan_logs(){
   section "logs: no panic, no payload-handler failure and no kick"
   local f name n=0
-  for f in "$MP_SERVER_LOG" "$MP_DIR"/client[0-9].log "$MP_DIR"/sunrise/client[0-9]/logs/latest.log; do
+  for f in "$MP_DIR"/server*.log "$MP_DIR"/client[0-9].log "$MP_DIR"/sunrise/client[0-9]/logs/latest.log; do
     name=$(realpath --relative-to="$MP_DIR" "$f" | tr / -)
     [ -s "$f" ] || { no "$name was written" "$f is missing or empty"; continue; }
     cp "$f" "$EVIDENCE_STEM-$name"
     same "$name is clean" "$(grep -E "$MP_BAD" "$f" | head -3)" ""
   done
-  same "the server dropped no player" "$(grep -E "lost connection: " "$MP_SERVER_LOG" | grep -vE "lost connection: Disconnected$")" ""
+  same "the server dropped no player" "$(grep -h -E "lost connection: " "$MP_DIR"/server*.log | grep -vE "lost connection: Disconnected$")" ""
   [ ! -f "$MP_SERVER_DIR/ae2-debug.log" ] || cp "$MP_SERVER_DIR/ae2-debug.log" "$EVIDENCE_STEM-ae2-debug.log"
 }
 mp_finish(){
   # shellcheck disable=SC2154
   echo "RESULT pass=$pass fail=$fail skip=$skips"
   echo "== the server log's warnings and errors (last 20)"
-  grep -E "WARN|ERROR|panicked" "$MP_SERVER_LOG" | tail -20
+  grep -h -E "WARN|ERROR|panicked" "$MP_DIR"/server*.log | tail -20
   [ "$fail" -eq 0 ]
 }
