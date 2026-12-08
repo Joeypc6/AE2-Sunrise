@@ -10,8 +10,10 @@ Applied Energistics 2 is by TeamAppliedEnergistics (LGPL-3.0; textures, models, 
 ported to Sunrise by Joeypc6. Bundled addon credits and licences (AlmostReliable, GlodBlock & Sea_Kerman, pedroksl &
 Jm3, ramidzkh / Applied Energistics) are listed in [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), and [`LICENSES/`](LICENSES/).
 
-**Early Access:** most of AE2 works as in Java (see [PARITY.md](PARITY.md)), but it is a large mod on a young modding
-API. Expect rough edges, and report what you find in this repository's issues.
+**Early Access:** **98% parity** with Java AE2 15.4.12 (see [PARITY.md](PARITY.md): 428 of 435 audited rows `Same` —
+365/365 registration rows `Same`, 63/70 behaviour rows `Same`, 4 deliberate differences, 2 engine-blocked, **0 missing**,
+1 untested). It is still a large mod on a young modding API — expect rough edges, and report what you find in this
+repository's issues.
 
 - **Mod id** `ae2`, **version** 15.4.16 (also owns addon namespaces `merequester`, `extendedae`, `advanced_ae`, `appmek`).
 - **Game build:** pinned to Sunrise Dev 2026-12-02, game commit `814d486a73389a36d02a4e5b1e04e43edd13a439`,
@@ -66,18 +68,20 @@ in-game verification and review.
 
 ## Not yet as in Java AE2
 
-The full list, feature by feature, is in [PARITY.md](PARITY.md).
+The full list, feature by feature, is in [PARITY.md](PARITY.md) (recent parity work on this fork added the gated
+worker-thread crafting planner + `craftingSimulatedExtraction`, cut 73,003 block states / −64.6%, moved all 68 matter
+cannon ammo recipes into data packs, fixed 15 dedicated-server multiplayer sync issues, and verified 63/70 behaviour
+rows in-game).
 
-- About 900 helper blocks (`ae2:hz_*`) stay registered so that worlds saved before the single cable block still
-  load; they add block states and loading time, and show in `/setblock` suggestions.
+- Legacy helper blocks (`ae2:hz_*`) stay registered so worlds saved before the single cable block still load (trimmed
+  from 113,087 to 40,084 total block states; full removal waits on a Sunrise block-id alias/remap API).
 - When its owner is online, a formation plane places as AE2's default fake player instead of as its owner.
-- The matter cannon's default ammo is built in: a data pack can add ammo but can't remove a default entry.
 - 27 of the 120 guide pages are missing their box, line and diamond annotations.
+- Developer test plots port 5 of Java's 63 plots.
+- Quartz fixture client sparks do not yet appear in-game.
 - On Sunrise Dev 814d486, builds have no JEI integration
   ([sunrise#8081](https://github.com/sunrise-org/sunrise/issues/8081)); JEI's transformation, entropy, certus growth
   and condenser pages don't follow data packs.
-- A crafting plan is worked out in one go (`craftingCalculationTimePerTick` has no effect), and
-  `craftingSimulatedExtraction` has no effect.
 - Spatial storage moves a region over a few ticks rather than one, and a plot's entities move only once the spatial
   dimension is active ([sunrise#6121](https://github.com/sunrise-org/sunrise/issues/6121)).
 

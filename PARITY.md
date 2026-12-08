@@ -1,5 +1,7 @@
 # AE2 for Sunrise: parity with Java AE2 15.4.12
 
+**Parity by:** Joeypc6 (initial 2026-12-05 audit), nugwa628 (2026-12-08 S0–S6 parity work, bug fixes & in-game re-verification).
+
 Audited 2026-12-05 against Applied Energistics 2 15.4.12 (the Fabric jar), on the current source for Sunrise Dev 2026-12-02 (`814d486`). Re-verified in game on 2026-12-08 (slice S0) on `int/ae2-base` `dcc7147` with `RELEASED = &["merequester"]`. The 26 rows that were Untested then were run in game on 2026-12-08 on `int/ae2-base` up to `bb1bb13`, by the per-area suites and by `tests/ae2/fixes_reverify.sh` after the fixes; each row's note names its evidence. 24 became Same and 1 Deliberate difference; the crank, light detector and quartz fixture row stays Untested because the fixture's sparks do not appear.
 
 **Parity: 98%** (428 of 435 rows are Same; Untested rows count against parity).
