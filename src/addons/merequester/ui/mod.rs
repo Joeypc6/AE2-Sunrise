@@ -1,5 +1,7 @@
+pub(crate) mod terminal;
+
 use crate::addons::merequester::block::{self, REQUESTER_MENU};
-use crate::addons::merequester::logic::{RequestStatus, RequesterState};
+use crate::addons::merequester::logic::{RequestSlot, RequestStatus, RequesterState};
 use crate::api::menu::{PROTOCOL, draw_key, fit_text, key_name, rate_ok, register_screen_input, translate};
 use crate::api::storage::{key_from_string, key_of_stack, key_to_string};
 use crate::api::{AeKey, Pos};
@@ -19,18 +21,19 @@ const VISIBLE_ROWS: usize = 5;
 const ROW_START_Y: f32 = 19.0;
 const ROW_HEIGHT: f32 = 19.0;
 
-const TOGGLE_RECT: [f32; 4] = [10.0, 3.0, 12.0, 12.0];
-const SLOT_RECT: [f32; 4] = [25.0, 1.0, 16.0, 16.0];
-const AMOUNT_RECT: [f32; 4] = [45.0, 2.0, 44.0, 14.0];
-const BATCH_RECT: [f32; 4] = [92.0, 2.0, 36.0, 14.0];
-const SUBMIT_RECT: [f32; 4] = [131.0, 2.0, 14.0, 14.0];
-const STATUS_RECT: [f32; 4] = [148.0, 2.0, 14.0, 14.0];
+pub(crate) const TOGGLE_RECT: [f32; 4] = [10.0, 3.0, 12.0, 12.0];
+pub(crate) const SLOT_RECT: [f32; 4] = [25.0, 1.0, 16.0, 16.0];
+pub(crate) const AMOUNT_RECT: [f32; 4] = [45.0, 2.0, 44.0, 14.0];
+pub(crate) const BATCH_RECT: [f32; 4] = [92.0, 2.0, 36.0, 14.0];
+pub(crate) const SUBMIT_RECT: [f32; 4] = [131.0, 2.0, 14.0, 14.0];
+pub(crate) const STATUS_RECT: [f32; 4] = [148.0, 2.0, 14.0, 14.0];
+const LOCK_RECT: [f32; 4] = [8.0, 0.0, 138.0, ROW_HEIGHT];
 const SCROLL_RECT: [f32; 4] = [175.0, 18.0, 12.0, 96.0];
-const MAX_INPUT_DIGITS: usize = 12;
+pub(crate) const MAX_INPUT_DIGITS: usize = 12;
 
-const TEXT_COLOR: u32 = 0xFF40_4040;
-const TEXT_WHITE: u32 = 0xFFFF_FFFF;
-const TEXT_MUTED: u32 = 0xFFA0_A0A0;
+pub(crate) const TEXT_COLOR: u32 = 0xFF40_4040;
+pub(crate) const TEXT_WHITE: u32 = 0xFFFF_FFFF;
+pub(crate) const TEXT_MUTED: u32 = 0xFFA0_A0A0;
 
 // Minecraft's ServerboundContainerButtonClickPacket encodes buttonId as a signed byte (i8),
 // so menu_button ids MUST stay in 0..=127. We use 0..=63 for SetKey (which needs event.carried)
@@ -103,44 +106,38 @@ pub(crate) fn decode_submit(msg: &str) -> Option<(usize, i64, i64)> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct SyncSlot {
-    enabled: bool,
-    key: Option<AeKey>,
-    amount: i64,
-    batch: i64,
-    status: RequestStatus,
+pub(crate) struct SyncSlot {
+    pub enabled: bool,
+    pub key: Option<AeKey>,
+    pub amount: i64,
+    pub batch: i64,
+    pub status: RequestStatus,
+}
+
+pub(crate) fn encode_slot_line(slot: &RequestSlot) -> String {
+    let enabled = u8::from(slot.enabled);
+    let status = slot.status.to_client() as u8;
+    let key_str = slot.key.as_ref().map(key_to_string).unwrap_or_default();
+    format!("{enabled}|{}|{}|{status}|{key_str}", slot.amount, slot.batch)
+}
+
+pub(crate) fn decode_slot_line(line: &str) -> Option<SyncSlot> {
+    let mut parts = line.splitn(5, '|');
+    let enabled = parts.next()? != "0";
+    let amount = parts.next()?.parse::<i64>().ok()?;
+    let batch = parts.next()?.parse::<i64>().ok()?;
+    let status = RequestStatus::from_u8(parts.next()?.parse::<u8>().ok()?);
+    let key_raw = parts.next().unwrap_or("");
+    let key = if key_raw.is_empty() { None } else { key_from_string(key_raw) };
+    Some(SyncSlot { enabled, key, amount, batch, status })
 }
 
 fn encode_sync(state: &RequesterState) -> String {
-    let mut out = String::new();
-    for (i, slot) in state.slots.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let enabled = u8::from(slot.enabled);
-        let status = slot.status.to_client() as u8;
-        let key_str = slot.key.as_ref().map(key_to_string).unwrap_or_default();
-        out.push_str(&format!("{enabled}|{}|{}|{status}|{key_str}", slot.amount, slot.batch));
-    }
-    out
+    state.slots.iter().map(encode_slot_line).collect::<Vec<_>>().join("\n")
 }
 
 fn decode_sync(data: &str) -> Vec<SyncSlot> {
-    if data.is_empty() {
-        return Vec::new();
-    }
-    data.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(5, '|');
-            let enabled = parts.next()? != "0";
-            let amount = parts.next()?.parse::<i64>().ok()?;
-            let batch = parts.next()?.parse::<i64>().ok()?;
-            let status = RequestStatus::from_u8(parts.next()?.parse::<u8>().ok()?);
-            let key_raw = parts.next().unwrap_or("");
-            let key = if key_raw.is_empty() { None } else { key_from_string(key_raw) };
-            Some(SyncSlot { enabled, key, amount, batch, status })
-        })
-        .collect()
+    data.lines().filter_map(decode_slot_line).collect()
 }
 
 #[derive(Clone)]
@@ -186,20 +183,24 @@ pub(crate) fn sync_viewers(host: &mut dyn ServerHost, dimension: &str, pos: Pos)
     for player in viewers {
         send_to_player(host, player, payload.as_bytes());
     }
+    terminal::mark_dirty(dimension);
 }
 
 pub(crate) fn forget_all() {
     *SESSIONS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    terminal::forget_all();
 }
 
 pub(crate) fn client_forget() {
     *CLIENT_UI.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    terminal::client_forget();
 }
 
-fn removes_session(sess: &Session, closed: i32) -> bool {
-    match sess.window {
+/// Whether closing `closed` ends a menu session: not when it is the window that session's open replaced.
+fn removes_session(window: Option<i32>, prev_window: Option<i32>, closed: i32) -> bool {
+    match window {
         Some(window) => window == closed,
-        None => sess.prev_window.is_none(),
+        None => prev_window.is_none(),
     }
 }
 
@@ -347,7 +348,7 @@ impl MenuPart for RequesterMenu {
 
     fn menu_removed(&self, _host: &mut dyn ServerHost, event: &mut MenuRemovedEvent<'_>) {
         with_sessions(|s| {
-            if s.get(&event.uuid).is_some_and(|sess| removes_session(sess, event.window)) {
+            if s.get(&event.uuid).is_some_and(|sess| removes_session(sess.window, sess.prev_window, event.window)) {
                 s.remove(&event.uuid);
             }
         });
@@ -372,10 +373,26 @@ impl IPayloadHandler for FromClient {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum FocusField {
     Amount,
     Batch,
+}
+
+fn push_digit(buf: &mut String, ch: char) {
+    if buf == "0" {
+        buf.clear();
+    }
+    if buf.len() < MAX_INPUT_DIGITS {
+        buf.push(ch);
+    }
+}
+
+/// The amount and batch a submit sends: each draft if typed, else the slot's value.
+fn submit_values(slot: &SyncSlot, amount: Option<String>, batch: Option<String>) -> (i64, i64) {
+    let amount = amount.map_or(slot.amount, |s| s.parse().unwrap_or(0)).max(0);
+    let batch = batch.map_or(slot.batch, |s| s.parse().unwrap_or(1)).max(1);
+    (amount, batch)
 }
 
 #[derive(Default)]
@@ -426,12 +443,7 @@ impl ClientUi {
             FocusField::Amount => self.draft_amount.entry(idx).or_default(),
             FocusField::Batch => self.draft_batch.entry(idx).or_default(),
         };
-        if buf == "0" {
-            buf.clear();
-        }
-        if buf.len() < MAX_INPUT_DIGITS {
-            buf.push(ch);
-        }
+        push_digit(buf, ch);
         true
     }
 
@@ -440,18 +452,7 @@ impl ClientUi {
         if slot.status.locks_request() {
             return None;
         }
-        let amount = self
-            .draft_amount
-            .remove(&idx)
-            .map(|s| s.parse::<i64>().unwrap_or(0))
-            .unwrap_or(slot.amount)
-            .max(0);
-        let batch = self
-            .draft_batch
-            .remove(&idx)
-            .map(|s| s.parse::<i64>().unwrap_or(1))
-            .unwrap_or(slot.batch)
-            .max(1);
+        let (amount, batch) = submit_values(slot, self.draft_amount.remove(&idx), self.draft_batch.remove(&idx));
         if self.focus.is_some_and(|(f_idx, _)| f_idx == idx) {
             self.focus = None;
         }
@@ -545,11 +546,35 @@ fn inside(at: [f32; 2], rect: [f32; 4]) -> bool {
     at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3]
 }
 
-fn row_rect(row: usize, local: [f32; 4]) -> [f32; 4] {
-    [local[0], ROW_START_Y + row as f32 * ROW_HEIGHT + local[1], local[2], local[3]]
+/// `at` relative to the top left of visible list row `row`.
+fn in_row(at: [f32; 2], row: usize) -> [f32; 2] {
+    [at[0], at[1] - ROW_START_Y - row as f32 * ROW_HEIGHT]
 }
 
-fn status_color(status: RequestStatus) -> u32 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowTarget {
+    Toggle,
+    Key,
+    Amount,
+    Batch,
+    Submit,
+    Status,
+}
+
+fn row_target(at: [f32; 2]) -> Option<RowTarget> {
+    [
+        (TOGGLE_RECT, RowTarget::Toggle),
+        (SLOT_RECT, RowTarget::Key),
+        (AMOUNT_RECT, RowTarget::Amount),
+        (BATCH_RECT, RowTarget::Batch),
+        (SUBMIT_RECT, RowTarget::Submit),
+        (STATUS_RECT, RowTarget::Status),
+    ]
+    .into_iter()
+    .find_map(|(rect, target)| inside(at, rect).then_some(target))
+}
+
+pub(crate) fn status_color(status: RequestStatus) -> u32 {
     match status.to_client() {
         RequestStatus::Idle => 0xFF4CAF50,
         RequestStatus::Missing => 0xFFE53935,
@@ -559,7 +584,7 @@ fn status_color(status: RequestStatus) -> u32 {
     }
 }
 
-fn status_keys(status: RequestStatus) -> (&'static str, &'static str, &'static str, &'static str) {
+pub(crate) fn status_keys(status: RequestStatus) -> (&'static str, &'static str, &'static str, &'static str) {
     match status.to_client() {
         RequestStatus::Idle | RequestStatus::Request | RequestStatus::Plan => (
             "tooltip.merequester.idle",
@@ -588,6 +613,75 @@ fn status_keys(status: RequestStatus) -> (&'static str, &'static str, &'static s
     }
 }
 
+/// One request row with its top left at `o`; `amount` and `batch` are the typed drafts.
+fn draw_request_row(
+    host: &dyn ClientHost,
+    d: &mut dyn DrawContext,
+    o: [f32; 2],
+    slot: &SyncSlot,
+    focus: Option<FocusField>,
+    amount: Option<&str>,
+    batch: Option<&str>,
+) {
+    let locked = slot.status.locks_request();
+    let place = |r: [f32; 4]| [o[0] + r[0], o[1] + r[1], r[2], r[3]];
+
+    let tog_v = if slot.enabled { 12.0 } else { 0.0 };
+    d.sprite("merequester:gui/state_box", [0.0, tog_v, 12.0, 12.0], place(TOGGLE_RECT), None);
+
+    let [kx, ky, ..] = place(SLOT_RECT);
+    d.fill([kx - 1.0, ky - 1.0, 18.0, 18.0], 0xFF37_3737);
+    d.fill([kx, ky, 16.0, 16.0], 0xFF8B_8B8B);
+    if let Some(ref key) = slot.key {
+        draw_key(host, d, key, [kx, ky], None);
+    }
+
+    let fields = [(AMOUNT_RECT, FocusField::Amount, amount, slot.amount), (BATCH_RECT, FocusField::Batch, batch, slot.batch)];
+    for (rect, field, draft, value) in fields {
+        let [x, y, w, h] = place(rect);
+        let focused = focus == Some(field);
+        d.fill([x, y, w, h], if focused { 0xFF28_2828 } else { 0xFF10_1010 });
+        let raw = draft.map_or_else(|| value.to_string(), str::to_owned);
+        let shown = if focused { format!("{raw}|") } else { raw };
+        let text = fit_text(d, &shown, w - 4.0);
+        d.text(&text, [x + 2.0, y + 3.0], if locked { TEXT_MUTED } else { TEXT_WHITE }, false);
+    }
+
+    d.sprite("merequester:gui/submit_button", [0.0, 0.0, 14.0, 14.0], place(SUBMIT_RECT), None);
+
+    let [x, y, w, h] = place(STATUS_RECT);
+    d.fill([x, y, w, h], 0xFF20_2020);
+    d.fill([x + 2.0, y + 2.0, w - 4.0, h - 4.0], status_color(slot.status));
+
+    if locked {
+        d.fill(place(LOCK_RECT), 0x5500_0000);
+    }
+}
+
+/// The tooltip of a request row at `at` (row-local); false when nothing there has one.
+fn request_row_tooltip(host: &dyn ClientHost, at: [f32; 2], slot: &SyncSlot, out: &mut Vec<String>) -> bool {
+    let target = row_target(at);
+    if target == Some(RowTarget::Status) {
+        let (tk, tf, dk, df) = status_keys(slot.status);
+        out.push(translate(host, tk, tf));
+        out.push(translate(host, dk, df));
+        return true;
+    }
+    if slot.status.locks_request() && inside(at, LOCK_RECT) {
+        out.push(translate(host, "tooltip.merequester.locked", "Request is locked while active"));
+        return true;
+    }
+    match target {
+        Some(RowTarget::Toggle) => out.push(translate(host, "tooltip.merequester.toggle", "Toggle Request")),
+        Some(RowTarget::Key) => out.extend(slot.key.as_ref().map(|key| key_name(host, key))),
+        Some(RowTarget::Amount) => out.push(translate(host, "tooltip.merequester.amount", "Amount to keep in stock")),
+        Some(RowTarget::Batch) => out.push(translate(host, "tooltip.merequester.batch", "Batch size per craft")),
+        Some(RowTarget::Submit) => out.push(translate(host, "tooltip.merequester.submit", "Submit changes")),
+        Some(RowTarget::Status) | None => return false,
+    }
+    true
+}
+
 fn draw_screen(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
     d.sprite("merequester:gui/requester", [0.0, 0.0, SCREEN_W, SCREEN_H], [o[0], o[1], SCREEN_W, SCREEN_H], None);
     d.fill([o[0] + LIST_BOX_RECT[0], o[1] + LIST_BOX_RECT[1], LIST_BOX_RECT[2], LIST_BOX_RECT[3]], 0xFFE0_E0E0);
@@ -605,45 +699,15 @@ fn draw_screen(host: &dyn ClientHost, d: &mut dyn DrawContext, o: [f32; 2]) {
         let Some(slot) = slots.get(idx) else {
             break;
         };
-        let locked = slot.status.locks_request();
-
-        let tog = row_rect(row, TOGGLE_RECT);
-        let tog_v = if slot.enabled { 12.0 } else { 0.0 };
-        d.sprite("merequester:gui/state_box", [0.0, tog_v, 12.0, 12.0], [o[0] + tog[0], o[1] + tog[1], tog[2], tog[3]], None);
-
-        let key_r = row_rect(row, SLOT_RECT);
-        d.fill([o[0] + key_r[0] - 1.0, o[1] + key_r[1] - 1.0, 18.0, 18.0], 0xFF37_3737);
-        d.fill([o[0] + key_r[0], o[1] + key_r[1], 16.0, 16.0], 0xFF8B_8B8B);
-        if let Some(ref key) = slot.key {
-            draw_key(host, d, key, [o[0] + key_r[0], o[1] + key_r[1]], None);
-        }
-
-        let amt_r = row_rect(row, AMOUNT_RECT);
-        let amt_focused = focus == Some((idx, FocusField::Amount));
-        d.fill([o[0] + amt_r[0], o[1] + amt_r[1], amt_r[2], amt_r[3]], if amt_focused { 0xFF28_2828 } else { 0xFF10_1010 });
-        let amt_raw = draft_amount.get(&idx).cloned().unwrap_or_else(|| slot.amount.to_string());
-        let amt_display = if amt_focused { format!("{amt_raw}|") } else { amt_raw };
-        let amt_txt = fit_text(d, &amt_display, amt_r[2] - 4.0);
-        d.text(&amt_txt, [o[0] + amt_r[0] + 2.0, o[1] + amt_r[1] + 3.0], if locked { TEXT_MUTED } else { TEXT_WHITE }, false);
-
-        let bat_r = row_rect(row, BATCH_RECT);
-        let bat_focused = focus == Some((idx, FocusField::Batch));
-        d.fill([o[0] + bat_r[0], o[1] + bat_r[1], bat_r[2], bat_r[3]], if bat_focused { 0xFF28_2828 } else { 0xFF10_1010 });
-        let bat_raw = draft_batch.get(&idx).cloned().unwrap_or_else(|| slot.batch.to_string());
-        let bat_display = if bat_focused { format!("{bat_raw}|") } else { bat_raw };
-        let bat_txt = fit_text(d, &bat_display, bat_r[2] - 4.0);
-        d.text(&bat_txt, [o[0] + bat_r[0] + 2.0, o[1] + bat_r[1] + 3.0], if locked { TEXT_MUTED } else { TEXT_WHITE }, false);
-
-        let sub_r = row_rect(row, SUBMIT_RECT);
-        d.sprite("merequester:gui/submit_button", [0.0, 0.0, 14.0, 14.0], [o[0] + sub_r[0], o[1] + sub_r[1], sub_r[2], sub_r[3]], None);
-
-        let st_r = row_rect(row, STATUS_RECT);
-        d.fill([o[0] + st_r[0], o[1] + st_r[1], st_r[2], st_r[3]], 0xFF20_2020);
-        d.fill([o[0] + st_r[0] + 2.0, o[1] + st_r[1] + 2.0, st_r[2] - 4.0, st_r[3] - 4.0], status_color(slot.status));
-
-        if locked {
-            d.fill([o[0] + 8.0, o[1] + ROW_START_Y + row as f32 * ROW_HEIGHT, 138.0, ROW_HEIGHT], 0x5500_0000);
-        }
+        draw_request_row(
+            host,
+            d,
+            [o[0], o[1] + ROW_START_Y + row as f32 * ROW_HEIGHT],
+            slot,
+            focus.filter(|(f_idx, _)| *f_idx == idx).map(|(_, field)| field),
+            draft_amount.get(&idx).map(String::as_str),
+            draft_batch.get(&idx).map(String::as_str),
+        );
     }
 
     if slots.len() > VISIBLE_ROWS {
@@ -672,54 +736,27 @@ fn click_screen(_host: &dyn ClientHost, at: [f32; 2], right: bool) -> Option<i32
         let Some(slot) = slots.get(idx) else {
             break;
         };
-        let locked = slot.status.locks_request();
-
-        if inside(at, row_rect(row, TOGGLE_RECT)) {
-            if locked {
-                return Some(CLIENT_ONLY);
-            }
-            with_client(|ui| ui.pending_submits.push(encode_toggle(idx)));
+        let Some(target) = row_target(in_row(at, row)).filter(|t| *t != RowTarget::Status) else {
+            continue;
+        };
+        if slot.status.locks_request() {
             return Some(CLIENT_ONLY);
         }
-
-        if inside(at, row_rect(row, SLOT_RECT)) {
-            if locked {
-                return Some(CLIENT_ONLY);
+        match target {
+            RowTarget::Toggle => with_client(|ui| ui.pending_submits.push(encode_toggle(idx))),
+            RowTarget::Key => {
+                return encode_button(if right { ButtonAction::ClearKey(idx) } else { ButtonAction::SetKey(idx) });
             }
-            return if right {
-                encode_button(ButtonAction::ClearKey(idx))
-            } else {
-                encode_button(ButtonAction::SetKey(idx))
-            };
-        }
-
-        if inside(at, row_rect(row, AMOUNT_RECT)) {
-            if locked {
-                return Some(CLIENT_ONLY);
-            }
-            with_client(|ui| ui.focus_field(idx, FocusField::Amount, right));
-            return Some(CLIENT_ONLY);
-        }
-
-        if inside(at, row_rect(row, BATCH_RECT)) {
-            if locked {
-                return Some(CLIENT_ONLY);
-            }
-            with_client(|ui| ui.focus_field(idx, FocusField::Batch, right));
-            return Some(CLIENT_ONLY);
-        }
-
-        if inside(at, row_rect(row, SUBMIT_RECT)) {
-            if locked {
-                return Some(CLIENT_ONLY);
-            }
-            with_client(|ui| {
+            RowTarget::Amount => with_client(|ui| ui.focus_field(idx, FocusField::Amount, right)),
+            RowTarget::Batch => with_client(|ui| ui.focus_field(idx, FocusField::Batch, right)),
+            RowTarget::Submit => with_client(|ui| {
                 if let Some(msg) = ui.take_submit_payload(idx) {
                     ui.pending_submits.push(msg);
                 }
-            });
-            return Some(CLIENT_ONLY);
+            }),
+            RowTarget::Status => {}
         }
+        return Some(CLIENT_ONLY);
     }
 
     with_client(|ui| ui.focus = None);
@@ -733,38 +770,7 @@ fn tooltip_lines(host: &dyn ClientHost, at: [f32; 2], out: &mut Vec<String>) {
         let Some(slot) = slots.get(idx) else {
             break;
         };
-        let locked = slot.status.locks_request();
-
-        if inside(at, row_rect(row, STATUS_RECT)) {
-            let (tk, tf, dk, df) = status_keys(slot.status);
-            out.push(translate(host, tk, tf));
-            out.push(translate(host, dk, df));
-            return;
-        }
-        if locked && inside(at, [8.0, ROW_START_Y + row as f32 * ROW_HEIGHT, 138.0, ROW_HEIGHT]) {
-            out.push(translate(host, "tooltip.merequester.locked", "Request is locked while active"));
-            return;
-        }
-        if inside(at, row_rect(row, TOGGLE_RECT)) {
-            out.push(translate(host, "tooltip.merequester.toggle", "Toggle Request"));
-            return;
-        }
-        if inside(at, row_rect(row, SLOT_RECT)) {
-            if let Some(ref key) = slot.key {
-                out.push(key_name(host, key));
-            }
-            return;
-        }
-        if inside(at, row_rect(row, AMOUNT_RECT)) {
-            out.push(translate(host, "tooltip.merequester.amount", "Amount to keep in stock"));
-            return;
-        }
-        if inside(at, row_rect(row, BATCH_RECT)) {
-            out.push(translate(host, "tooltip.merequester.batch", "Batch size per craft"));
-            return;
-        }
-        if inside(at, row_rect(row, SUBMIT_RECT)) {
-            out.push(translate(host, "tooltip.merequester.submit", "Submit changes"));
+        if request_row_tooltip(host, in_row(at, row), slot, out) {
             return;
         }
     }
@@ -853,10 +859,10 @@ mod tests {
     #[test]
     fn replaced_window_keeps_the_new_session_and_stop_forgets() {
         let session = |window, prev_window| Session { dimension: "minecraft:overworld".into(), pos: [0, 0, 0], window, prev_window };
-        assert!(!removes_session(&session(None, Some(3)), 3));
-        assert!(removes_session(&session(None, None), 3));
-        assert!(removes_session(&session(Some(4), Some(3)), 4));
-        assert!(!removes_session(&session(Some(4), Some(3)), 3));
+        assert!(!removes_session(None, Some(3), 3));
+        assert!(removes_session(None, None, 3));
+        assert!(removes_session(Some(4), Some(3), 4));
+        assert!(!removes_session(Some(4), Some(3), 3));
         with_sessions(|s| s.insert(0x5604, session(Some(1), None)));
         with_client(|ui| ui.scroll = 2);
         forget_all();
