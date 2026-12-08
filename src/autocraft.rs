@@ -34,6 +34,7 @@ pub(crate) const NET_CRAFT: &str = "ae2:craft";
 pub(crate) const NET_PLAN: &str = "ae2:plan";
 /// Server to client: the open crafting CPU's status.
 pub(crate) const NET_CPU: &str = "ae2:cpu";
+const SAVED_CPU: &str = "ae2:cpu";
 /// Server to client: the open pattern encoding terminal's mode, cells and result.
 pub(crate) const NET_ENC: &str = "ae2:enc";
 
@@ -1100,6 +1101,8 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
         keys.into_iter().filter_map(|k| Some((k, s.cpus.remove(&(dim, k))?))).collect()
     });
     for (key, c) in gone {
+        // What it holds goes back below, so the copy saved on its block must not be restored when the cluster re-forms.
+        forget_saved_cpu(host, level, key);
         let mut held = KeyCounter::new();
         c.cpu.all_items(&mut held);
         let held: Vec<(AeKey, i64)> = held.iter().map(|(k, _)| (k.clone(), c.cpu.stored(k))).filter(|(_, n)| *n > 0).collect();
@@ -1112,6 +1115,14 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
             };
             spill(host, (dim, key), &k, n - stored);
         }
+    }
+}
+
+/// Removes the CPU saved on a torn-down cluster's key block; a broken or unloaded block has nothing to remove.
+fn forget_saved_cpu(host: &mut dyn ServerHost, level: LevelRef, key: Pos) {
+    let mut nbt = be_nbt(&*host, level, key);
+    if nbt.remove(&java(SAVED_CPU)).is_some() {
+        crate::bus::set_nbt_at(host, level, key, nbt);
     }
 }
 
@@ -2447,22 +2458,22 @@ pub(crate) fn crafting_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fi
     });
     match save {
         Some(Some(text)) => {
-            let old = match fields.nbt.get(&java("ae2:cpu")) {
+            let old = match fields.nbt.get(&java(SAVED_CPU)) {
                 Some(Tag::String(t)) => t.to_string_lossy(),
                 _ => String::new(),
             };
             if text != old {
                 if text.is_empty() {
-                    fields.nbt.remove(&java("ae2:cpu"));
+                    fields.nbt.remove(&java(SAVED_CPU));
                 } else {
-                    fields.nbt.insert(java("ae2:cpu"), Tag::String(java(&text)));
+                    fields.nbt.insert(java(SAVED_CPU), Tag::String(java(&text)));
                 }
             }
         }
         Some(None) => {}
         None => {
             let _ = tick;
-            if let Some(Tag::String(t)) = fields.nbt.get(&java("ae2:cpu"))
+            if let Some(Tag::String(t)) = fields.nbt.get(&java(SAVED_CPU))
             {
                 let t = t.to_string_lossy();
                 with_state(|s| s.pending.insert((dim, pos), t));
