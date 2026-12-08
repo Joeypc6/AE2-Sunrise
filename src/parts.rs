@@ -552,7 +552,7 @@ fn io_bus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, pos: Po
     let face = dir_of(neg(f));
     // AE2's own blocks are no containers to a bus, but the interface (and a tunnel, and its machines).
     let tb = crate::net::block_id(&*host, level, target);
-    if tb.starts_with("ae2:") && kind(&tb) != Some(Kind::Interface) && !is_p2p(&tb) && !crate::autocraft::is_provider(&tb) && crate::net::is_device(&tb) && !matches!(tb.as_str(), "ae2:inscriber" | "ae2:charger" | "ae2:molecular_assembler") {
+    if tb.starts_with("ae2:") && kind(&tb) != Some(Kind::Interface) && !is_p2p(&tb) && !crate::autocraft::is_provider(&tb) && crate::net::is_device(&tb) && !matches!(crate::api::hosts::base_of(&tb), "ae2:inscriber" | "ae2:charger" | "ae2:molecular_assembler") {
         return;
     }
     let filter = bus_filter(&*host, block, fields);

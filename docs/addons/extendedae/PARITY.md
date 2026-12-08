@@ -2,21 +2,23 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 30%** (25 of 82 rows are Same).
+**Parity: 41%** (35 of 85 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 25 |
-| deliberate difference | 7 |
+| Same | 35 |
+| deliberate difference | 10 |
 | engine-blocked | 6 |
-| missing | 34 |
+| missing | 24 |
 | untested | 10 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
 
-Evidence: Slice 3a (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3`, `int/eae3` `38ca363`, `RELEASED = &["merequester", "extendedae", "advanced_ae"]` already on `main`) ran `RESULT pass=276 fail=1 skip=3` for the whole suite: all 138 Slice 3a checks passed (tag/mod/precise storage buses, tag/mod/precise/threshold export buses, threshold level emitter, active formation plane, and their state across `kit_relaunch`). The 1 fail is the Slice 2 check "after the restart the network still supplies cobblestone" (`me_count` 0 after `kit_relaunch`), the same failure Slice 2 recorded below; the 3 skips are the Slice 2 and Slice 3a recipe rows and the emitter's redstone output (a lamp beside any cable bus level emitter, `ae2:energy_level_emitter` included, never lit in the kit, so the emitter's output was read from its saved `emit_on`). Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
+Evidence: Slice 3b (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3B`, `int/eae3b` `01f304a`) ran `RESULT pass=265 fail=2 skip=3`; all Slice 3b checks passed, the 2 fails are older Slice 1/2 checks (the highlight's red box, and `me_count` returning 0 right after `kit_relaunch`, as in the Slice 2 run). Slice 3a (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3`, `int/eae3` `38ca363`) ran `RESULT pass=276 fail=1 skip=3`: all 138 Slice 3a checks passed. Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2`. Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
+
+**RELEASED** (Same, in-game verified, Slice 3b): `ex_drive`, `drive_upgrade`, `ex_io_port`, `ex_molecular_assembler`, `ex_inscriber`, `ex_charger`, `crystal_fixer`, `caner`, `circuit_cutter`, `ingredient_buffer`. Their recipes are untested (`sunrise-ctl` has no crafting command).
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows say what differs or what is needed, with a link to the Sunrise issue where there is one.
 
@@ -26,15 +28,15 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 |---|---|---|
 | ME Extended Pattern Provider (`extendedae:ex_pattern_provider`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
 | ME Extended Interface (`extendedae:ex_interface`) | Same | Slice 1 — verified in-game (`eae1-ingame` 67/0/3) |
-| ME Extended Drive (`extendedae:ex_drive`) | missing | Slice 3b |
-| Extended Molecular Assembler (`extendedae:ex_molecular_assembler`) | missing | Slice 3b |
-| Extended Inscriber (`extendedae:ex_inscriber`) | missing | Slice 3b |
-| Extended Charger (`extendedae:ex_charger`) | missing | Slice 3b |
-| Extended IO Port (`extendedae:ex_io_port`) | missing | Slice 3b |
-| Crystal Fixer (`extendedae:crystal_fixer`) | missing | Slice 3b |
-| Caner (`extendedae:caner`) | missing | Slice 3b |
-| Circuit Cutter (`extendedae:circuit_cutter`) | missing | Slice 3b |
-| ME Ingredient Buffer (`extendedae:ingredient_buffer`) | missing | Slice 3b |
+| ME Extended Drive (`extendedae:ex_drive`) | Same | Slice 3b — 20 cell slots, own menu and priority tab, cells in 0 and 19, back-face cell pixels, hopper insert and persistence verified in-game (`eae3b-ingame` 265/2/3) |
+| Extended Molecular Assembler (`extendedae:ex_molecular_assembler`) | Same | Slice 3b — own paged screen, 8 stick crafts done in 10 ticks against AE2's assembler 23 (parallel jobs show on two pages after one tick), 5 speed cards and persistence verified in-game (`eae3b-ingame` 265/2/3) |
+| Extended Inscriber (`extendedae:ex_inscriber`) | Same | Slice 3b — four jobs in parallel (all four printed processors within ~120 ticks), separate sides hopper rules, stack size 1/64, auto-export, own screen and persistence verified in-game (`eae3b-ingame` 265/2/3) |
+| Extended Charger (`extendedae:ex_charger`) | Same | Slice 3b — four items by use, all charged, empty-hand eject, crank adds 160 AE a turn on a side and not on the front, persistence verified in-game (`eae3b-ingame` 265/2/3) |
+| Extended IO Port (`extendedae:ex_io_port`) | Same | Slice 3b — 17 slots, five speed cards and a redstone card by clicks, 2,000,000 cobblestone moved in about one tick (none moved fast with no cards), tick time P99 3.6 ms (F-23) verified in-game (`eae3b-ingame` 265/2/3) |
+| Crystal Fixer (`extendedae:crystal_fixer`) | Same | Slice 3b — plain crystal refused, charged accepted by use and taken back with an empty hand, quartz block to damaged to chipped to flawed and then stops, flawless untouched verified in-game (`eae3b-ingame` 265/2/3) |
+| Caner (`extendedae:caner`) | Same | Slice 3b — FILL and EMPTY of a bucket through a pattern push (2000 mB moved each way), own screen and persisted mode verified in-game (`eae3b-ingame` 265/2/3) |
+| Circuit Cutter (`extendedae:circuit_cutter`) | Same | Slice 3b — gold block and 100 mB water make 9 printed logic processors, auto-export skips a cutter neighbour, own screen ("Circuit Slicer") and persistence verified in-game (`eae3b-ingame` 265/2/3). `cutter/silicon` waits for Slice 3e's silicon block (F-19) |
+| ME Ingredient Buffer (`extendedae:ingredient_buffer`) | Same | Slice 3b — a provider pushes iron and lava into separate slots, breaking drops the iron and not the lava, slots persist verified in-game (`eae3b-ingame` 265/2/3) |
 | Assembler Matrix Frame (`extendedae:assembler_matrix_frame`) | missing | Slice 3c |
 | Assembler Matrix Wall (`extendedae:assembler_matrix_wall`) | missing | Slice 3c |
 | Assembler Matrix Glass (`extendedae:assembler_matrix_glass`) | missing | Slice 3c |
@@ -72,7 +74,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Threshold Export Bus (`extendedae:threshold_export_bus`) | Same | Slice 3a — oak log ×32: GREATER exports until 31 remain, LOWER exports nothing above 32 and exports at 30 (`eae3-ingame` 276/1/3); config amount and mode survive `kit_relaunch` |
 | ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | Same | Slice 3a — upper 40 / lower 20 on iron: hysteresis (64 on, 30 on, 19 off, 30 off, 40 on) and the flipped emit mode (inverted) verified through the saved `emit_on`; `x:upperValue`, `x:lowerValue` and the mode survive `kit_relaunch` (`eae3-ingame` 276/1/3). The redstone output itself is not observed (see the evidence note), and the hysteresis memory does not survive a restart: the emitter answers off while its network is inactive (`emit_decision`), so after boot it starts again from the count alone |
 | ME Active Formation Plane (`extendedae:active_formation_plane`) | Same | Slice 3a — place mode puts a cobblestone block in front and takes 1 from the network; drop mode with 1 speed card drops cobblestone in eights; with an inverter card it places an oak log instead of the configured cobblestone (`eae3-ingame` 276/1/3); config survives `kit_relaunch` |
-| Drive Upgrade (`extendedae:drive_upgrade`) | missing | Slice 3b |
+| Drive Upgrade (`extendedae:drive_upgrade`) | Same | Slice 3b — sneak-use turns an `ae2:drive` into an ex drive keeping cells 0 and 9, one item used in survival, unsneaked use opens the drive verified in-game (`eae3b-ingame` 265/2/3) |
 | ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
 | ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |
 | ME Packing Tape (`extendedae:me_packing_tape`) | missing | Slice 3d |
@@ -127,12 +129,20 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Own screen title ("ME Extended Import/Export Bus") | engine-blocked | The buses open AE2's `ae2:io_bus` screen, whose title follows the base kind |
 | Recipes `ebus_in` / `ebus_out`: bus + 2 speed cards + calculation processor | untested | Slice 1 |
 
+## Extended machines and storage
+
+| Feature | Status | Notes |
+|---|---|---|
+| Extended Molecular Assembler: where a finished craft goes and how it looks | deliberate difference | Slice 3b (F-21). Upstream's threads push outputs to neighbours and play their own animation; as with AE2's assembler here, the crafting CPU is credited directly |
+| Extended Molecular Assembler and Extended Inscriber job pages | deliberate difference | Slice 3b (F-25). Upstream syncs the page through the menu; Sunrise keeps it per screen on the client |
+| ME Ingredient Buffer item access | deliberate difference | Slice 3b (F-22). Upstream exposes no item handler; Sunrise adds one so pattern providers can push items, which also lets hoppers in |
+
 ## Integration
 
 | Feature | Status | Notes |
 |---|---|---|
 | Ids under the `extendedae` namespace instead of upstream's `expatternprovider` | deliberate difference | `sunrise-mod.toml` `namespaces`; paths are upstream's |
-| Ex blocks dismantled by a sneaking wrench, and placement orientation and owner set | engine-blocked | `src/wrench.rs:191`, `:437` (finding F-2) |
+| Ex blocks dismantled by a sneaking wrench, and owner set | engine-blocked | `src/wrench.rs:191`, `:437` (finding F-2) |
 | Part↔block conversion recipes (`epp_part`, `epp_alt`, `ei_part`, `ei_alt`) | engine-blocked | They wait for the D-1 parts |
 | Creative tab "Extended AE2" | untested | Slice 1 |
 | Saved state (patterns, config, cards) kept across save and reload | untested | Slice 1 |

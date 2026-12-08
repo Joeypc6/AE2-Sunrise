@@ -416,7 +416,7 @@ impl MenuPart for Menus {
 
 /// The blocks whose use opens their screen (each Java block's onActivated or use opening its menu).
 pub(crate) fn has_screen(block: &str) -> bool {
-    MENU_BLOCKS.contains(&block)
+    MENU_BLOCKS.contains(&crate::api::hosts::base_of(block))
         || crate::parts::has_screen(block)
         || crate::autocraft::has_screen(block)
         || crate::generators::has_screen(block)
@@ -719,7 +719,7 @@ pub(crate) fn run_device(host: &mut dyn ServerHost, pos: Pos, block: &str, field
         if crate::net::is_crafting(block) {
             { let _s = crate::perf::sub("autocraft::crafting_tick"); crate::autocraft::crafting_tick(host, pos, block, fields); }
         }
-        if block == "ae2:molecular_assembler" {
+        if crate::api::hosts::base_of(block) == "ae2:molecular_assembler" {
             { let _s = crate::perf::sub("autocraft::assembler_tick"); crate::autocraft::assembler_tick(host, pos, fields); }
         }
         if block == "ae2:charger" {
@@ -809,7 +809,26 @@ fn drive_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
         _ => {}
     }
     draw.rotate_about([0.0, 0.0, 1.0], -90.0 * spin, c);
-    for (slot, look) in cells.iter().enumerate().take(10) {
+    drive_cells(draw, cells, crate::api::hosts::drive_slots(event.block) as usize);
+    draw.pop();
+}
+
+/// Cells 0..10 on the drive's front; a larger drive's cells 10.. on its back, the same two columns of five seen from there.
+fn drive_cells(draw: &mut dyn BlockEntityDrawContext, cells: &[Tag], slots: usize) {
+    const FACE: usize = 10;
+    let cells = &cells[..cells.len().min(slots)];
+    drive_face(draw, cells.iter().take(FACE));
+    if cells.len() > FACE {
+        draw.push();
+        draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.5, 0.5, 0.5]);
+        drive_face(draw, cells.iter().skip(FACE));
+        draw.pop();
+    }
+}
+
+/// One face's cells (at most ten), each in a hole with its status light.
+fn drive_face<'a>(draw: &mut dyn BlockEntityDrawContext, cells: impl Iterator<Item = &'a Tag>) {
+    for (slot, look) in cells.enumerate().take(10) {
         let Tag::String(look) = look else { continue };
         let look = look.to_string_lossy();
         let Some((sprite, state)) = crate::cells::look_sprite(&look) else { continue };
@@ -831,7 +850,6 @@ fn drive_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
             draw.cube([lx, y1 - 1.5, -0.3], [lx + 1.0, y1 - 0.5, -0.2], [None, None, face([5.0, 2.0, 6.0, 3.0]), None, None, None], 0xFF00_0000 | light);
         }
     }
-    draw.pop();
 }
 
 /// A ticking entity's saved compound, item slots and menu data, read from its view.
@@ -1032,7 +1050,7 @@ impl BlockEntityPart for Device {
         if crate::effects::submit(host, event) {
             return;
         }
-        if event.block == "ae2:drive" {
+        if crate::api::hosts::base_of(event.block) == "ae2:drive" {
             drive_submit(host, event);
         }
         // [tools] Paint splotches.
@@ -1067,7 +1085,7 @@ impl BlockEntityPart for Device {
     /// drive's slots. An advanced provider's return slots (block or part) follow its Filtered Import.
     fn can_place_item(&self, event: &mut CanPlaceItemEvent<'_>) -> Option<bool> {
         match event.entity.id() {
-            "ae2:drive" => Some(crate::cells::is_cell_item(crate::cells::sid(event.stack))),
+            id if crate::api::hosts::base_of(id) == "ae2:drive" => Some(crate::cells::is_cell_item(crate::cells::sid(event.stack))),
             id if crate::bus::is_cell_block(id) => crate::bus::return_admits(event.entity, event.slot, event.stack),
             _ => {
                 let block = crate::api::hosts::advanced_block(event.state.block())?;
@@ -1168,8 +1186,8 @@ fn block_quick_move(host: &mut dyn ServerHost, pos: Pos, container_slots: usize,
     // first slot that takes it), when this hook is asked (a LAN guest's click on main), one cell per slot.
     if slot >= container_slots && crate::cells::is_cell_item(crate::cells::sid(&stack)) {
         let block = here(&*host).map(|l| crate::net::block_id(&*host, l, pos)).unwrap_or_default();
-        let cell_slots = match block.as_str() {
-            "ae2:drive" => 10,
+        let cell_slots = match crate::api::hosts::base_of(&block) {
+            "ae2:drive" => crate::api::hosts::drive_slots(&block) as usize,
             "ae2:chest" if !entity.items.is_empty() => 1,
             _ => 0,
         };
@@ -1369,6 +1387,19 @@ mod tests {
     }
 
     #[test]
+    fn block_host_variants_open_a_screen() {
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        for (id, kind) in [
+            ("test_screen:ex_drive", HostKind::Drive { slots: 20 }),
+            ("test_screen:ex_io_port", HostKind::IoPort { card_slots: 5, budget: [1; 6] }),
+            ("test_screen:ex_assembler", HostKind::MolecularAssembler { threads: 8, speed: 2 }),
+        ] {
+            let _ = record_host(HostSpec::new(id, kind).with_menu(id));
+            assert!(has_screen(id), "{id} opens a screen");
+        }
+    }
+
+    #[test]
     fn swap_block_remaps_tail_slots_for_extended_hosts() {
         use super::remap_slot;
         use crate::api::hosts::{HostKind, HostSpec, record_host};
@@ -1384,5 +1415,66 @@ mod tests {
         assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 3), Some(3));
         assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 9), Some(36));
         assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 17), Some(44));
+    }
+}
+
+#[cfg(test)]
+mod drive_render_tests {
+    use super::{drive_cells, java};
+    use mod_api::*;
+
+    #[derive(Default)]
+    struct Rec(Vec<String>);
+
+    impl BlockEntityDrawContext for Rec {
+        fn push(&mut self) {
+            self.0.push("push".into());
+        }
+        fn pop(&mut self) {
+            self.0.push("pop".into());
+        }
+        fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, pivot: [f32; 3]) {
+            self.0.push(format!("rotate {axis:?} {degrees} {pivot:?}"));
+        }
+        fn cube(&mut self, from: [f32; 3], to: [f32; 3], _faces: [Option<CubeFace<'_>>; 6], _tint: u32) -> bool {
+            self.0.push(format!("cube {from:?} {to:?}"));
+            true
+        }
+    }
+
+    fn looks(n: usize) -> Vec<Tag> {
+        (0..n).map(|_| Tag::String(java("1k_item_cell:0"))).collect()
+    }
+
+    fn drawn(n: usize, slots: usize) -> Vec<String> {
+        let mut rec = Rec::default();
+        drive_cells(&mut rec, &looks(n), slots);
+        rec.0
+    }
+
+    #[test]
+    fn a_ten_slot_drive_draws_its_front_only() {
+        let ops = drawn(10, 10);
+        assert_eq!(ops.len(), 10);
+        assert!(ops.iter().all(|o| o.starts_with("cube")));
+        // A longer cells list than the drive's slots never reaches a back face.
+        assert_eq!(drawn(20, 10), ops);
+    }
+
+    #[test]
+    fn a_twenty_slot_drive_draws_cells_ten_to_nineteen_on_the_back_turned_half_about_y() {
+        let ops = drawn(20, 20);
+        let front = drawn(10, 10);
+        assert_eq!(ops.len(), 10 + 3 + 10);
+        assert_eq!(ops[..10], front[..]);
+        assert_eq!(ops[10], "push");
+        assert_eq!(ops[11], "rotate [0.0, 1.0, 0.0] 180 [0.5, 0.5, 0.5]");
+        assert_eq!(ops[12..22], front[..]);
+        assert_eq!(ops[22], "pop");
+    }
+
+    #[test]
+    fn a_half_full_twenty_slot_cells_list_draws_no_back_face() {
+        assert_eq!(drawn(10, 20), drawn(10, 10));
     }
 }

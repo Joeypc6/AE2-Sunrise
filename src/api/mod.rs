@@ -190,6 +190,8 @@ pub mod hosts;
 pub mod menu;
 /// World fluid models (RegisterFluidModelsEvent).
 pub mod fluids;
+/// Read-only views of AE2's inscriber and charger rules (API 1.4).
+pub mod machines;
 
 pub use crate::core::{Actionable, AeKey, AmountFormat, FuzzyMode, GenericStack, KeyType};
 

@@ -397,6 +397,50 @@ Additions for ExtendedAE's specialized buses (`docs/addons/extendedae/slices/eae
   `eae3-core-bus`, `eae3-core-plane` and `eae3-core-screens` wire them in; until then the three stubs
   `planes::active_plane_tick`, `part_screens::client_setting` and `craft_screens::screen_data` answer AE2's value.
 
+## 12. Amendment eae3b (API 1.4)
+
+Additions for ExtendedAE's extended machines (`docs/addons/extendedae/slices/eae3b.md` §4). `API_VERSION` is `(1, 4)`.
+With nothing registered AE2 behaves as before: every hook answers AE2's current value (a drive has 10 slots, an IO port
+3 cards and 256 to 2,048 items a tick, the assembler one job at AE2's pace, the crank fills to 1,600).
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `HostKind::Drive { slots }` | `appeng.blockentity.storage.DriveBlockEntity` (`getCellCount`) |
+| `hosts` | `HostKind::IoPort { card_slots, budget }` | `appeng.blockentity.storage.IOPortBlockEntity` (`Upgrades.add`, `tickingRequest`) |
+| `hosts` | `HostKind::MolecularAssembler { threads, speed }` | `appeng.blockentity.crafting.MolecularAssemblerBlockEntity` |
+| `hosts` | `CraftingMachine`, `PushedPattern`, `register_crafting_machine` | `appeng.api.crafting.ICraftingMachine` (`acceptsPlans`, `pushPattern`) |
+| `hosts` | `register_crank_target` | `appeng.api.implementations.blockentities.ICrankable` |
+| `machines` | `inscriber_recipe`, `inscriber_accepts`, `inscriber_speed`, `InscriberSlot`, `InscriberResult` | `appeng.recipes.handlers.InscriberRecipes`, `InscriberBlockEntity` (`BaseFilter.allowInsert`, speed factor) |
+| `machines` | `charger_result`, `item_charge`, `set_item_charge`, `charger_charge_rate` | `appeng.blockentity.misc.ChargerRecipes`, `appeng.api.implementations.items.IAEItemPowerStorage`, `AEConfig.chargerChargeRate` |
+| `menu` | `IO_PORT_DIRECTION`, `IO_PORT_FULLNESS`, `IO_PORT_REDSTONE` | `appeng.client.gui.implementations.IOPortScreen` toolbar buttons |
+| `menu` | `AssemblerJobView`, `client_assembler_jobs` | `appeng.client.gui.implementations.MolecularAssemblerScreen` |
+
+- The three new kinds are blocks, take no part form, and have AE2 bases `ae2:drive`, `ae2:io_port` and
+  `ae2:molecular_assembler` (also their base menus). `host_slots` still answers only providers and interfaces.
+- Validation, by `register_host`: a `Drive` has 10 or 20 slots (a multiple of 10 in `10..=20`); an `IoPort` has
+  `card_slots` in `1..=5` and a `budget` that is positive and never falls; a `MolecularAssembler` has `threads` in
+  `1..=8` and `speed` at least 1. Any value other than AE2's (10 slots; 3 cards and `[256, 512, 1024, 2048, 2048,
+  2048]`; 1 thread at speed 1) needs `with_menu`, as a provider with other than 9 slots does.
+- An `IoPort`'s `budget` is the items a tick by acceleration cards installed, 0 to 5. A `MolecularAssembler` at `speed` s
+  progresses `s` times AE2's per-tick bonus and pays `s` times its AE (AE2's tables fall out at speed 1).
+- `register_crafting_machine(block, machine)` makes an addon block entity a target a pattern provider beside it pushes a
+  processing pattern into as a whole (`accepts`, then `push` with the side facing the provider), instead of inserting
+  the inputs through capabilities. It refuses an empty or `ae2:` id and a second, different machine; the same machine
+  again is Ok.
+- `register_crank_target(block, max)` lets a crank turn the block from any side but its front (its `facing`
+  property), adding AE to `internalCurrentPower` up to `max`. It refuses an empty or `ae2:` id, a `max` that is not
+  finite and positive, and a second, different `max`.
+- `machines` is read only. `inscriber_recipe(host, top, middle, bottom)` is AE2's recipe match for the three slots
+  (the presses go either way up; a Name Press names the middle item) and its `press` flag says both presses are used
+  up. `inscriber_accepts` is the slot filter, with `held` in the order top, middle, bottom. `item_charge` answers
+  stored AE, capacity and charge rate a tick for a chargeable stack; `set_item_charge` clamps to the capacity.
+- `client_assembler_jobs` lists the open variant's threads by index (`None`: idle), each with its pattern, its filled
+  grid cells and its progress in percent. Client side.
+- In-fork only (`pub(crate)`): `hosts::{drive_slots, io_port_spec, assembler_spec, crafting_machine, crank_max}`, which
+  AE2's code calls. The seam lane rebases the drive, comparator, priority, wrench, toolbox, effects, crank and screen
+  sites on `base_of`; `eae3b-core-drive`, `eae3b-core-io-port` and `eae3b-core-assembler` do the machines' own logic,
+  and until then `io_port_spec`, `assembler_spec` and `crafting_machine` are not read.
+
 ## 13. Amendment aae3 (API 1.4)
 
 Additions for AdvancedAE's pattern providers and directional processing pattern

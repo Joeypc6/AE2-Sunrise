@@ -980,3 +980,465 @@ skip "slice 3a: the nine recipes (tag/mod storage and export buses, threshold le
 
 section "extendedae: slice 3a emitter redstone output"
 skip "slice 3a: a redstone lamp beside a cable bus level emitter never lit in this kit (ae2:level_emitter and ae2:energy_level_emitter parts included), so the emitter's output is read from its saved emit_on"
+
+# N: cell N's look string of the ex drive at EX_DRIVE.
+eae_cell_look_at(){ ae2say data get block $EX_DRIVE | python3 -c 'import re, sys; m = re.search(r"cells: \[([^\]]*)\]", sys.stdin.read()); print([s.strip().strip("\"") for s in m.group(1).split(",")][int(sys.argv[1])])' "$1"; }
+# X Y Z: how many charged certus quartz crystals the container holds.
+eae_charged(){ c container "$@" | python3 -c 'import json, sys; print(sum(s["count"] for s in json.load(sys.stdin).get("slots", []) if s and s["item"] == "ae2:charged_certus_quartz_crystal"))'; }
+# X Y Z: how many cell looks the drive's block data lists.
+eae_looks(){ ae2say data get block "$@" | python3 -c 'import re, sys; m = re.search(r"cells: \[([^\]]*)\]", sys.stdin.read()); print(len(m.group(1).split(",")))'; }
+# KEY: how much of a cell key (`minecraft:stick|0|0|`, `~minecraft:water|0|0|`) the cells of the ex drive at EX_DRIVE hold, after a save.
+eae_stored(){
+  c save >/dev/null; w 5
+  ae2say data get block $EX_DRIVE | python3 -c '
+import re, sys
+text, key, total = sys.stdin.read(), sys.argv[1], 0
+for a, k in re.findall(r"\"ae2:cell\": \{a: \[L; ([^\]]*)\], k: \[([^\]]*)\]\}", text):
+    for kk, aa in zip([x.strip().strip("\"") for x in k.split(",")], [int(x.strip().rstrip("L")) for x in a.split(",")]):
+        total += aa if kk == key else 0
+print(total)' "$1"
+}
+# The crafting CPU's job ends within N server ticks of a frozen game (prints the ticks stepped, N+1 when it is still running).
+eae_job_ticks(){
+  local n=0 max=${1:-120}
+  while [ "$n" -lt "$max" ]; do
+    say "tick step 1" >/dev/null; sleep 0.15; n=$((n + 1))
+    ae2say ae2debug eta | grep -q "No crafting CPU" && { echo "$n"; return 0; }
+  done
+  echo "$((max + 1))"
+}
+# SHOT OX OY: a hash of the open ex assembler screen's 3x3 grid.
+eae_grid_hash(){ eae_crop_hash "$1" 534 "$(($2 + 28))" "$(($3 + 29))" "$(($2 + 84))" "$(($3 + 85))"; }
+# X Y Z: the block id at the position.
+eae_block(){ c block "$@" | python3 -c 'import json, sys; print(json.load(sys.stdin)["block"])'; }
+
+section "extendedae: slice 3b fixture: a second network south of the first, with the extended machines around its spine"
+pad 20 20 40 40 100
+c tp 28 101 30 >/dev/null; w 20
+me_network 24 100 22
+EX_DRIVE="26 100 24"
+cmd "item replace block $ME_DRIVE container.0 with minecraft:air"
+for z in 25 26 27 28 29 30 31 32 33; do cmd "setblock 25 100 $z ae2:fluix_glass_cable"; done
+cmd "setblock 24 100 24 ae2:1k_crafting_storage"
+w 20
+me_online "the second network's controller is online" $ME_CONTROLLER
+
+section "extendedae: slice 3b ex_drive: 20 cell slots, own menu, back face, priority tab, hopper"
+cmd "setblock $EX_DRIVE extendedae:ex_drive[facing=south]"
+w 30
+me_online "the ex drive joins the network (its back is to the cable side)" $EX_DRIVE
+check "the ex drive is the extended block" "$(c block $EX_DRIVE)" 'extendedae:ex_drive'
+DRIVE_DATA=$(ae2say data get block $EX_DRIVE)
+same "the block data lists 20 cell looks" "$(eae_looks $EX_DRIVE)" 20
+FULL1K='ae2:item_storage_cell_1k[custom_data={"ae2:cell":{a:[L;8128L],k:["minecraft:cobblestone|0|0|"]}}]'
+cmd "item replace block $EX_DRIVE container.0 with $FULL1K"
+cmd "item replace block $EX_DRIVE container.19 with ae2:item_storage_cell_1k"
+w 20
+me_insert minecraft:dirt 64 || no "64 dirt went into storage" "$(me_iface_items)"
+me_insert minecraft:cobblestone 64 || no "64 cobblestone went into storage" "$(me_iface_items)"
+c save >/dev/null; w 10
+same "cell 0 (full of cobblestone) shows its full look" "$(eae_cell_look_at 0)" "1k_item_cell:4"
+same "cell 19, the last of 20, took the overflow (its look is not empty)" "$(eae_cell_look_at 19)" "1k_item_cell:2"
+same "the two types are stored: dirt 64" "$(eae_stored 'minecraft:dirt|0|0|')" 64
+eae_stand 26.5 100 27.5; c look-at block $EX_DRIVE >/dev/null; w 3
+c interact $EX_DRIVE >/dev/null; w 15
+check "the ex drive opens its own screen" "$(eae_title)" "ME Extended Drive"
+same "the ex drive menu has 20 cell slots" "$(eae_menu_slots)" 20
+read -r X0 Y0 _ <<< "$(eae_widget 0)"; read -r X9 Y9 _ <<< "$(eae_widget 9)"; read -r X10 Y10 _ <<< "$(eae_widget 10)"; read -r X19 Y19 _ <<< "$(eae_widget 19)"
+same "cells 0 and 9 are the left group's top-left and bottom-right" "$((X9 - X0)) $((Y9 - Y0))" "18 72"
+same "cell 10 starts the right group 75 pixels to the right of cell 0" "$((X10 - X0)) $((Y10 - Y0))" "75 0"
+same "cell 19 is the right group's bottom-right" "$((X19 - X0)) $((Y19 - Y0))" "93 72"
+same "the menu holds the full cell in slot 0" "$(eae_menu_item 0)" "ae2:item_storage_cell_1k"
+same "the menu holds the other cell in slot 19" "$(eae_menu_item 19)" "ae2:item_storage_cell_1k"
+shot ex-drive
+c click-at "$((X0 + 154 - 34 + 11))" "$((Y0 - 16 + 11))" >/dev/null; w 8
+same "the priority tab opens the priority screen" "$(eae_title)" "Priority"
+c close >/dev/null; w 5
+eae_stand 26.5 100 23.5; c look-at 26.5 100.5 24.0 >/dev/null; w 5
+shot ex-drive-back-with
+cmd "item replace block $EX_DRIVE container.19 with minecraft:air"; w 25
+shot ex-drive-back-without
+BACK_WITH=$(eae_crop_hash "$EVIDENCE_STEM-ex-drive-back-with.png" 534 240 150 340 182)
+BACK_WITHOUT=$(eae_crop_hash "$EVIDENCE_STEM-ex-drive-back-without.png" 534 240 150 340 182)
+echo "  back face hashes: with $BACK_WITH, without $BACK_WITHOUT"
+if [ "$BACK_WITH" != "$BACK_WITHOUT" ]; then ok "the back face draws slot 19's cell (its pixels change when the cell leaves)"; else no "the back face draws slot 19's cell" "$BACK_WITH"; fi
+cmd "setblock 26 101 24 minecraft:hopper[facing=down]"
+cmd "item replace block 26 101 24 container.0 with ae2:item_storage_cell_1k"
+w 30
+check "a hopper above inserts a cell into the first free slot (1)" "$(ae2say data get block $EX_DRIVE)" 'Slot: 1b, id: "ae2:item_storage_cell_1k"'
+cmd "setblock 26 101 24 minecraft:air"
+
+section "extendedae: slice 3b drive_upgrade turns an AE2 drive into an ex drive in place (survival, sneak-use)"
+cmd "setblock 32 100 28 ae2:drive[facing=north]"
+cmd "item replace block 32 100 28 container.0 with ae2:item_storage_cell_1k"
+cmd "item replace block 32 100 28 container.9 with ae2:item_storage_cell_4k"
+cmd "setblock 34 100 28 ae2:drive[facing=north]"
+w 10
+cmd "gamemode survival"
+HOLD extendedae:drive_upgrade 3
+eae_sneak_block x 32 100 28
+UPG=$(ae2say data get block 32 100 28)
+check "drive_upgrade turns the AE2 drive into the ex drive" "$UPG" 'id: "ae2:ex_drive"'
+check "the cell in slot 0 is kept" "$UPG" 'Slot: 0b, id: "ae2:item_storage_cell_1k"'
+check "the cell in slot 9 is kept" "$UPG" 'Slot: 9b, id: "ae2:item_storage_cell_4k"'
+same "the drive now lists 20 cell looks" "$(eae_looks 32 100 28)" 20
+same "one upgrade is used up in survival" "$(eae_have extendedae:drive_upgrade)" 2
+eae_stand 34.5 100 30.5; c look-at block 34 100 28 >/dev/null; w 3; c interact 34 100 28 >/dev/null; w 12
+check "an unsneaked use opens the AE2 drive" "$(eae_title)" "ME Drive"
+c close >/dev/null; w 3
+check "and leaves the drive as it was" "$(c block 34 100 28)" '"block":"ae2:drive"'
+same "and keeps the item" "$(eae_have extendedae:drive_upgrade)" 2
+cmd "item replace entity @s hotbar.0 with minecraft:air"; cmd "gamemode creative"; w 3
+
+section "extendedae: slice 3b ex_io_port: 17 slots, five speed cards, 2,000,000 items in a few ticks"
+for s in 2 3 4 5; do cmd "item replace block $EX_DRIVE container.$s with ae2:item_storage_cell_256k"; done
+cmd "setblock 24 100 25 extendedae:ex_io_port"
+w 30
+me_online "the ex IO port joins the network" 24 100 25
+BIG='ae2:item_storage_cell_256k[custom_data={"ae2:cell":{a:[L;2000000L],k:["minecraft:cobblestone|0|0|"]}}]'
+cmd "item replace block 24 100 25 container.0 with $BIG"
+w 40
+BIG_LEFT=$(ae2say data get block 24 100 25 | grep -o 'a: \[L; [0-9]*L\]' | grep -o '[0-9]*')
+echo "  control, no cards: $BIG_LEFT of 2000000 left in the input cell after 40 ticks"
+same "control: with no cards the input cell is still in its slot and mostly full" "$([ -n "$BIG_LEFT" ] && [ "$BIG_LEFT" -gt 1500000 ] && echo yes || echo no)" yes
+cmd "item replace entity @s hotbar.7 with ae2:speed_card 8"; cmd "item replace entity @s hotbar.6 with ae2:redstone_card 2"
+eae_stand 24.5 100 27.5; c look-at block 24 100 25 >/dev/null; w 3
+c interact 24 100 25 >/dev/null; w 15
+check "the ex IO port opens its own screen" "$(eae_title)" "ME Extended IO Port"
+same "the menu has 12 cell slots and 5 card slots" "$(eae_menu_slots)" 17
+for n in 12 13 14 15 16; do
+  read -r CX CY _ <<< "$(eae_widget $n)"
+  c click-slot 7 >/dev/null; w 2; c click-at "$((CX + 8))" "$((CY + 8))" >/dev/null; w 2; c click-slot 7 >/dev/null; w 2
+done
+same "all five card slots took a speed card" "$(for n in 12 13 14 15 16; do eae_menu_item $n; done | sort | uniq -c | tr -s ' ')" " 5 ae2:speed_card"
+shot ex-io-port
+c close >/dev/null; w 3
+t0=$(gametime)
+eventually "with five cards the 2,000,000 cobblestone cell leaves the input slot (it moved the lot)" 10 4 "^empty$" eae_slot 24 100 25 0
+echo "  five cards: input cell empty $(( $(gametime) - t0 )) ticks after the cards went in"
+check "the emptied cell is in an output slot" "$(eae_slot 24 100 25 6)" 'ae2:item_storage_cell_256k x1'
+nocheck "and holds nothing" "$(ae2say data get block 24 100 25)" '"ae2:cell":'
+STORED=$(eae_stored 'minecraft:cobblestone|0|0|')
+echo "  cobblestone now stored: $STORED"
+same "the network took the 2,000,000 cobblestone" "$([ "$STORED" -ge 2000000 ] && echo yes || echo no)" yes
+TICK=$(say "tick query" | python3 -c 'import json, re, sys; t = " ".join(json.load(sys.stdin)["chat"]); print(re.search(r"P99: ([0-9.]+)ms", t).group(1))')
+echo "  tick time P99 over the last 100 ticks: ${TICK} ms (F-23)"
+same "the tick that moved a million items stays under 50 ms (P99)" "$(python3 -c 'import sys; print("yes" if float(sys.argv[1]) < 50 else "no")' "$TICK")" yes
+cmd "item replace block 24 100 25 container.16 with minecraft:air"; w 3
+c interact 24 100 25 >/dev/null; w 15
+read -r CX CY _ <<< "$(eae_widget 16)"
+c click-slot 6 >/dev/null; w 2; c click-at "$((CX + 8))" "$((CY + 8))" >/dev/null; w 2; c click-slot 6 >/dev/null; w 2
+same "the fifth slot takes a redstone card" "$(eae_menu_item 16)" "ae2:redstone_card"
+c close >/dev/null; w 3
+cmd "item replace entity @s hotbar.7 with minecraft:air"; cmd "item replace entity @s hotbar.6 with minecraft:air"
+
+section "extendedae: slice 3b ex_molecular_assembler: eight jobs at once, own paged screen"
+me_insert minecraft:oak_planks 64 || no "64 planks went into storage" "$(me_iface_items)"
+cmd "setblock 26 100 26 extendedae:ex_molecular_assembler"
+cmd "setblock 26 100 27 ae2:pattern_provider"
+cmd 'item replace block 26 100 27 container.0 with ae2:crafting_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:oak_planks|0|0|","1*minecraft:oak_planks|0|0|"],out:["4*minecraft:stick|0|0|"],grid:["0","3"]}}] 1'
+w 40
+me_online "the ex assembler joins the network" 26 100 26
+me_online "the provider beside it joins the network" 26 100 27
+eae_stand 27.5 100 26.5; c look-at block 26 100 26 >/dev/null; w 3
+c interact 26 100 26 >/dev/null; w 15
+check "the ex assembler opens its own screen" "$(eae_title)" "Extended Molecular Assembler"
+read -r SX SY _ <<< "$(eae_widget 6)"
+AOX=$((SX - 29)); AOY=$((SY - 30))
+shot ex-assembler-idle
+IDLE=$(eae_grid_hash "$EVIDENCE_STEM-ex-assembler-idle.png" "$AOX" "$AOY")
+c close >/dev/null; w 3
+plan_begin 25 100 25 minecraft:stick 32 >/dev/null; plan_wait 25 100 25 200 >/dev/null
+c interact 26 100 26 >/dev/null; w 15
+say "tick freeze" >/dev/null
+check "the 32-stick job starts (8 crafts of 4)" "$(ae2say ae2debug plan 25 100 25 start)" "^started "
+say "tick step 1" >/dev/null; sleep 0.4
+BUSY=0
+for p in 0 1 2 3 4 5 6 7; do
+  shot asm-page >/dev/null
+  [ "$(eae_grid_hash "$EVIDENCE_STEM-asm-page.png" "$AOX" "$AOY")" != "$IDLE" ] && BUSY=$((BUSY + 1))
+  [ "$p" -lt 7 ] && { c click-at "$((AOX - 10))" "$((AOY + 16))" >/dev/null; sleep 0.3; }
+done
+echo "  pages with a job after one tick: $BUSY"
+same "after one tick a job page shows its grid" "$([ "$BUSY" -ge 1 ] && echo yes || echo no)" yes
+say "tick unfreeze" >/dev/null
+c close >/dev/null; w 80
+same "the 8 crafts delivered 32 sticks to storage" "$(eae_stored 'minecraft:stick|0|0|')" 32
+me_insert minecraft:oak_planks 64 || no "64 planks went into storage" "$(me_iface_items)"
+plan_begin 25 100 25 minecraft:stick 32 >/dev/null; plan_wait 25 100 25 200 >/dev/null
+say "tick freeze" >/dev/null
+ae2say ae2debug plan 25 100 25 start >/dev/null
+EX_STEPS=$(eae_job_ticks 120)
+say "tick unfreeze" >/dev/null; w 20
+cmd "setblock 26 100 26 ae2:molecular_assembler"; w 20
+me_insert minecraft:oak_planks 64 || no "64 planks went into storage" "$(me_iface_items)"
+plan_begin 25 100 25 minecraft:stick 32 >/dev/null; plan_wait 25 100 25 200 >/dev/null
+say "tick freeze" >/dev/null
+ae2say ae2debug plan 25 100 25 start >/dev/null
+AE_STEPS=$(eae_job_ticks 150)
+say "tick unfreeze" >/dev/null; w 20
+echo "  32 sticks: ex assembler $EX_STEPS ticks, AE2 assembler $AE_STEPS ticks"
+same "the ex assembler finishes the 8 crafts in 12 ticks or fewer" "$([ "$EX_STEPS" -le 12 ] && echo yes || echo no)" yes
+same "AE2's single assembler needs at least half as long again" "$([ "$((AE_STEPS * 2))" -ge $((EX_STEPS * 3)) ] && echo yes || echo no)" yes
+cmd "setblock 26 100 26 extendedae:ex_molecular_assembler"; w 20
+cmd "item replace entity @s hotbar.7 with ae2:speed_card 8"; w 3
+c interact 26 100 26 >/dev/null; w 15
+for n in 1 2 3 4 5; do
+  read -r CX CY _ <<< "$(eae_widget $n)"
+  c click-slot 7 >/dev/null; w 2; c click-at "$((CX + 8))" "$((CY + 8))" >/dev/null; w 2; c click-slot 7 >/dev/null; w 2
+done
+same "the five card slots of the ex assembler take speed cards" "$(for n in 1 2 3 4 5; do eae_menu_item $n; done | sort | uniq -c | tr -s ' ')" " 5 ae2:speed_card"
+c close >/dev/null; w 3
+me_insert minecraft:oak_planks 64 || no "64 planks went into storage" "$(me_iface_items)"
+plan_begin 25 100 25 minecraft:stick 32 >/dev/null; plan_wait 25 100 25 200 >/dev/null
+say "tick freeze" >/dev/null
+ae2say ae2debug plan 25 100 25 start >/dev/null
+CARD_STEPS=$(eae_job_ticks 120)
+say "tick unfreeze" >/dev/null; w 20
+echo "  with five cards: $CARD_STEPS ticks"
+same "with five speed cards the 8 crafts finish in no more ticks" "$([ "$CARD_STEPS" -le "$EX_STEPS" ] && echo yes || echo no)" yes
+cmd "item replace entity @s hotbar.7 with minecraft:air"
+
+section "extendedae: slice 3b ex_inscriber: four jobs at once, settings, stack size, hopper rules"
+cmd "setblock 24 100 32 extendedae:ex_inscriber[facing=west]"
+cmd "setblock 24 99 32 minecraft:hopper"
+w 30
+me_online "the ex inscriber joins the network (not on its front)" 24 100 32
+for t in 0 1 2 3; do
+  cmd "item replace block 24 100 32 container.$((4 * t)) with ae2:logic_processor_press"
+  cmd "item replace block 24 100 32 container.$((4 * t + 2)) with minecraft:gold_ingot 8"
+done
+w 10
+eventually "thread 0 made a printed logic processor" 12 20 "ae2:printed_logic_processor" eae_slot 24 100 32 3
+eventually "thread 1 made one at the same time" 6 20 "ae2:printed_logic_processor" eae_slot 24 100 32 7
+eventually "thread 2 made one" 6 20 "ae2:printed_logic_processor" eae_slot 24 100 32 11
+eventually "thread 3 made one (all four within about 120 ticks)" 6 20 "ae2:printed_logic_processor" eae_slot 24 100 32 15
+eventually "the hopper below pulls the output processors" 10 10 'ae2:printed_logic_processor' eae_slot 24 99 32 0
+w 60
+HOPPER=$(c container 24 99 32 | python3 -c 'import json, sys; print(" ".join(sorted({s["item"] for s in json.load(sys.stdin)["slots"] if s})))')
+same "the hopper pulled nothing but outputs (no press, no gold)" "$HOPPER" "ae2:printed_logic_processor"
+cmd "data merge block 24 100 32 {separate_sides:1b}"
+cmd "item replace block 24 99 32 container.0 with minecraft:air"; cmd "item replace block 24 99 32 container.1 with minecraft:air"
+cmd "item replace block 24 99 32 container.2 with minecraft:air"; cmd "item replace block 24 99 32 container.3 with minecraft:air"; cmd "item replace block 24 99 32 container.4 with minecraft:air"
+cmd "item replace block 24 100 32 container.1 with ae2:silicon_press"
+w 40
+same "with separate sides the hopper below pulls the bottom press" "$(eae_slot 24 99 32 0)" "ae2:silicon_press x1"
+cmd "data merge block 24 100 32 {separate_sides:0b}"
+cmd "setblock 24 99 32 minecraft:stone"
+for s in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do cmd "item replace block 24 100 32 container.$s with minecraft:air"; done
+cmd "setblock 24 101 32 minecraft:hopper"
+cmd "item replace block 24 101 32 container.0 with minecraft:gold_ingot 16"
+w 100
+STACKED=$(eae_slot 24 100 32 2 | grep -o 'x[0-9]*' | tr -d x)
+same "with the stack size 64 a hopper above stacks the gold in one middle slot (more than 4)" "$([ "${STACKED:-0}" -gt 4 ] && echo yes || echo no)" yes
+cmd "data merge block 24 100 32 {stacksize:1}"
+for s in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do cmd "item replace block 24 100 32 container.$s with minecraft:air"; done
+cmd "item replace block 24 101 32 container.0 with minecraft:gold_ingot 16"
+w 100
+same "with the stack size 1 each middle slot takes one" "$(eae_slot 24 100 32 2) / $(eae_slot 24 100 32 6)" "minecraft:gold_ingot x1 / minecraft:gold_ingot x1"
+cmd "data merge block 24 100 32 {stacksize:64}"
+cmd "setblock 24 101 32 minecraft:air"
+eae_stand 22.5 100 33.5; c look-at block 24 100 32 >/dev/null; w 3
+c interact 24 100 32 >/dev/null; w 15
+check "the ex inscriber opens its own screen" "$(eae_title)" "Extended Inscriber"
+shot ex-inscriber
+read -r _ MAGENTA <<< "$(eae_pixels "$EVIDENCE_STEM-ex-inscriber.png" "$(eae_gui_width)" 0 0 534 300)"
+same "the ex inscriber screen draws no missing-texture pixels" "$MAGENTA" 0
+c close >/dev/null; w 3
+cmd "data merge block 24 100 32 {auto_export:1b}"
+cmd "setblock 23 100 32 minecraft:chest"
+cmd "item replace block 24 100 32 container.0 with ae2:logic_processor_press"
+cmd "item replace block 24 100 32 container.2 with minecraft:gold_ingot 4"
+chest_count(){ eae_count 23 100 32; }
+eventually "auto export pushes the printed processor into the chest beside it" 16 20 "^[1-9]" chest_count
+
+section "extendedae: slice 3b ex_charger: four items, 3,200 AE buffer, crank on its sides only"
+cmd "setblock 24 100 28 extendedae:ex_charger[facing=west]"
+w 20
+me_online "the ex charger joins the network" 24 100 28
+cmd "gamemode survival"
+HOLD ae2:certus_quartz_crystal 4
+for _ in 1 2 3 4; do eae_stand 24.5 100 30.5; c look-at block 24 100 28 >/dev/null; w 3; c interact 24 100 28 >/dev/null; w 6; done
+same "four uses put four crystals into the charger" "$(eae_count 24 100 28)" 4
+same "the hand's stack is used up" "$(eae_have ae2:certus_quartz_crystal)" 0
+cmd "gamemode creative"
+eventually "after enough ticks all four crystals are charged" 14 40 "^4$" eae_charged 24 100 28
+same "an empty-handed use throws the first stored crystal out of the front" "$(HOLD minecraft:air 1; eae_stand 24.5 100 30.5; c look-at block 24 100 28 >/dev/null; w 3; c interact 24 100 28 >/dev/null; w 10; eae_count 24 100 28)" 3
+c interact 24 100 28 >/dev/null; w 5; c interact 24 100 28 >/dev/null; w 5; c interact 24 100 28 >/dev/null; w 5; c interact 24 100 28 >/dev/null; w 5
+same "uses with an empty hand empty the charger" "$(eae_count 24 100 28)" 0
+cmd "setblock 35 100 35 extendedae:ex_charger[facing=south]"
+cmd "setblock 35 100 34 ae2:crank[facing=north]"
+cmd "setblock 35 100 36 ae2:crank[facing=south]"
+w 25
+same "a crank sits on the charger's side" "$(eae_block 35 100 34)" "ae2:crank"
+same "a crank on its front does not stay (nothing takes it)" "$(eae_block 35 100 36)" "minecraft:air"
+eae_stand 36.5 100 33.5; c look-at block 35 100 34 >/dev/null; w 3
+for _ in 1 2 3; do c interact 35 100 34 >/dev/null; w 22; done
+CRANKED=$(ae2say data get block 35 100 35 | grep -o 'internalCurrentPower: [0-9.]*' | grep -o '[0-9.]*$')
+echo "  the off-grid charger holds $CRANKED AE after three turns"
+same "three crank turns put 480 AE into the charger (160 each)" "$CRANKED" "480.0"
+cmd "setblock 35 100 35 minecraft:air"; cmd "setblock 35 100 34 minecraft:air"
+
+section "extendedae: slice 3b crystal_fixer: charged crystals only, three stages, never flawless"
+cmd "setblock 24 100 30 extendedae:crystal_fixer[facing=west]"
+cmd "setblock 23 100 30 ae2:quartz_block"
+cmd "setblock 24 100 33 extendedae:crystal_fixer[facing=west]"
+cmd "setblock 23 100 33 ae2:flawless_budding_quartz"
+w 20
+me_online "the crystal fixer joins the network by its back" 24 100 30
+cmd "gamemode survival"
+HOLD ae2:certus_quartz_crystal 5
+eae_stand 24.5 100 32.5; c look-at block 24 100 30 >/dev/null; w 3; c interact 24 100 30 >/dev/null; w 6
+same "a plain certus quartz crystal is refused (the stack stays in the hand)" "$(eae_have ae2:certus_quartz_crystal)" 5
+nocheck "and the fixer holds no fuel" "$(ae2say data get block 24 100 30)" 'Items:'
+HOLD ae2:charged_certus_quartz_crystal 5
+c look-at block 24 100 30 >/dev/null; w 3; c interact 24 100 30 >/dev/null; w 6
+same "charged crystals go in by use (the hand is emptied)" "$(eae_have ae2:charged_certus_quartz_crystal)" 0
+check "the fuel slot holds the five (one may already have burnt)" "$(ae2say data get block 24 100 30)" 'count: [45], Slot: 0b, id: "ae2:charged_certus_quartz_crystal"'
+cmd "gamemode creative"
+cmd "item replace block 24 100 30 container.0 with ae2:charged_certus_quartz_crystal 64"
+cmd "item replace block 24 100 33 container.0 with ae2:charged_certus_quartz_crystal 64"
+SEEN=""
+for _ in $(seq 1 60); do
+  b=$(eae_block 23 100 30)
+  case " $SEEN " in *" $b "*) ;; *) SEEN="$SEEN $b";; esac
+  [ "$b" = "ae2:flawed_budding_quartz" ] && break
+  w 20
+done
+echo "  stages seen:$SEEN"
+same "the block in front steps quartz block, damaged, chipped, flawed in order" "$SEEN" " ae2:quartz_block ae2:damaged_budding_quartz ae2:chipped_budding_quartz ae2:flawed_budding_quartz"
+w 120
+same "it stops at flawed budding quartz" "$(eae_block 23 100 30)" "ae2:flawed_budding_quartz"
+same "a flawless block in front of the second fixer is untouched" "$(eae_block 23 100 33)" "ae2:flawless_budding_quartz"
+check "the fixer rests at progress 0" "$(ae2say data get block 24 100 30)" 'progress: 0'
+cmd "gamemode survival"
+HOLD minecraft:air 1
+eae_stand 24.5 100 32.5; c look-at block 24 100 30 >/dev/null; w 3; c interact 24 100 30 >/dev/null; w 6
+nocheck "an empty-handed use takes the fuel back" "$(ae2say data get block 24 100 30)" 'Slot: 0b'
+same "and it comes into the inventory" "$([ "$(eae_have ae2:charged_certus_quartz_crystal)" -gt 0 ] && echo yes || echo no)" yes
+cmd "gamemode creative"; cmd "item replace entity @s hotbar.0 with minecraft:air"
+
+section "extendedae: slice 3b caner: FILL and EMPTY of a bucket through a pattern push"
+cmd "item replace block $EX_DRIVE container.7 with ae2:fluid_storage_cell_1k[custom_data={\"ae2:cell\":{a:[L;50000L],k:[\"~minecraft:water|0|0|\"]}}]"
+cmd "setblock 26 100 29 ae2:pattern_provider"
+cmd "setblock 26 101 29 extendedae:caner"
+cmd 'item replace block 26 100 29 container.0 with ae2:processing_pattern[custom_data={"ae2:pattern":{in:["1000*~minecraft:water|0|0|","1*minecraft:bucket|0|0|"],out:["1*minecraft:water_bucket|0|0|"]}}] 1'
+w 30
+me_online "the caner joins the network by its bottom (above the provider)" 26 101 29
+me_insert minecraft:bucket 8 || no "8 buckets went into storage" "$(me_iface_items)"
+WATER0=$(eae_stored '~minecraft:water|0|0|')
+plan_begin 25 100 25 minecraft:water_bucket 2 >/dev/null; plan_wait 25 100 25 100 >/dev/null
+check "the FILL job starts" "$(ae2say ae2debug plan 25 100 25 start)" "^started "
+w 80
+same "two water buckets reached storage" "$(eae_stored 'minecraft:water_bucket|0|0|')" 2
+same "they took 2000 mB of water from storage" "$((WATER0 - $(eae_stored '~minecraft:water|0|0|')))" 2000
+check "the caner remembers where to eject" "$(ae2say data get block 26 101 29)" 'ejectSide: "DOWN"'
+cmd "data merge block 26 101 29 {mode:1b}"
+cmd 'item replace block 26 100 29 container.0 with ae2:processing_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:water_bucket|0|0|"],out:["1000*~minecraft:water|0|0|","1*minecraft:bucket|0|0|"]}}] 1'
+w 30
+plan_begin 25 100 25 minecraft:bucket 2 >/dev/null; plan_wait 25 100 25 100 >/dev/null
+check "the EMPTY job starts" "$(ae2say ae2debug plan 25 100 25 start)" "^started "
+w 80
+same "the water buckets are gone from storage again" "$(eae_stored 'minecraft:water_bucket|0|0|')" 0
+same "and the 2000 mB of water are back" "$(eae_stored '~minecraft:water|0|0|')" "$WATER0"
+eae_stand 27.5 101 31.5; c look-at block 26 101 29 >/dev/null; w 3; c interact 26 101 29 >/dev/null; w 15
+check "the caner opens its own screen" "$(eae_title)" "ME Caner"
+shot caner
+read -r _ MAGENTA <<< "$(eae_pixels "$EVIDENCE_STEM-caner.png" "$(eae_gui_width)" 0 0 534 300)"
+same "the caner screen draws no missing-texture pixels" "$MAGENTA" 0
+c close >/dev/null; w 3
+
+section "extendedae: slice 3b circuit_cutter: gold block and 100 mB water make 9 printed logic processors"
+cmd "setblock 26 100 32 extendedae:circuit_cutter[facing=north]"
+cmd "setblock 26 100 33 extendedae:circuit_cutter[facing=north]"
+cmd "setblock 27 100 32 minecraft:chest"
+cmd "setblock 26 100 31 minecraft:chest"
+w 25
+me_online "the cutter joins the network by its side" 26 100 32
+cmd "item replace block 26 100 32 container.0 with minecraft:gold_block 2"
+cmd 'data merge block 26 100 32 {fluids:[{Fluid:"minecraft:water",Amount:200}],auto_export:1b}'
+cmd 'data merge block 26 100 33 {fluids:[{Fluid:"minecraft:water",Amount:500}]}'
+cutter_out(){ echo $(($(eae_count 26 100 31) + $(eae_count 27 100 32))); }
+eventually "the first gold block turns into 9 printed logic processors in a neighbouring chest within 100 ticks" 10 12 "^9$" cutter_out
+check "it used 100 mB of the water" "$(ae2say data get block 26 100 32)" 'Amount: 1[0-9][0-9]\b\|Amount: [0-9][0-9]\b'
+eventually "the second gold block follows (18 in the chests)" 12 12 "^18$" cutter_out
+same "the other cutter beside it is skipped by the auto export" "$(eae_slot 26 100 33 1)" "empty"
+same "the second cutter keeps its tank" "$(ae2say data get block 26 100 33 | grep -o 'Amount: [0-9]*')" "Amount: 500"
+eae_stand 28.5 100 34.5; c look-at block 26 100 32 >/dev/null; w 3; c interact 26 100 32 >/dev/null; w 15
+check "the cutter opens its own screen" "$(eae_title)" "Circuit Slicer"
+shot circuit-cutter
+read -r _ MAGENTA <<< "$(eae_pixels "$EVIDENCE_STEM-circuit-cutter.png" "$(eae_gui_width)" 0 0 534 300)"
+same "the cutter screen draws no missing-texture pixels" "$MAGENTA" 0
+c close >/dev/null; w 3
+
+section "extendedae: slice 3b ingredient_buffer: items and fluids in separate generic slots, dropped when broken"
+cmd "item replace block $EX_DRIVE container.6 with ae2:fluid_storage_cell_1k[custom_data={\"ae2:cell\":{a:[L;50000L],k:[\"~minecraft:lava|0|0|\"]}}]"
+cmd "setblock 24 100 26 ae2:pattern_provider"
+cmd "setblock 23 100 26 extendedae:ingredient_buffer"
+cmd 'item replace block 24 100 26 container.0 with ae2:processing_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:iron_ingot|0|0|","1000*~minecraft:lava|0|0|"],out:["1*minecraft:gold_ingot|0|0|"]}}] 1'
+w 30
+me_insert minecraft:iron_ingot 16 || no "16 iron went into storage" "$(me_iface_items)"
+plan_begin 25 100 25 minecraft:gold_ingot 2 >/dev/null; plan_wait 25 100 25 100 >/dev/null
+check "the buffer job starts" "$(ae2say ae2debug plan 25 100 25 start)" "^started "
+eventually "the provider pushes the iron into the buffer's first slot" 10 10 'buffer: \[{count: 2, id: "minecraft:iron_ingot"}, {amount: 2000, fluid: "minecraft:lava"}' ae2say data get block 23 100 26
+check "the buffer lists 36 slots" "$(ae2say data get block 23 100 26)" 'buffer: \[\({[^]]*}, \)\{35\}{[^]]*}\]'
+cmd "gamemode survival"
+eae_stand 22.5 100 29.5
+cmd "setblock 23 100 26 minecraft:air destroy"; w 10
+DROPS=$(c entities | python3 -c 'import json, sys; print(" ".join(sorted("%s x%d" % (e["item"]["item"], e["item"]["count"]) for e in json.load(sys.stdin)["entities"] if e["kind"] == "item")))')
+echo "  dropped: $DROPS"
+check "breaking the buffer drops its iron" "$DROPS" 'minecraft:iron_ingot x2'
+check "and the buffer block itself" "$DROPS" 'extendedae:ingredient_buffer x1'
+nocheck "the lava is lost (no bucket drops)" "$DROPS" 'lava'
+cmd "gamemode creative"
+
+section "extendedae: slice 3b state persists across kit_relaunch"
+cmd "setblock 23 100 27 extendedae:ingredient_buffer"
+w 5
+cmd 'data merge block 23 100 27 {buffer:[{count:5,id:"minecraft:iron_ingot"},{amount:3000,fluid:"minecraft:lava"}]}'; w 5
+cmd 'data merge block 26 100 33 {fluids:[{Fluid:"minecraft:water",Amount:500}]}'
+cmd "item replace block 24 100 28 container.0 with ae2:charged_certus_quartz_crystal"
+cmd "item replace block 24 100 28 container.3 with ae2:certus_quartz_crystal"
+cmd "data merge block 24 100 32 {separate_sides:1b,stacksize:1}"
+cmd "item replace block 24 100 32 container.6 with minecraft:gold_ingot 1"
+cmd "item replace block 24 100 30 container.0 with ae2:charged_certus_quartz_crystal 7"
+w 10
+kit_relaunch
+c tp 28 101 30 >/dev/null; w 100
+me_online "after the restart the ex drive is back on the network" $EX_DRIVE
+check "after the restart the ex drive is still the 20-slot block" "$(ae2say data get block $EX_DRIVE)" 'id: "ae2:ex_drive"'
+check "after the restart the ex drive keeps its full cell in slot 0" "$(ae2say data get block $EX_DRIVE)" 'Slot: 0b, id: "ae2:item_storage_cell_1k"'
+same "after the restart cell 0 still draws full" "$(ae2say data get block $EX_DRIVE | python3 -c 'import re, sys; m = re.search(r"cells: \[([^\]]*)\]", sys.stdin.read()); print([s.strip().strip("\"") for s in m.group(1).split(",")][0])')" "1k_item_cell:4"
+check "after the restart the upgraded drive is still an ex drive" "$(ae2say data get block 32 100 28)" 'id: "ae2:ex_drive"'
+me_online "after the restart the ex IO port is back on the network" 24 100 25
+IOP=$(ae2say data get block 24 100 25)
+check "after the restart the ex IO port keeps its speed cards" "$IOP" 'Slot: 15b, id: "ae2:speed_card"'
+check "and its output cell" "$IOP" 'Slot: 6b, id: "ae2:item_storage_cell_256k"'
+me_online "after the restart the ex assembler is back on the network" 26 100 26
+eae_stand 27.5 100 26.5; c look-at block 26 100 26 >/dev/null; w 3; c interact 26 100 26 >/dev/null; w 15
+same "after the restart the ex assembler keeps its five speed cards" "$(for n in 1 2 3 4 5; do eae_menu_item $n; done | sort | uniq -c | tr -s ' ')" " 5 ae2:speed_card"
+c close >/dev/null; w 3
+INSC=$(ae2say data get block 24 100 32)
+check "after the restart the inscriber keeps separate sides" "$INSC" 'separate_sides: 1b'
+check "and the stack size 1" "$INSC" 'stacksize: 1'
+check "and its auto export" "$INSC" 'auto_export: 1b'
+check "and the gold in its second thread's middle slot" "$INSC" 'Slot: 6b, id: "minecraft:gold_ingot"'
+CHG=$(ae2say data get block 24 100 28)
+check "after the restart the charger keeps its charged crystal" "$CHG" 'Slot: 0b, id: "ae2:charged_certus_quartz_crystal"'
+check "and its buffer" "$CHG" 'internalCurrentPower: [0-9.]*d'
+check "and the raw crystal waiting" "$CHG" 'Slot: 3b'
+check "after the restart the fixer keeps its fuel" "$(ae2say data get block 24 100 30)" 'count: 7, Slot: 0b, id: "ae2:charged_certus_quartz_crystal"'
+check "after the restart the caner keeps its EMPTY mode" "$(ae2say data get block 26 101 29)" 'mode: 1b'
+check "and its eject side" "$(ae2say data get block 26 101 29)" 'ejectSide: "DOWN"'
+check "after the restart the cutter keeps its tank" "$(ae2say data get block 26 100 33)" 'Amount: 500'
+check "and the first cutter its auto export" "$(ae2say data get block 26 100 32)" 'auto_export: 1b'
+check "after the restart the buffer keeps its iron and lava in separate slots" "$(ae2say data get block 23 100 27)" 'buffer: \[{count: 5, id: "minecraft:iron_ingot"}, {amount: 3000, fluid: "minecraft:lava"}'
+me_online "after the restart the caner is back on the network" 26 101 29
+me_online "and the cutter" 26 100 32
+
+section "extendedae: slice 3b recipes"
+skip "slice 3b: the ex_drive, ex_drive_upgrade, ex_molecular_assembler, ex_inscriber, ex_charger, ex_io_port, crystal_fixer, caner, circuit_cutter, ingredient_buffer and cutter recipes are not driven (sunrise-ctl has no recipe-craft command)"
+
+
+section "extendedae: slice 3 (remaining 1.20.1-forge features)"
+skip "slice 3c to 3e: remaining 1.20.1-forge features, one check each as PARITY.md lists them"

@@ -59,11 +59,11 @@ pub(crate) fn is_terminal(block: &str) -> bool {
 }
 
 pub(crate) fn is_holder(block: &str) -> bool {
-    matches!(block, "ae2:drive" | "ae2:chest")
+    matches!(crate::api::hosts::base_of(block), "ae2:drive" | "ae2:chest")
 }
 
 pub(crate) fn holder_slots(block: &str) -> u32 {
-    if block == "ae2:drive" { 10 } else { 1 }
+    if crate::api::hosts::base_of(block) == "ae2:drive" { crate::api::hosts::drive_slots(block) } else { 1 }
 }
 
 // ---- A mounted cell
@@ -1780,7 +1780,7 @@ pub(crate) fn view_cell_range(block: &str) -> Option<std::ops::Range<usize>> {
 /// Which cell kinds an item slot takes (`menu_slot_rules`, no host there: the ids are mapped once by then).
 pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: &mut bool, max_stack: &mut u32) {
     let id = sid(stack);
-    match menu {
+    match crate::api::hosts::menu_base_of(menu).map_or(menu, |(base, _)| base) {
         "ae2:drive" | "ae2:chest" => {
             *may_place = is_cell_item(id);
             *max_stack = 1;
@@ -2274,5 +2274,52 @@ mod s6_tests {
         assert_eq!(acting_terminal(&viewers, None, "minecraft:overworld", [0, 0, 0]), None);
         assert_eq!(acting_terminal(&viewers, Some(2), "minecraft:overworld", [0, 0, 0]), None);
         assert_eq!(acting_terminal(&viewers, Some(1), "minecraft:the_nether", [0, 0, 0]), None);
+    }
+}
+
+#[cfg(test)]
+mod drive_slots_tests {
+    //! A 20-slot drive variant is a holder of its 20 slots; AE2's drive stays at 10.
+    use super::*;
+    use crate::api::hosts::{HostKind, HostSpec, record_host};
+
+    const EX: &str = "tdrive:ex_drive";
+
+    fn register() {
+        let _ = record_host(HostSpec::new(EX, HostKind::Drive { slots: 20 }).with_menu("tdrive:ex_drive_menu"));
+    }
+
+    fn cells_tag(block: &str) -> Vec<String> {
+        let mut fields = Fields { items: vec![None; holder_slots(block) as usize], ..Fields::default() };
+        holder_tick("test:overworld", [0, 64, 0], block, &mut fields);
+        match fields.nbt.get(&java("cells")) {
+            Some(Tag::List(l)) => l.iter().map(|t| if let Tag::String(s) = t { s.to_string_lossy() } else { String::new() }).collect(),
+            other => panic!("cells: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_twenty_slot_drive_is_a_holder_whose_mount_loop_covers_cells_zero_to_nineteen() {
+        register();
+        assert!(is_holder(EX));
+        assert_eq!(holder_slots(EX), 20);
+        let slots: Vec<usize> = (0..holder_slots(EX) as usize).collect();
+        assert_eq!((slots.first(), slots.last(), slots.len()), (Some(&0), Some(&19), 20));
+    }
+
+    #[test]
+    fn the_cells_list_has_a_look_for_each_slot() {
+        register();
+        assert_eq!(cells_tag(EX).len(), 20);
+        assert_eq!(cells_tag("ae2:drive").len(), 10);
+        assert!(cells_tag(EX).iter().all(String::is_empty));
+    }
+
+    #[test]
+    fn ae2_drives_and_chests_keep_their_slots() {
+        register();
+        assert_eq!((holder_slots("ae2:drive"), holder_slots("ae2:chest")), (10, 1));
+        assert!(is_holder("ae2:drive") && is_holder("ae2:chest") && !is_holder("ae2:terminal"));
+        assert_eq!(cells_tag("ae2:chest").len(), 1);
     }
 }
