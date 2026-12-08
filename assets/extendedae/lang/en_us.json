@@ -1,0 +1,17 @@
+{
+  "itemGroup.extendedae.main": "Extended AE2",
+  "block.extendedae.ex_pattern_provider": "ME Extended Pattern Provider",
+  "block.extendedae.ex_interface": "ME Extended Interface",
+  "block.extendedae.ex_import_bus_part": "ME Extended Import Bus",
+  "block.extendedae.ex_export_bus_part": "ME Extended Export Bus",
+  "item.extendedae.ex_import_bus_part": "ME Extended Import Bus",
+  "item.extendedae.ex_export_bus_part": "ME Extended Export Bus",
+  "gui.expatternprovider.ex_pattern_provider": "ME Extended Pattern Provider",
+  "gui.expatternprovider.ex_interface": "ME Extended Interface",
+  "gui.expatternprovider.ex_interface.config": "Config Page %s",
+  "gui.expatternprovider.ex_interface.next": "Next Page",
+  "gui.expatternprovider.ex_interface.pre": "Previous Page",
+  "gui.expatternprovider.ex_export_bus_part": "ME Extended Export Bus",
+  "gui.expatternprovider.ex_import_bus_part": "ME Extended Import Bus",
+  "group.ex_io_bus_part": "ME Extended Import/Export Bus"
+}

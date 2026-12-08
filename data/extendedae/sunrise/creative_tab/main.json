@@ -1,0 +1,10 @@
+{
+  "title": "Extended AE2",
+  "icon": "extendedae:ex_pattern_provider",
+  "items": [
+    "extendedae:ex_pattern_provider",
+    "extendedae:ex_interface",
+    "extendedae:ex_import_bus_part",
+    "extendedae:ex_export_bus_part"
+  ]
+}
