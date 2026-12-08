@@ -122,6 +122,9 @@ test = {
     "lava": lambda r, g, b: r > 180 and 50 < g < 180 and b < 80,
     "green": lambda r, g, b: g > 90 and g > r * 1.8 and g > b * 1.25,
     "tinted": lambda r, g, b: g > 70 and g > r * 1.3 and g >= b * 0.9,
+    "quantum": lambda r, g, b: b > 80 and b > r * 1.4 and b > g * 1.6 and r >= g,
+    "missing": lambda r, g, b: r > 90 and g < 20 and abs(r - b) < 12,
+    "epic": lambda r, g, b: r > 230 and 60 < g < 110 and b > 230,
 }[mode]
 im = Image.open(path).convert("RGB")
 print(sum(1 for x in range(x0, x1) for y in range(y0, y1) if test(*im.getpixel((x, y)))))
@@ -561,9 +564,354 @@ same "breaking drops the block, inputs, output and 4 cards, and no fluid" "$(aae
 me_offline "the broken chamber's node is gone" $RC
 cmd "gamemode creative"; cmd "kill @e[type=item]"
 
-section "advanced_ae: slice 2 (quantum materials and Quantum Infusion)"
-skip "slice 2: the advanced_ae quantum materials and alloy blocks are craftable by their upstream recipes"
-skip "slice 2: advanced_ae:quantum_infusion_bucket places and picks up the Quantum Infusion fluid"
+QI=advanced_ae:quantum_infusion_source
+QBUCKET=advanced_ae:quantum_infusion_bucket
+QBLOCK=advanced_ae:quantum_infusion_block
+MATERIALS="quantum_infused_dust quantum_alloy quantum_alloy_plate shattered_singularity quantum_processor_press printed_quantum_processor quantum_processor quantum_storage_component quantum_infusion_bucket"
+ALLOYS="quantum_alloy_block quantum_alloy_stairs quantum_alloy_wall quantum_alloy_slab"
+aae_held(){ c inventory | python3 -c 'import json, sys; h = json.load(sys.stdin).get("held"); print("%s x%d" % (h["item"], h["count"]) if h else "empty")'; }
+aae_hotbar(){ c inventory | python3 -c 'import json, sys; print(" ".join(s["item"] for s in json.load(sys.stdin)["hotbar"] if s.get("item")))'; }
+# NAME VALUE MIN
+aae_over(){ echo "  $1: $2"; same "$1" "$([ "$2" -gt "$3" ] && echo yes || echo no)" yes; }
+# EYE_X EYE_Y EYE_Z YAW PITCH NAME: a HUD-less spectator frame; spectator flight draws 565.7/distance pixels per block.
+aae_cam(){
+  cmd "gamemode spectator"; c tp "$1" "$(python3 -c "print($2 - 1.62)")" "$3" >/dev/null; w 10; c look "$4" "$5" >/dev/null
+  c key f1 tap >/dev/null; w 40; shot "$6"; c key f1 tap >/dev/null
+  cmd "gamemode creative"; w 3
+}
+# A B AX AY BX BY W H: correlation of the brightness pattern of two same-sized boxes.
+aae_corr(){
+  python3 - "$@" <<'PY'
+import sys
+import numpy as np
+from PIL import Image
+a, b = (np.asarray(Image.open(p).convert("L"), float) for p in sys.argv[1:3])
+ax, ay, bx, by, w, h = map(int, sys.argv[3:9])
+print("%.3f" % np.corrcoef(a[ay:ay + h, ax:ax + w].ravel(), b[by:by + h, bx:bx + w].ravel())[0, 1])
+PY
+}
+
+section "advanced_ae: slice 2 fluid-output reaction (quantum_infusion), full output tank, buckets and auto-export"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+aae_creative
+aae_new north
+aae_cards 4
+aae_fill minecraft:empty 0 minecraft:water 4000
+aae_put 0 advanced_ae:quantum_infused_dust
+eventually "quantum_infusion puts 1000 mB of Quantum Infusion in the output tank" 20 5 "^$QI 1000$" aae_tank 0
+same "it used up the dust and 4000 mB of water and left the output slot empty" "$(aae_slot 0) / $(aae_tank 1) / $(aae_slot 9)" "empty / $EMPTY_TANK / empty"
+aae_fill $QI 15500 minecraft:water 4000
+aae_put 0 advanced_ae:quantum_infused_dust
+w 60
+same "with 15500 mB in the output tank the run does not start" "$(aae_field processing_time) / $(aae_slot 0) / $(aae_tank 0) / $(aae_tank 1)" \
+  "0 / advanced_ae:quantum_infused_dust x1 / $QI 15500 / minecraft:water 4000"
+aae_fill $QI 15000 minecraft:water 4000
+eventually "with 15000 mB the 1000 fit exactly and the run completes" 20 5 "^$QI 16000$" aae_tank 0
+cmd "gamemode survival"
+hand minecraft:bucket
+face $RC; c interact $RC >/dev/null; w 5
+same "an empty bucket on the chamber becomes a Quantum Infusion Bucket" "$(aae_held)" "$QBUCKET x1"
+same "and the output tank drops by 1000 mB" "$(aae_tank 0)" "$QI 15000"
+face $RC; c interact $RC >/dev/null; w 5
+same "the Quantum Infusion Bucket used on the chamber empties into the input tank" "$(aae_held) / $(aae_tank 1) / $(aae_tank 0)" "minecraft:bucket x1 / $QI 1000 / $QI 15000"
+cmd "gamemode creative"; cmd "clear @s"
+aae_new west
+cmd "setblock 24 100 3 ae2:sky_stone_tank"; w 5
+aae_sides FRONT
+aae_cards 4; aae_fill minecraft:empty 0 minecraft:water 4000; aae_put 0 advanced_ae:quantum_infused_dust
+eventually "auto-export pushes the crafted Quantum Infusion into a sky stone tank in front" 20 5 "$QI\", Amount: 1000" aae_data 24 100 3
+same "the chamber's output tank is then empty" "$(aae_tank 0)" "$EMPTY_TANK"
+cmd "setblock 24 100 3 minecraft:air"
+
+section "advanced_ae: slice 2 the other four reaction recipes"
+aae_new north
+aae_cards 4
+aae_recipe shatteredsingularity minecraft:lava 100 advanced_ae:shattered_singularity 2 'ae2:singularity*1' 'ae2:ender_dust*2' 'ae2:sky_dust*2'
+aae_recipe quantum_alloy $QI 1000 advanced_ae:quantum_alloy 1 'minecraft:copper_ingot*4' 'advanced_ae:shattered_singularity*4' 'ae2:singularity*4'
+aae_recipe quantum_alloy_plate $QI 1000 advanced_ae:quantum_alloy_plate 1 'advanced_ae:quantum_alloy*8' 'minecraft:netherite_ingot*2' 'minecraft:nether_star*1'
+aae_recipe quantum_processor_chamber minecraft:water 100 advanced_ae:quantum_processor 4 'advanced_ae:printed_quantum_processor*4' 'ae2:printed_silicon*4' 'minecraft:redstone*4'
+
+section "advanced_ae: slice 2 inscriber recipes"
+INS="31 101 6"
+cmd "setblock 31 100 6 ae2:creative_energy_cell"; cmd "setblock $INS ae2:inscriber"; w 40
+ins_put(){ cmd "item replace block $INS container.$1 with $2"; }
+ins_clear(){ local i; for i in 0 1 2 3; do ins_put $i minecraft:air; done; w 10; }
+ins_slots(){ echo "$(aae_slot 0 $INS) | $(aae_slot 1 $INS) | $(aae_slot 2 $INS)"; }
+# NAME TOP BOTTOM MIDDLE RESULT LEFTOVER: presses go in first, the middle starts the work.
+ins_recipe(){
+  ins_clear
+  ins_put 0 $2; ins_put 2 $3; ins_put 1 $4
+  eventually "inscriber $1 makes ${5#*:}" 40 10 "^$5 x1$" aae_slot 3 $INS
+  w 20
+  same "inscriber $1 leaves top | middle | bottom" "$(ins_slots)" "$6"
+}
+PRESS=advanced_ae:quantum_processor_press
+ins_recipe quantum_infused_dust minecraft:air minecraft:air advanced_ae:shattered_singularity advanced_ae:quantum_infused_dust "empty | empty | empty"
+ins_recipe quantum_processor_press ae2:engineering_processor_press ae2:logic_processor_press advanced_ae:shattered_singularity $PRESS "empty | empty | empty"
+ins_recipe quantum_processor_press_from_iron $PRESS minecraft:air minecraft:iron_block $PRESS "$PRESS x1 | empty | empty"
+ins_recipe quantum_processor_print $PRESS minecraft:air advanced_ae:quantum_alloy advanced_ae:printed_quantum_processor "$PRESS x1 | empty | empty"
+ins_recipe quantum_processor advanced_ae:printed_quantum_processor ae2:printed_silicon minecraft:redstone advanced_ae:quantum_processor "empty | empty | empty"
+ins_clear
+cmd "clear @s"; face $INS; cmd "gamemode survival"
+cmd "item replace entity @s hotbar.1 with $PRESS"; cmd "item replace entity @s hotbar.2 with advanced_ae:quantum_alloy"; cmd "item replace entity @s hotbar.3 with minecraft:dirt"
+c interact $INS >/dev/null; w 8
+check "the inscriber screen opens" "$(aae_title)" "Inscriber"
+aae_click_slot 3; c click slot-100000 >/dev/null; w 5
+same "control: the inscriber's press slot refuses dirt by hand" "$(aae_carried) / $(aae_slot 0 $INS)" "minecraft:dirt x1 / empty"
+aae_click_slot 3
+aae_click_slot 1; c click slot-100000 >/dev/null; w 5
+aae_click_slot 2; c click slot-100001 >/dev/null; w 5
+check "the clicks put the quantum press on top and the alloy in the middle" "$(ins_slots)" "^$PRESS x1 | \(advanced_ae:quantum_alloy x1\|empty\) | empty$"
+eventually "the quantum press and alloy go in by hand and print a circuit" 40 10 "^advanced_ae:printed_quantum_processor x1$" aae_slot 3 $INS
+aae_close; cmd "gamemode creative"; cmd "clear @s"
+
+section "advanced_ae: slice 2 crafting and stonecutting"
+# NAME RESULT COUNT GRID0..GRID8 ("-" is an empty cell)
+aae_craft(){
+  local name=$1 out=$2 n=$3 i=0 item; shift 3
+  cmd "setblock 30 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:air"; cmd "setblock 32 100 10 minecraft:chest"
+  cmd "setblock 31 100 10 minecraft:air"; cmd "setblock 31 100 10 minecraft:crafter[orientation=east_up]"
+  for item in "$@"; do
+    cmd "item replace block 31 100 10 container.$i with $([ "$item" = - ] && echo minecraft:air || echo "$item")"; i=$((i + 1))
+  done
+  cmd "setblock 30 100 10 minecraft:redstone_block"
+  eventually "a crafter makes $name: $n ${out#*:}" 10 5 "^$out x$n$" aae_slot 0 32 100 10
+  same "$name used the whole grid" "$(aae_items 31 100 10)" ""
+}
+AL=advanced_ae:quantum_alloy; AB=advanced_ae:quantum_alloy_block; QP=advanced_ae:quantum_processor; CC=ae2:cell_component_256k
+aae_craft quantum_alloy_block $AB 1 $AL $AL $AL $AL $AL $AL $AL $AL $AL
+aae_craft quantum_alloy_from_block $AL 9 $AB - - - - - - - -
+aae_craft quantum_alloy_block_stair advanced_ae:quantum_alloy_stairs 4 $AB - - $AB $AB - $AB $AB $AB
+aae_craft quantum_alloy_block_wall advanced_ae:quantum_alloy_wall 6 $AB $AB $AB $AB $AB $AB - - -
+aae_craft quantum_alloy_block_slab advanced_ae:quantum_alloy_slab 6 $AB $AB $AB - - - - - -
+aae_craft quantum_storage_component advanced_ae:quantum_storage_component 1 $QP ae2:spatial_cell_component_2 $QP $CC ae2:quartz_vibrant_glass $CC $QP $CC $QP
+cmd "setblock 30 100 10 minecraft:air"; cmd "kill @e[type=item]"
+check "control: an unknown recipe id is refused" "$(ae2say recipe give @s advanced_ae:no_such_recipe)" "Unknown recipe"
+for r in stairs wall slab; do
+  check "the stonecutting recipe quantum_alloy_$r exists" "$(ae2say recipe give @s advanced_ae:quantum_alloy_$r)" "Unlocked 1 recipe"
+done
+cmd "setblock 33 100 6 minecraft:stonecutter"; cmd "clear @s"; face 33 100 6; cmd "gamemode survival"
+cmd "item replace entity @s hotbar.0 with $AB 3"
+c interact 33 100 6 >/dev/null; w 8
+aae_click_slot 0; aae_click_slot 600
+cut_results(){ c menu | python3 -c 'import json, sys; print(" ".join(json.load(sys.stdin)["info"]["recipe_results"]))'; }
+cut_output(){ c menu | python3 -c 'import json, sys; print(" ".join("%s x%d" % (s["stack"]["item"], s["stack"]["count"]) for s in json.load(sys.stdin)["slots"] if s["slot"] == 650))'; }
+same "the stonecutter lists three results for an alloy block" "$(cut_results | tr ' ' '\n' | sort | paste -sd' ')" \
+  "advanced_ae:quantum_alloy_slab advanced_ae:quantum_alloy_stairs advanced_ae:quantum_alloy_wall"
+read -r SX SY <<< "$(aae_widget 600)"
+i=0
+for r in $(cut_results); do
+  c click-at $((SX + 40 + 16 * i)) $((SY - 9)) >/dev/null; w 5
+  same "stonecutting an alloy block into ${r#*:}" "$(cut_output)" "$r x$([ "$r" = advanced_ae:quantum_alloy_slab ] && echo 2 || echo 1)"
+  i=$((i + 1))
+done
+aae_close; cmd "gamemode creative"; cmd "clear @s"; cmd "setblock 33 100 6 minecraft:air"; cmd "kill @e[type=item]"
+
+section "advanced_ae: slice 2 the Quantum Infusion Bucket places the fluid, it flows, and a bucket picks it up"
+pad 40 -4 70 24 100
+c tp 50.5 100 13.5 >/dev/null; w 40
+cmd "gamemode survival"; hand $QBUCKET
+c look-at 50.5 100.0 10.5 >/dev/null; w 3; c use-item >/dev/null; w 5
+same "using the bucket on the floor leaves an empty bucket" "$(aae_held)" "minecraft:bucket x1"
+same "and places a source block" "$(aae_state 50 100 10)" "$QBLOCK[level=0]"
+eventually "it flows: 2 blocks away is level 2" 20 5 "^$QBLOCK\[level=2\]$" aae_state 52 100 10
+eventually "it reaches 7 blocks at level 7" 20 5 "^$QBLOCK\[level=7\]$" aae_state 57 100 10
+w 20
+same "and stops there" "$(aae_state 58 100 10)" "minecraft:air"
+cmd "gamemode creative"
+aae_cam 50.5 105 10.5 180 90 qi-pool-above
+aae_drawn "the flowing pool draws purple from above" 2000 "$(aae_png qi-pool-above)" quantum 500 200 1100 700
+c tp 50.5 100 13.5 >/dev/null; w 10
+cmd "gamemode survival"; hand minecraft:bucket
+c look-at 50.5 100.5 10.5 >/dev/null; w 3; c use-item >/dev/null; w 5
+same "an empty bucket on the source gives back the Quantum Infusion Bucket" "$(aae_held)" "$QBUCKET x1"
+eventually "and the pool drains away" 40 10 "^minecraft:air$" aae_state 52 100 10
+cmd "gamemode creative"; cmd "clear @s"
+
+section "advanced_ae: slice 2 flow speed and no infinite source"
+pad 76 -4 100 28 100
+c tp 88 102 18 >/dev/null; w 40
+aae_freeze
+cmd "setblock 92 100 3 $QBLOCK"
+aae_step 3
+same "3 ticks after placing, nothing has flowed yet" "$(aae_state 93 100 3)" "minecraft:air"
+aae_step 3
+same "after 6 ticks it has flowed one block (tick delay 5)" "$(aae_state 93 100 3)" "$QBLOCK[level=1]"
+aae_unfreeze
+cmd "setblock 92 100 3 minecraft:air"
+# Z BLOCK: a three-long trench with a source at each end.
+trench(){
+  cmd "fill 77 100 $(($1 - 1)) 81 100 $(($1 + 1)) minecraft:stone"; cmd "fill 78 100 $1 80 100 $1 minecraft:air"
+  cmd "setblock 78 100 $1 $2"; cmd "setblock 80 100 $1 $2"
+}
+trench 1 minecraft:water
+trench 5 $QBLOCK
+w 60
+same "control: two water sources turn the gap into a source" "$(aae_state 79 100 1)" "minecraft:water[level=0]"
+same "two Quantum Infusion sources only flow into the gap" "$(aae_state 79 100 5)" "$QBLOCK[level=1]"
+
+section "advanced_ae: slice 2 still and flowing sprites and the tint, beside vanilla water in the same shape"
+# A barrier in front keeps each source's front face drawn (flowing sprite); black concrete elsewhere gives one backdrop.
+cmd "fill 81 100 11 85 101 12 minecraft:black_concrete"; cmd "fill 81 101 13 85 101 13 minecraft:barrier"
+cmd "setblock 82 101 12 $QBLOCK"; cmd "setblock 84 101 12 minecraft:water"
+w 40
+same "both blocks are still sources" "$(aae_state 82 101 12) $(aae_state 84 101 12)" "$QBLOCK[level=0] minecraft:water[level=0]"
+aae_cam 83.5 101.5 14.5 180 0 qi-sides
+aae_cam 83.5 104.388 12.5 180 90 qi-top
+SIDE=$(aae_png qi-sides); TOP=$(aae_png qi-top)
+# Only the front face below eye level and the top face north of the eye have nothing but the backdrop behind them.
+aae_drawn "the flowing side face is tinted purple" 2000 "$SIDE" quantum 250 460 596 620
+aae_drawn "the still top face is tinted purple" 2000 "$TOP" quantum 475 348 675 444
+same "control: vanilla water counts no quantum pixels" "$(aae_px "$SIDE" quantum 1004 460 1350 620) $(aae_px "$TOP" quantum 928 348 1128 444)" "0 0"
+SAME_SIDE=$(aae_corr "$SIDE" "$SIDE" 250 460 1004 460 346 160)
+SAME_TOP=$(aae_corr "$TOP" "$TOP" 475 348 928 348 200 96)
+CROSS=$(aae_corr "$SIDE" "$TOP" 250 460 475 348 200 96)
+echo "  pattern correlation: sides against water's $SAME_SIDE, tops against water's $SAME_TOP, its side against its top $CROSS"
+same "its side draws the pattern of water's flowing side" "$(aae_within "$SAME_SIDE" 0.75 1)" yes
+same "its top draws the pattern of water's still top" "$(aae_within "$SAME_TOP" 0.75 1)" yes
+same "its side and its top draw different sprites" "$(aae_within "$CROSS" -1 0.5)" yes
+cmd "setblock 84 101 12 minecraft:black_concrete"
+
+section "advanced_ae: slice 2 the Reaction Chamber draws Quantum Infusion in the world and on its gauge"
+c tp 28 101 8 >/dev/null; w 20
+aae_new south
+aae_view rc-world-infusion-empty
+aae_fill minecraft:empty 0 $QI 16000; w 10
+aae_view rc-world-infusion
+BASE=$(aae_px "$(aae_png rc-world-infusion-empty)" quantum $VIEW_BOX); WET=$(aae_px "$(aae_png rc-world-infusion)" quantum $VIEW_BOX)
+echo "  quantum pixels in the chamber: empty $BASE, full $WET"
+aae_over "Quantum Infusion draws inside the block" $((WET - BASE)) 500
+aae_open
+shot rc-screen-infusion
+PNG=$(aae_png rc-screen-infusion); K=$(aae_scale "$PNG")
+aae_drawn "the input gauge draws Quantum Infusion" 300 "$PNG" quantum $((OX + 9)) $((OY + 21)) $((OX + 25)) $((OY + 79)) $K
+aae_hover 17 50; shot rc-screen-infusion-tooltip
+aae_close
+
+section "advanced_ae: slice 2 names, placing the alloy blocks, and render of blocks and items"
+for e in "quantum_infused_dust:Quantum Infused Dust" "quantum_alloy:Quantum Alloy" "quantum_alloy_plate:Quantum Alloy Plate" \
+  "shattered_singularity:Shattered Singularity" "quantum_processor_press:Inscriber Quantum Press" "printed_quantum_processor:Printed Quantum Circuit" \
+  "quantum_processor:Quantum Processor" "quantum_storage_component:Quantum Storage Component" "quantum_infusion_bucket:Quantum Infusion Bucket" \
+  "quantum_alloy_block:Quantum Alloy Block" "quantum_alloy_stairs:Quantum Alloy Stairs" "quantum_alloy_wall:Quantum Alloy Wall" "quantum_alloy_slab:Quantum Alloy Slab"; do
+  check "advanced_ae:${e%%:*} is named ${e#*:}" "$(ae2say give @s advanced_ae:${e%%:*})" "\[${e#*:}\]"
+done
+cmd "clear @s"
+x=80
+for b in $ALLOYS; do
+  c tp $x.5 100 23.5 >/dev/null; w 10; c look-at $x.5 100.0 20.5 >/dev/null; w 3
+  hand advanced_ae:$b
+  c interact $x 99 20 up >/dev/null; w 5
+  check "$b places by hand" "$(aae_state $x 100 20)" "^advanced_ae:$b\(\[\|$\)"
+  x=$((x + 2))
+done
+cmd "clear @s"
+# NAME: the four placed alloy blocks, level with them from the south.
+aae_row(){
+  local png b x0
+  aae_cam 83.5 100.5 25 180 0 "$1"
+  png=$(aae_png "$1")
+  set -- 305 588 870 1153
+  for b in $ALLOYS; do
+    x0=$1; shift
+    aae_drawn "$b draws its texture in the world" 500 "$png" quantum $x0 375 $((x0 + 142)) 530
+    same "$b shows no missing-texture pixels" "$(aae_px "$png" missing $x0 375 $((x0 + 142)) 530)" 0
+  done
+}
+# EMPTY_PNG PNG SLOT: pixels of the slot changed where vanilla's bucket sprite is transparent.
+aae_spill(){
+  python3 - "$RESOURCES/assets/minecraft/textures/item/bucket.png" "$@" <<'PY'
+import sys
+from PIL import Image
+shape = Image.open(sys.argv[1]).convert("RGBA")
+a, b = (Image.open(p).convert("RGB") for p in sys.argv[2:4])
+k, left = a.width / 534.0, 179 + 20 * int(sys.argv[4])
+n = 0
+for x in range(int(left * k) + 1, int((left + 16) * k) - 1):
+    for y in range(int(281 * k) + 1, int(297 * k) - 1):
+        tx, ty = int(x / k - left), int(y / k - 281)
+        if shape.getpixel((tx, ty))[3] == 0 and sum(abs(i - j) for i, j in zip(a.getpixel((x, y)), b.getpixel((x, y)))) > 40:
+            n += 1
+print(n)
+PY
+}
+# TAG ITEM...: the items in the hotbar, each slot compared with the same hotbar empty.
+aae_hud(){
+  local tag=$1 i=0 item png empty k x0; shift
+  cmd "gamemode creative"; cmd "clear @s"; c select 9 >/dev/null; w 20
+  shot hud-empty-$tag
+  for item in "$@"; do cmd "item replace entity @s hotbar.$i with advanced_ae:$item"; i=$((i + 1)); done
+  w 20; shot hud-$tag
+  empty=$(aae_png hud-empty-$tag); png=$(aae_png hud-$tag); k=$(aae_scale "$png")
+  i=0
+  for item in "$@"; do
+    x0=$((179 + 20 * i))
+    aae_over "$item draws an icon in the hotbar ($tag)" "$(aae_diff "$empty" "$png" $x0 281 $((x0 + 16)) 297 $k)" 200
+    same "$item's icon has no missing-texture pixels ($tag)" "$(aae_px "$png" missing $x0 281 $((x0 + 16)) 297 $k)" 0
+    if [ "$item" = quantum_infusion_bucket ]; then
+      aae_drawn "the bucket icon's fluid is tinted purple ($tag)" 20 "$png" quantum $x0 281 $((x0 + 16)) 297 $k
+      same "the bucket icon draws its fluid inside the bucket only ($tag)" "$(aae_spill "$empty" "$png" $i)" 0
+    fi
+    i=$((i + 1))
+  done
+}
+aae_row qi-alloy-row
+aae_hud materials $MATERIALS
+aae_hud alloys $ALLOYS
+cmd "clear @s"; cmd "item replace entity @s hotbar.1 with advanced_ae:quantum_alloy"; cmd "item replace entity @s hotbar.2 with advanced_ae:quantum_alloy_plate"
+w 220
+c select 2 >/dev/null; w 5; shot name-common
+c select 3 >/dev/null; w 5; shot name-epic
+K=$(aae_scale "$(aae_png name-epic)")
+same "control: the Quantum Alloy's held name is not epic purple" "$(aae_px "$(aae_png name-common)" epic 180 245 354 270 $K)" 0
+aae_drawn "the Quantum Alloy Plate's held name is epic purple" 50 "$(aae_png name-epic)" epic 180 245 354 270 $K
+
+section "advanced_ae: slice 2 breaking the alloy blocks"
+# TOOL: every item lying around or picked up besides TOOL, as "item*count" words.
+aae_loot(){
+  python3 -c '
+import collections, json, sys
+tool, dropped, inventory = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+t = collections.Counter(inventory["counts"])
+t.pop(tool, None)
+for e in dropped["entities"]: t[e["item"]["item"]] += e["item"]["count"]
+print(" ".join("%s*%d" % kv for kv in sorted(t.items())))' "$1" "$(c entities 12 item)" "$(c inventory)"
+}
+# BLOCK TOOL WANT: break one placed alloy block with TOOL in survival (a stone pickaxe takes about 31 s).
+aae_break(){
+  cmd "gamemode creative"; cmd "kill @e[type=item]"; cmd "clear @s"; cmd "setblock 88 100 24 $1"
+  c tp 88.5 100 27.4 >/dev/null; w 10
+  cmd "gamemode survival"; hand $2
+  c break 88 100 24 --timeout 60 >/dev/null; w 20
+  same "$1 broken with ${2#*:}: the block is gone" "$(aae_state 88 100 24)" "minecraft:air"
+  same "$1 broken with ${2#*:} drops [$3]" "$(aae_loot $2)" "$3"
+}
+for b in $ALLOYS; do aae_break advanced_ae:$b minecraft:iron_pickaxe "advanced_ae:$b*1"; done
+aae_break advanced_ae:quantum_alloy_block minecraft:stone_pickaxe ""
+cmd "gamemode creative"; cmd "kill @e[type=item]"; cmd "clear @s"
+
+section "advanced_ae: slice 2 fluid, alloy blocks and items persist across kit_relaunch"
+c tp 28 101 8 >/dev/null; w 20
+aae_new north
+aae_fill $QI 3000 $QI 5000
+i=0
+for item in $MATERIALS; do cmd "item replace entity @s hotbar.$i with advanced_ae:$item"; i=$((i + 1)); done
+w 10
+aae_world(){
+  local x out=""
+  for x in 80 82 84 86; do out="$out $(aae_state $x 100 20)"; done
+  echo "$(aae_tank 0) | $(aae_tank 1) | $(aae_state 82 101 12) |$out | $(aae_hotbar)"
+}
+BEFORE=$(aae_world)
+echo "  before: $BEFORE"
+check "the state to save has both tanks and the source" "$BEFORE" "^$QI 3000 | $QI 5000 | $QBLOCK\[level=0\] |"
+aae_reload
+same "after a restart tanks, source block, alloy blocks and items are unchanged" "$(aae_world)" "$BEFORE"
+c tp 88 102 18 >/dev/null; w 60
+aae_row qi-alloy-row-reloaded
+aae_cam 83.5 104.388 12.5 180 90 qi-top-reloaded
+aae_drawn "the source still draws purple after the restart" 2000 "$(aae_png qi-top-reloaded)" quantum 475 348 675 444
+aae_hud reloaded $MATERIALS
+cmd "clear @s"
 
 section "advanced_ae: slice 3 (advanced pattern provider and encoder)"
 skip "slice 3: advanced_ae:small_adv_pattern_provider and adv_pattern_provider join the ME network at ME_PORT"

@@ -11,6 +11,7 @@
     "ae2:smooth_quartz_wall",
     "ae2:quartz_brick_wall",
     "ae2:chiseled_quartz_wall",
-    "ae2:quartz_pillar_wall"
+    "ae2:quartz_pillar_wall",
+    "advanced_ae:quantum_alloy_wall"
   ]
 }

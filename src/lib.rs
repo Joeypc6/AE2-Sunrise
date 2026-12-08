@@ -1082,6 +1082,13 @@ impl Hooks for Mod {
         screens::panels_clear();
     }
 
+    /// The addons' world fluid models (api::fluids).
+    fn register_fluid_models(&self, _context: &RegistrationContext, event: &mut RegisterFluidModelsEvent<'_>) {
+        for model in crate::api::fluids::fluid_models() {
+            event.register(model);
+        }
+    }
+
     /// CellState.getStateColor on the cell's light (StorageCellItem's colour handler).
     fn register_item_tint_sources(&self, _context: &RegistrationContext, event: &mut RegisterItemTintSourcesEvent<'_>) {
         let Ok(id) = Identifier::parse(CELL_TINT) else { return };
