@@ -163,6 +163,7 @@ fn register_slice2(r: &mut dyn Registrar, cx: &RegistrationContext) {
 pub(crate) fn client_forget() {
     pattern_access::client_forget();
     filter::forget();
+    inscriber::client_forget();
     caner::client_forget();
     cutter::client_forget();
 }

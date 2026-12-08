@@ -1,7 +1,7 @@
 //! Upstream `GuiExIOPort` over AE2's `io_port.json`: AE2's 12 cell slots and toolbar, a five-slot card panel and its own title.
 
 use super::CARD_SLOTS;
-use crate::api::menu::{IO_PORT_DIRECTION, IO_PORT_FULLNESS, IO_PORT_REDSTONE, client_screen_data, side_panel, state_button, translate};
+use crate::api::menu::{IO_PORT_DIRECTION, IO_PORT_FULLNESS, IO_PORT_REDSTONE, side_panel, state_button, translate};
 use mod_api::*;
 
 const WIDTH: f32 = 176.0;
@@ -138,7 +138,7 @@ pub(super) fn menu_screen(_host: &dyn ClientHost, _open: MenuScreenOpen<'_>) -> 
     Some(
         MenuScreen::new(layout())
             .with_draw(|host, frame, d| draw(host, d, frame.data, frame.origin))
-            .with_click(|_host, frame, _right| button_at(&client_screen_data(), frame.at))
+            .with_click(|_host, frame, _right| button_at(frame.data, frame.at))
             .with_tooltip(|host, frame, _slot, lines| {
                 // A filled slot arrives with its item's lines, which stay as they are.
                 if lines.is_empty() {

@@ -155,12 +155,18 @@ fn held_key(host: &dyn Host, stack: &ItemStack) -> (AeKey, u32) {
 /// `isDone` then `eject`: the container and what is left in the tank back toward the pattern's provider.
 fn eject_done(scope: &mut BlockEntityScope<'_>, pos: Pos) {
     let Some((nbt, stack)) = scope.with_view(|v| (v.nbt().clone(), v.item_slot(0).and_then(|s| s.to_owned()))) else { return };
-    let Some(stack) = stack else { return };
-    let (key, count) = held_key(&*scope.host(), &stack);
-    if !logic::is_done(logic::read_target(&nbt).as_ref(), Some((&key, count))) {
-        return;
-    }
     let Some(side) = logic::read_eject_side(&nbt) else { return };
+    let item_count = if let Some(stack) = &stack {
+        let (key, count) = held_key(&*scope.host(), stack);
+        if !logic::is_done(logic::read_target(&nbt).as_ref(), Some((&key, count))) {
+            return;
+        }
+        count
+    } else if logic::read_tank(&nbt).is_some() {
+        0
+    } else {
+        return;
+    };
     let host = scope.host();
     let Some(level) = host.level(host.dimension()) else { return };
     let n = side.normal();
@@ -169,7 +175,7 @@ fn eject_done(scope: &mut BlockEntityScope<'_>, pos: Pos) {
     if level.capability(host, &ITEMS, neighbour, Some(side.opposite())).is_none() {
         return;
     }
-    let item_went = eject::item_slot_to(scope, pos, 0, side, count) > 0;
+    let item_went = item_count == 0 || eject::item_slot_to(scope, pos, 0, side, item_count) == item_count;
     let mut all_fluid_went = true;
     if let Some((fluid, held)) = logic::read_tank(&nbt) {
         let offer = held.clamp(0, i64::from(u32::MAX)) as u32;

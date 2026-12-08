@@ -54,6 +54,10 @@ pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
     }
 }
 
+pub(crate) fn client_forget() {
+    render::forget();
+}
+
 pub(crate) fn forget_all() {
     host::forget();
     render::forget();
