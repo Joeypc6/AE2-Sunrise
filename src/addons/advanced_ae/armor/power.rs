@@ -1,4 +1,4 @@
-//! Quantum Armor's AE battery and what spends it: wear (`damageItem`) and the worn piece's tick (`tickUpgrades`).
+//! Quantum Armor's AE battery, wear (`damageItem`) and the worn piece's tick: the only owner of tick effects and charges.
 
 use super::grid::tick_grid_cards;
 use super::wire::{self, Apply, CARDS, CHARGE_RATE, Installed, PIECES, Piece};
@@ -104,13 +104,75 @@ pub(super) fn tick(host: &mut dyn ServerHost, player: PlayerRef, piece: Piece, p
     let Some(before) = place.with_stack(host, |s| s.project()).flatten() else { return };
     let mut stack = before.clone();
     let creative = player.is_creative(&*host) == Some(true);
-    tick_cards(host, player, piece, &mut stack, creative);
-    if piece == Piece::Head {
-        night_vision(host, player, &mut stack, creative);
-    }
+    tick_piece(&mut Live { host: &mut *host, player }, piece, &mut stack, creative);
     tick_grid_cards(host, player, piece.slot(), &mut stack);
     if stack != before {
         write_data(host, place, &stack);
+    }
+}
+
+/// What a piece's tick does to its wearer; what that costs is decided in `tick_piece`.
+trait Wearer {
+    fn motion(&mut self) -> Motion;
+    fn flying(&mut self) -> bool;
+    /// True when this call is what let the player fly.
+    fn grant_flight(&mut self) -> bool;
+    fn magnet(&mut self, state: &Installed) -> bool;
+    fn regenerate(&mut self);
+    /// The ticks left of the wearer's Night Vision.
+    fn night_vision(&mut self) -> Option<i32>;
+    fn add_night_vision(&mut self);
+    fn remove_night_vision(&mut self);
+}
+
+struct Live<'a> {
+    host: &'a mut dyn ServerHost,
+    player: PlayerRef,
+}
+
+impl Wearer for Live<'_> {
+    fn motion(&mut self) -> Motion {
+        motion(self.host, self.player)
+    }
+
+    fn flying(&mut self) -> bool {
+        self.player.abilities(&*self.host).is_some_and(|a| a.flying)
+    }
+
+    fn grant_flight(&mut self) -> bool {
+        grant_flight(self.host, self.player)
+    }
+
+    fn magnet(&mut self, state: &Installed) -> bool {
+        magnet(self.host, self.player, state)
+    }
+
+    fn regenerate(&mut self) {
+        LivingRef::new(self.player.entity()).heal(self.host, REGENERATION);
+    }
+
+    fn night_vision(&mut self) -> Option<i32> {
+        let effect = self.host.effect_key(NIGHT_VISION)?;
+        LivingRef::new(self.player.entity()).effect(&*self.host, effect).map(|e| e.duration)
+    }
+
+    fn add_night_vision(&mut self) {
+        let Some(effect) = self.host.effect_key(NIGHT_VISION) else { return };
+        let night = ActiveEffect::new(effect, NIGHT_VISION_TICKS, 0, false, false, false);
+        LivingRef::new(self.player.entity()).add_effect(self.host, &night);
+    }
+
+    fn remove_night_vision(&mut self) {
+        let Some(effect) = self.host.effect_key(NIGHT_VISION) else { return };
+        LivingRef::new(self.player.entity()).remove_effect(self.host, effect);
+    }
+}
+
+/// Every tick effect and tick charge of one worn piece, the grid cards' aside (`grid.rs`).
+fn tick_piece(wearer: &mut dyn Wearer, piece: Piece, stack: &mut ItemStack, creative: bool) {
+    tick_cards(wearer, piece, stack, creative);
+    if piece == Piece::Head {
+        night_vision(wearer, stack, creative);
     }
 }
 
@@ -155,7 +217,7 @@ pub(super) const fn upgrades_of(piece: Piece) -> &'static [&'static str] {
 }
 
 /// The grid cards charge themselves in `grid.rs`; PASSIVE_USE cards are charged where they act.
-fn tick_cards(host: &mut dyn ServerHost, player: PlayerRef, piece: Piece, stack: &mut ItemStack, creative: bool) {
+fn tick_cards(wearer: &mut dyn Wearer, piece: Piece, stack: &mut ItemStack, creative: bool) {
     let installed = wire::installed(stack);
     for id in upgrades_of(piece) {
         let Some((card, state)) = installed.iter().find(|(i, _)| CARDS[*i].id == *id) else { continue };
@@ -165,14 +227,13 @@ fn tick_cards(host: &mut dyn ServerHost, player: PlayerRef, piece: Piece, stack:
             && match (spec.apply, spec.id) {
                 (Apply::Buff, _) => true,
                 (_, ids::WALK_SPEED_CARD | ids::SPRINT_SPEED_CARD | ids::SWIM_SPEED_CARD) => {
-                    let motion = motion(host, player);
-                    speed_acts(card, state.value, wire::powered(stack, card), motion)
+                    speed_acts(card, state.value, wire::powered(stack, card), wearer.motion())
                 }
-                (_, ids::FLIGHT_CARD) => wire::powered(stack, card) && grant_flight(host, player),
-                (_, ids::MAGNET_CARD) => wire::powered(stack, card) && magnet(host, player, state),
+                (_, ids::FLIGHT_CARD) => wire::powered(stack, card) && wearer.grant_flight(),
+                (_, ids::MAGNET_CARD) => wire::powered(stack, card) && wearer.magnet(state),
                 (_, ids::REGENERATION_CARD) => {
                     wire::powered(stack, card) && {
-                        LivingRef::new(player.entity()).heal(host, REGENERATION);
+                        wearer.regenerate();
                         true
                     }
                 }
@@ -182,7 +243,7 @@ fn tick_cards(host: &mut dyn ServerHost, player: PlayerRef, piece: Piece, stack:
             wire::charge(stack, f64::from(spec.cost), creative);
         }
         // Upstream charges flying on top of the ability, whatever the switch says.
-        if spec.id == ids::FLIGHT_CARD && player.abilities(&*host).is_some_and(|a| a.flying) {
+        if spec.id == ids::FLIGHT_CARD && wearer.flying() {
             wire::charge(stack, f64::from(spec.cost), creative);
         }
     }
@@ -323,8 +384,8 @@ fn night_vision_step(on: bool, activated: bool, remaining: Option<i32>) -> Night
     }
 }
 
-/// AAEPlayerEvents.playerTickStart's helmet half.
-fn night_vision(host: &mut dyn ServerHost, player: PlayerRef, stack: &mut ItemStack, creative: bool) {
+/// AAEPlayerEvents.playerTickStart's helmet half; upstream charges a renewal on top of the Buff's tick charge.
+fn night_vision(wearer: &mut dyn Wearer, stack: &mut ItemStack, creative: bool) {
     let on = active(stack, ids::NIGHT_VISION_CARD);
     let mut data: Compound = stack.get(&CustomData).unwrap_or_default();
     let key = JavaString::from(NIGHT_VISION_KEY);
@@ -332,12 +393,9 @@ fn night_vision(host: &mut dyn ServerHost, player: PlayerRef, stack: &mut ItemSt
     if !on && !activated {
         return;
     }
-    let Some(effect) = host.effect_key(NIGHT_VISION) else { return };
-    let living = LivingRef::new(player.entity());
-    let remaining = living.effect(&*host, effect).map(|e| e.duration);
-    match night_vision_step(on, activated, remaining) {
+    match night_vision_step(on, activated, wearer.night_vision()) {
         NightVision::Renew => {
-            living.add_effect(host, &ActiveEffect::new(effect, NIGHT_VISION_TICKS, 0, false, false, false));
+            wearer.add_night_vision();
             data.insert(key, Tag::Byte(1));
             let _ = stack.set(&CustomData, data);
             if let Some(card) = card(ids::NIGHT_VISION_CARD) {
@@ -345,7 +403,7 @@ fn night_vision(host: &mut dyn ServerHost, player: PlayerRef, stack: &mut ItemSt
             }
         }
         NightVision::Remove => {
-            living.remove_effect(host, effect);
+            wearer.remove_night_vision();
             data.remove(&key);
             let _ = stack.set(&CustomData, data);
         }
@@ -356,9 +414,95 @@ fn night_vision(host: &mut dyn ServerHost, player: PlayerRef, stack: &mut ItemSt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::storage::{item_power, set_item_power};
 
     fn index(id: &str) -> usize {
         card(id).unwrap()
+    }
+
+    const FULL: f64 = 1_000_000.0;
+
+    /// A flying wearer who may already fly, recording what the tick did to them.
+    #[derive(Default)]
+    struct Fake {
+        vision: Option<i32>,
+        did: Vec<&'static str>,
+    }
+
+    impl Wearer for Fake {
+        fn motion(&mut self) -> Motion {
+            Motion { flying: true, can_fly: true, ..Motion::default() }
+        }
+        fn flying(&mut self) -> bool {
+            true
+        }
+        fn grant_flight(&mut self) -> bool {
+            self.did.push("flight");
+            false
+        }
+        fn magnet(&mut self, _state: &Installed) -> bool {
+            self.did.push("magnet");
+            true
+        }
+        fn regenerate(&mut self) {
+            self.did.push("regeneration");
+        }
+        fn night_vision(&mut self) -> Option<i32> {
+            self.vision
+        }
+        fn add_night_vision(&mut self) {
+            self.did.push("night vision");
+        }
+        fn remove_night_vision(&mut self) {
+            self.did.push("night vision removed");
+        }
+    }
+
+    /// A charged piece with every card it takes installed and switched on.
+    fn loaded(piece: Piece) -> ItemStack {
+        let mut stack = ItemStack::of(mod_api::__private::parts_installation::item_key(1));
+        set_item_power(&mut stack, FULL);
+        for id in upgrades_of(piece) {
+            wire::set_installed(&mut stack, index(id), Some(Installed::fresh(index(id))));
+        }
+        stack
+    }
+
+    fn spent_in_a_tick(piece: Piece, wearer: &mut Fake) -> f64 {
+        let mut stack = loaded(piece);
+        tick_piece(wearer, piece, &mut stack, false);
+        FULL - item_power(&stack)
+    }
+
+    #[test]
+    fn a_full_set_pays_each_tick_charge_once_and_runs_each_effect_once() {
+        let mut wearer = Fake { vision: Some(NIGHT_VISION_TICKS), ..Fake::default() };
+        let spent = [Piece::Head, Piece::Chest, Piece::Legs, Piece::Feet].map(|p| spent_in_a_tick(p, &mut wearer));
+        // Magnet, Luck, Night Vision; Flight in the air, HP, Regeneration, Strength, Attack Speed.
+        let head = 5.0 + 10.0 + 10.0;
+        let chest = 10.0 + 10.0 + 10.0 + 10.0 + 10.0;
+        // Walk, Reach; Evasion, Flight Drift: grid and on-use cards cost nothing here.
+        let (legs, feet) = (10.0 + 10.0, 10.0 + 10.0);
+        assert_eq!(spent, [head, chest, legs, feet].map(|c| c * crate::api::storage::power_usage_multiplier()));
+        assert_eq!(wearer.did, ["magnet", "flight", "regeneration"]);
+    }
+
+    #[test]
+    fn a_night_vision_renewal_is_one_charge_on_top_of_the_tick() {
+        let steady = spent_in_a_tick(Piece::Head, &mut Fake { vision: Some(NIGHT_VISION_TICKS), ..Fake::default() });
+        let mut wearer = Fake::default();
+        let renewing = spent_in_a_tick(Piece::Head, &mut wearer);
+        assert_eq!(renewing - steady, 10.0 * crate::api::storage::power_usage_multiplier());
+        assert_eq!(wearer.did, ["magnet", "night vision"]);
+    }
+
+    #[test]
+    fn creative_players_run_the_effects_for_free() {
+        let mut stack = loaded(Piece::Chest);
+        let mut wearer = Fake::default();
+        tick_piece(&mut wearer, Piece::Chest, &mut stack, true);
+        assert_eq!(item_power(&stack), FULL);
+        assert_eq!(wearer.did, ["flight", "regeneration"]);
     }
 
     #[test]

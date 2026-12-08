@@ -2,17 +2,18 @@
 
 Audited 2026-12-08 against AdvancedAE 1.3.6-1.20.1 (`forge/1.20.1` @ `3137d63403`, AE2 15.4.9, AE2AddonLib
 1.0.4), on `int/aae2` @ `4312638` (slice 2 wired); the Slice 3 rows were added on `int/aae3` and stay untested until `aae3-ingame`,
-and the Slice 4 rows were added on `int/aae4` and stay untested until `aae4-ingame`.
+the Slice 4 rows were added on `int/aae4` and stay untested until `aae4-ingame`,
+and the Slice 5 rows were added on `int/aae5` and stay untested until `aae5-ingame`.
 
-**Parity: 28%** (42 of 150 rows are Same).
+**Parity: 26%** (42 of 159 rows are Same).
 
 | Status | Rows |
 |---|---:|
 | Same | 42 |
-| deliberate difference | 15 |
-| engine-blocked | 13 |
-| missing | 47 |
-| untested | 33 |
+| deliberate difference | 17 |
+| engine-blocked | 16 |
+| missing | 17 |
+| untested | 67 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but
 differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there.
@@ -76,34 +77,34 @@ quantum alloy block's connected textures and the fluid textures have been checke
 | Advanced Pattern Provider Capacity Upgrade (`advanced_ae:adv_pattern_provider_capacity_upgrade`) | untested | Slice 3; no in-game run yet |
 | Advanced Processing Pattern (`advanced_ae:adv_processing_pattern`) | untested | Slice 3; no in-game run yet |
 | Advanced Pattern Encoder (`advanced_ae:adv_pattern_encoder`) | untested | Slice 3; no in-game run yet |
-| Quantum Helmet (`advanced_ae:quantum_helmet`) | missing | Slice 5 |
-| Quantum Chestplate (`advanced_ae:quantum_chestplate`) | missing | Slice 5 |
-| Quantum Leggings (`advanced_ae:quantum_leggings`) | missing | Slice 5 |
-| Quantum Boots (`advanced_ae:quantum_boots`) | missing | Slice 5 |
-| Quantum Upgrade Base Card (`advanced_ae:quantum_upgrade_base`) | missing | Slice 5 |
-| Walk Speed Card (`advanced_ae:walk_speed_card`) | missing | Slice 5 |
-| Sprint Speed Card (`advanced_ae:sprint_speed_card`) | missing | Slice 5 |
-| Step Assist Card (`advanced_ae:step_assist_card`) | missing | Slice 5 |
-| Jump Height Card (`advanced_ae:jump_height_card`) | missing | Slice 5 |
-| Lava Immunity Card (`advanced_ae:lava_immunity_card`) | missing | Slice 5 |
-| Flight Card (`advanced_ae:flight_card`) | missing | Slice 5 |
-| Water Breathing Card (`advanced_ae:water_breathing_card`) | missing | Slice 5 |
-| Auto Feeding Card (`advanced_ae:auto_feeding_card`) | missing | Slice 5 |
-| Auto Stock Card (`advanced_ae:auto_stock_card`) | missing | Slice 5 |
-| Magnet Card (`advanced_ae:magnet_card`) | missing | Slice 5 |
-| HP Buffer Card (`advanced_ae:hp_buffer_card`) | missing | Slice 5 |
-| Evasion Card (`advanced_ae:evasion_card`) | missing | Slice 5 |
-| Regeneration Card (`advanced_ae:regeneration_card`) | missing | Slice 5 |
-| Strength Card (`advanced_ae:strength_card`) | missing | Slice 5 |
-| Attack Speed Card (`advanced_ae:attack_speed_card`) | missing | Slice 5 |
-| Luck Card (`advanced_ae:luck_card`) | missing | Slice 5 |
-| Reach Card (`advanced_ae:reach_card`) | missing | Slice 5 |
-| Swim Speed Card (`advanced_ae:swim_speed_card`) | missing | Slice 5 |
-| Night Vision Card (`advanced_ae:night_vision_card`) | missing | Slice 5 |
-| Flight Drift Card (`advanced_ae:flight_drift_card`) | missing | Slice 5 |
-| ME Recharging Card (`advanced_ae:recharging_card`) | missing | Slice 5 |
-| Portable Workbench Card (`advanced_ae:portable_workbench_card`) | missing | Slice 5 |
-| Pick Craft Card (`advanced_ae:pick_craft_card`) | missing | Slice 5 |
+| Quantum Helmet (`advanced_ae:quantum_helmet`) | untested | Slice 5; built, wired and unit-tested, no in-game run yet |
+| Quantum Chestplate (`advanced_ae:quantum_chestplate`) | untested | Slice 5; no in-game run yet |
+| Quantum Leggings (`advanced_ae:quantum_leggings`) | untested | Slice 5; no in-game run yet |
+| Quantum Boots (`advanced_ae:quantum_boots`) | untested | Slice 5; no in-game run yet |
+| Quantum Upgrade Base Card (`advanced_ae:quantum_upgrade_base`) | untested | Slice 5; no in-game run yet |
+| Walk Speed Card (`advanced_ae:walk_speed_card`) | untested | Slice 5; no in-game run yet. A slowing value still adds its own push while flying, where upstream adds only the Flight card's |
+| Sprint Speed Card (`advanced_ae:sprint_speed_card`) | untested | Slice 5; no in-game run yet |
+| Step Assist Card (`advanced_ae:step_assist_card`) | untested | Slice 5; no in-game run yet |
+| Jump Height Card (`advanced_ae:jump_height_card`) | untested | Slice 5; no in-game run yet |
+| Lava Immunity Card (`advanced_ae:lava_immunity_card`) | untested | Slice 5; no in-game run yet |
+| Flight Card (`advanced_ae:flight_card`) | untested | Slice 5; no in-game run yet |
+| Water Breathing Card (`advanced_ae:water_breathing_card`) | untested | Slice 5; no in-game run yet. Charged only on ticks it grants breath; upstream charges every breathing tick |
+| Auto Feeding Card (`advanced_ae:auto_feeding_card`) | untested | Slice 5; no in-game run yet |
+| Auto Stock Card (`advanced_ae:auto_stock_card`) | untested | Slice 5; no in-game run yet |
+| Magnet Card (`advanced_ae:magnet_card`) | untested | Slice 5; no in-game run yet |
+| HP Buffer Card (`advanced_ae:hp_buffer_card`) | untested | Slice 5; no in-game run yet |
+| Evasion Card (`advanced_ae:evasion_card`) | untested | Slice 5; no in-game run yet |
+| Regeneration Card (`advanced_ae:regeneration_card`) | untested | Slice 5; no in-game run yet |
+| Strength Card (`advanced_ae:strength_card`) | untested | Slice 5; no in-game run yet |
+| Attack Speed Card (`advanced_ae:attack_speed_card`) | untested | Slice 5; no in-game run yet |
+| Luck Card (`advanced_ae:luck_card`) | untested | Slice 5; no in-game run yet |
+| Reach Card (`advanced_ae:reach_card`) | untested | Slice 5; no in-game run yet |
+| Swim Speed Card (`advanced_ae:swim_speed_card`) | untested | Slice 5; no in-game run yet |
+| Night Vision Card (`advanced_ae:night_vision_card`) | untested | Slice 5; no in-game run yet |
+| Flight Drift Card (`advanced_ae:flight_drift_card`) | untested | Slice 5; no in-game run yet |
+| ME Recharging Card (`advanced_ae:recharging_card`) | untested | Slice 5; no in-game run yet |
+| Portable Workbench Card (`advanced_ae:portable_workbench_card`) | untested | Slice 5; no in-game run yet |
+| Pick Craft Card (`advanced_ae:pick_craft_card`) | untested | Slice 5; no in-game run yet. Targets the block's own item, not the cable-bus part aimed at |
 | ME Stock Export Bus (`advanced_ae:stock_export_bus_part`) | missing | No slice yet |
 | ME Import Export Bus (`advanced_ae:import_export_bus_part`) | missing | No slice yet |
 | ME Advanced IO Bus (`advanced_ae:advanced_io_bus_part`) | missing | No slice yet |
@@ -181,7 +182,7 @@ quantum alloy block's connected textures and the fluid textures have been checke
 | `eaeadvpatpro` (ExtendedAE Pattern Provider → Advanced Extended Pattern Provider) | untested | Slice 3; shipped as a plain shaped recipe on `extendedae:ex_pattern_provider`, none crafted in game yet |
 | `quantum_processor_print_eae` (ExtendedAE circuit cutter) | missing | Slice 2; ExtendedAE is ported in this fork, so this can ship once `extendedae:circuit_cutter` exists |
 | Quantum computer recipes | untested | Slice 4; all 8 shipped, none crafted in game yet |
-| Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | missing | Slice 5 |
+| Quantum armor, base card and 23 upgrade card recipes; armor reset recipes | untested | Slice 5; all 32 shipped and pinned by a unit test, none crafted in game yet |
 | `quantum_infused_dust_crushed` (Mekanism crushing) | engine-blocked | Mekanism is not ported here (workstream decision) |
 | Quantum crafter, terminals, buses, throughput monitor recipes | missing | No slice yet |
 
@@ -222,9 +223,18 @@ quantum alloy block's connected textures and the fluid textures have been checke
 
 | Feature | Status | Notes |
 |---|---|---|
-| Four powered, grid-linked armor pieces with upgrade slots and their config screens | missing | Slice 5 |
-| Upgrade effects (movement, flight, magnet, auto feed and stock, combat, regeneration, recharging) and hotkeys | missing | Slice 5 |
-| Curios slot for the pattern encoder and armor integration | missing | Slice 5; Curios is not on Sunrise |
+| Armor pieces: AE battery, charger, Wireless Access Point link, no wear, damage absorption, fall negation, break speed, piglin neutrality | untested | Slice 5 |
+| Config, number, filter and magnet screens: card install after 10 ticks, toggle, configure, uninstall | untested | Slice 5 |
+| Upgrade effects (movement, flight, magnet, auto feed and stock, combat, regeneration, recharging) and their AE costs | untested | Slice 5 |
+| Hotkeys: config screen, magnet, auto stock and night vision toggles, Portable Workbench, Pick-Craft | untested | Slice 5 |
+| Quantum armor 3D model (GeckoLib) | untested | Slice 5; GeckoLib is optional, and without it no Quantum model is added |
+| Worn model emissive glow mask | engine-blocked | No emissive layer in the GeckoLib port (D-3) |
+| Per-stack tint colour on the worn model and the style screen | deliberate difference | Fixed purple `0x7110A5`, no style screen (D-3) |
+| Flight up/down boost and drift input | deliberate difference | Read from the client's movement input, not a key packet (F-3) |
+| Pattern encoder in a Curios slot, and recharging items in Curios slots | engine-blocked | Curios is not on Sunrise |
+| Mekanism and AppliedFlux armor charging | engine-blocked | Neither is ported |
+| Fully charged armor variants in the creative tab | missing | Addons get no creative-tab contents hook |
+| Upgrade card hover text (what it does, which pieces take it) | missing | The cards have no item Part |
 
 ## Integration
 

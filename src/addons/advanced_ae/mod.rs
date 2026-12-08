@@ -177,12 +177,14 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
 }
 
 pub(crate) fn forget_all() {
+    armor::forget_all();
     encoder::forget_all();
     reaction::forget_all();
     recipes::forget_all();
 }
 
 pub(crate) fn client_forget() {
+    armor::client_forget();
     ui::client_forget();
 }
 
@@ -207,7 +209,9 @@ fn register_slice4(r: &mut dyn Registrar, cx: &RegistrationContext) {
     quantum::register(r, cx);
 }
 
-fn register_slice5(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_slice5(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    armor::register(r, cx);
+}
 
 #[cfg(test)]
 mod tests {

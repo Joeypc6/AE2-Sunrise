@@ -550,7 +550,7 @@ fn every_slice5_crafting_file_matches_upstream_and_names_known_ids() {
         });
         assert_eq!(json, file, "{}", want.name);
         for (_, used) in want.keys {
-            assert!(made.contains(used) || registered(used), "{}: {used} is not registered", want.name);
+            assert!(registered(used), "{}: {used} is not registered", want.name);
         }
     }
     for (piece, json) in SLICE5_RESETS {

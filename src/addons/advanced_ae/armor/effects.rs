@@ -1,18 +1,15 @@
-//! Quantum Armor's card effects (slice 5, `docs/addons/advanced_ae/slices/aae5.md` §0.4 and §4 `aae5-effects`): one
-//! `PlayerHooks` listener that keeps each side's worn table and applies the eighteen non-grid, non-menu cards.
+//! Quantum Armor's event-driven card effects (movement, attributes, hits, breathing); tick effects are `power.rs`'s.
 
 use super::wire::{CARDS, Installed, PIECES, Piece, Setting, Worn, charge, installed, powered, set_worn, worn};
 use crate::api::player::{PlayerHooks, register_player_hooks};
-use crate::api::storage::{item_power, key_of_stack, set_item_power};
-use crate::api::AeKey;
+use crate::api::storage::{item_power, set_item_power};
 use mod_api::{
-    ActiveEffect, AttributeModifier, AttributeOperation, ClientHost, Component, Compound, EffectKey, EquipmentSlotGroup,
-    HitHost, Host, HostSide, HostTransaction, Identifier, ItemKey, ItemPlace, ItemStack, ItemAttributeModifierEvent, LivingBreatheEvent,
+    AttributeModifier, AttributeOperation, ClientHost, Component, Compound, EquipmentSlotGroup, HitHost, Host, HostSide,
+    HostTransaction, Identifier, ItemAttributeModifierEvent, ItemKey, ItemPlace, ItemStack, LivingBreatheEvent,
     LivingDamagePreEvent, LivingFallEvent, LivingIncomingDamageEvent, LivingJumpPowerEvent, LivingRef, LivingTravelEvent,
     LoopContext, LoopSide, MovementInputUpdateEvent, PlayerBreakSpeedEvent, PlayerRef, Registrar, ServerHost, Tag, TravelMode,
 };
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 // Positions in `CARDS` (pinned by `card_indexes_name_their_cards`).
@@ -23,23 +20,14 @@ const JUMP_HEIGHT: usize = 3;
 const LAVA_IMMUNITY: usize = 4;
 const FLIGHT: usize = 5;
 const WATER_BREATHING: usize = 6;
-const MAGNET: usize = 9;
 const HP_BUFFER: usize = 10;
 const EVASION: usize = 11;
-const REGENERATION: usize = 12;
 const STRENGTH: usize = 13;
 const ATTACK_SPEED: usize = 14;
 const LUCK: usize = 15;
 const REACH: usize = 16;
 const SWIM: usize = 17;
-const NIGHT_VISION: usize = 18;
 const FLIGHT_DRIFT: usize = 19;
-
-/// The cards this module runs; the grid and menu cards belong to other lanes.
-const OWN: [usize; 18] = [
-    WALK, SPRINT, STEP_ASSIST, JUMP_HEIGHT, LAVA_IMMUNITY, FLIGHT, WATER_BREATHING, MAGNET, HP_BUFFER, EVASION, REGENERATION,
-    STRENGTH, ATTACK_SPEED, LUCK, REACH, SWIM, NIGHT_VISION, FLIGHT_DRIFT,
-];
 
 struct CustomData;
 
@@ -65,18 +53,11 @@ const ABSORB_PERCENT: f64 = 30.0;
 const ABSORB_AE_PER_POINT: f64 = 1000.0;
 /// AE the boots must hold to cancel a fall.
 const FALL_AE: f64 = 10.0;
-/// The Night Vision effect's length, renewed below it.
-const NIGHT_VISION_TICKS: i32 = 210;
-/// `quantumArmorRenegerationPerTick` (10) ÷ 10.
-const REGEN_HEALTH: f32 = 1.0;
-/// Ticks after it leaves the player's hand during which the magnet leaves their own item alone.
-const THROWN_GRACE: i32 = 100;
 /// Block break speed multiplier of the chestplate off the ground.
 const AIRBORNE_BREAK_SPEED: f32 = 5.0;
 const FIRE_DAMAGE: [&str; 3] = ["minecraft:lava", "minecraft:in_fire", "minecraft:on_fire"];
 
 static KEYS: OnceLock<[ItemKey; 4]> = OnceLock::new();
-static NIGHT_VISION_EFFECT: OnceLock<EffectKey> = OnceLock::new();
 
 const fn index(piece: Piece) -> usize {
     match piece {
@@ -241,11 +222,6 @@ fn jumped(was_on_ground: bool, on_ground: bool, vertical: f64, jumping: bool, fl
     was_on_ground && !on_ground && vertical > 0.0 && jumping && !flying
 }
 
-/// Whether the magnet takes an item (`extra` is the blacklist switch, `listed` whether the filter holds its key).
-fn magnet_takes(blacklist: bool, listed: bool) -> bool {
-    listed != blacklist
-}
-
 // ---- Per-side state
 
 /// What the hooks without a host need besides the worn table (F-2): the body's state at the start of the tick.
@@ -316,10 +292,6 @@ struct Owed {
 static OWED: LazyLock<Mutex<HashMap<u32, [Owed; 4]>>> = LazyLock::new(Default::default);
 /// Server players whose fire the Lava Immunity card has put out since their last tick.
 static EXTINGUISH: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(Default::default);
-/// Players the Flight card gave `mayfly` (`aaeFlightCard`), by UUID.
-static GRANTED_FLIGHT: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
-/// Players the Night Vision card gave the effect (`NIGHT_VISION_ACTIVATED`), by UUID.
-static GRANTED_VISION: LazyLock<Mutex<HashSet<u128>>> = LazyLock::new(Default::default);
 
 fn owe(entity: u32, piece: Piece, f: impl FnOnce(&mut Owed)) {
     let mut table = OWED.lock().unwrap_or_else(|e| e.into_inner());
@@ -341,8 +313,6 @@ pub(crate) fn forget_all() {
     forget_side(true);
     OWED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    GRANTED_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    GRANTED_VISION.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Client state goes when the player leaves the world.
@@ -441,20 +411,6 @@ fn stack_of(frame: &Frame, piece: Piece) -> Option<&ItemStack> {
     frame.stacks.iter().find(|(p, _)| *p == piece).map(|(_, s)| s)
 }
 
-/// Each enabled Buff card is charged every tick, powered or not (D-5(a)); passives are charged where they act.
-fn buff_costs(frame: &Frame) -> [Owed; 4] {
-    let mut owed = [Owed::default(); 4];
-    for (piece, stack) in &frame.stacks {
-        for (card, v) in installed(stack) {
-            let spec = &CARDS[card];
-            if OWN.contains(&card) && v.toggle && spec.pieces.contains(piece) && spec.apply == super::wire::Apply::Buff {
-                owed[index(*piece)].card += f64::from(spec.cost);
-            }
-        }
-    }
-    owed
-}
-
 /// Whether a speed card runs this tick (the conditions of `UpgradeCards`' walk, sprint and swim abilities).
 fn speed_runs(card: usize, worn: &Worn, stance: &Stance) -> bool {
     if worn.value[card] <= 0 {
@@ -469,6 +425,17 @@ fn speed_runs(card: usize, worn: &Worn, stance: &Stance) -> bool {
     }
 }
 
+/// What a tick settles: what hits and breaths ran up, plus a jump; `power.rs` and `grid.rs` own every other charge.
+fn tick_owed(before: Option<Stance>, now: &Stance, worn: &Worn, mut owed: [Owed; 4]) -> [Owed; 4] {
+    if let Some(prev) = before
+        && worn.value[JUMP_HEIGHT] > 0
+        && jumped(prev.on_ground, now.on_ground, now.vertical, worn.jump, worn.flying)
+    {
+        owed[index(Piece::Feet)].card += f64::from(CARDS[JUMP_HEIGHT].cost);
+    }
+    owed
+}
+
 fn server_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let id = player.entity().id();
     let before = stance(LoopSide::Server, id);
@@ -478,140 +445,11 @@ fn server_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     };
     publish(LoopSide::Server, id, &frame);
     let creative = player.is_creative(&*host).unwrap_or(false);
-    let living = LivingRef::new(player.entity());
-    let flight = frame.worn.value[FLIGHT];
-    let mut owed = take_owed(id);
-    for (slot, cost) in owed.iter_mut().zip(buff_costs(&frame)) {
-        slot.card += cost.card;
-    }
-    let mut owe_now = |piece: Piece, card: usize| owed[index(piece)].card += f64::from(CARDS[card].cost);
-    // Passives: charged when their ability ran.
-    for card in [WALK, SPRINT, SWIM] {
-        if speed_runs(card, &frame.worn, &frame.stance) {
-            owe_now(Piece::Legs, card);
-        }
-    }
-    if let (Some(prev), true) = (before, frame.worn.value[JUMP_HEIGHT] > 0) {
-        if jumped(prev.on_ground, frame.stance.on_ground, frame.stance.vertical, frame.worn.jump, frame.worn.flying) {
-            owe_now(Piece::Feet, JUMP_HEIGHT);
-        }
-    }
-    if flight_tick(host, player, stack_of(&frame, Piece::Chest), flight > 0) {
-        owe_now(Piece::Chest, FLIGHT);
-    }
-    if frame.worn.value[REGENERATION] > 0 && heal_tick(host, living) {
-        owe_now(Piece::Chest, REGENERATION);
-    }
-    vision_tick(host, player, frame.worn.value[NIGHT_VISION] > 0);
-    if frame.worn.value[MAGNET] > 0
-        && let Some(stack) = stack_of(&frame, Piece::Head)
-        && magnet_tick(host, player, stack, frame.worn.value[MAGNET])
-    {
-        owe_now(Piece::Head, MAGNET);
-    }
+    let owed = tick_owed(before, &frame.stance, &frame.worn, take_owed(id));
     if EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
         let _ = player.entity().set_remaining_fire_ticks(host, 0);
     }
     settle(host, player, &frame, owed, creative);
-    if frame.stacks.is_empty() {
-        release(host, player);
-    }
-}
-
-/// Ends what the cards gave a player who no longer wears them.
-fn release(host: &mut dyn ServerHost, player: PlayerRef) {
-    flight_tick(host, player, None, false);
-    vision_tick(host, player, false);
-}
-
-/// Flight: `mayfly` while the chest card is enabled and powered; true when the card ran while flying.
-fn flight_tick(host: &mut dyn ServerHost, player: PlayerRef, chest: Option<&ItemStack>, active: bool) -> bool {
-    let Some(mut abilities) = player.abilities(&*host) else { return false };
-    let uuid = player.uuid();
-    let enabled = chest.is_some_and(|c| installed(c).iter().any(|(card, v)| *card == FLIGHT && v.toggle));
-    let mut granted = GRANTED_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-    let flying = abilities.flying;
-    if active {
-        if !abilities.may_fly {
-            abilities.may_fly = true;
-            granted.insert(uuid);
-            let _ = player.set_abilities(host, abilities);
-        }
-    } else if granted.contains(&uuid) {
-        granted.remove(&uuid);
-        if !abilities.instabuild && !player.is_spectator(&*host).unwrap_or(false) && abilities.may_fly {
-            abilities.may_fly = false;
-            abilities.flying = false;
-            let _ = player.set_abilities(host, abilities);
-        }
-    }
-    enabled && flying
-}
-
-fn heal_tick(host: &mut dyn ServerHost, living: LivingRef) -> bool {
-    let (Some(health), Some(max)) = (living.health(&*host), living.max_health(&*host)) else { return false };
-    health < max && living.heal(host, REGEN_HEALTH)
-}
-
-/// Night Vision: the effect renewed while the card is on, taken off when it stops.
-fn vision_tick(host: &mut dyn ServerHost, player: PlayerRef, active: bool) {
-    let Some(effect) = NIGHT_VISION_EFFECT.get().copied() else { return };
-    let living = LivingRef::new(player.entity());
-    let uuid = player.uuid();
-    let mut granted = GRANTED_VISION.lock().unwrap_or_else(|e| e.into_inner());
-    if active {
-        let left = living.effect(&*host, effect).map_or(0, |e| e.duration);
-        if left < NIGHT_VISION_TICKS {
-            let _ = living.add_effect(host, &ActiveEffect::new(effect, NIGHT_VISION_TICKS, 0, false, false, false));
-        }
-        granted.insert(uuid);
-    } else if granted.remove(&uuid) {
-        let _ = living.remove_effect(host, effect);
-    }
-}
-
-fn item_in_filter(filter: &[(AeKey, i64)], key: &AeKey) -> bool {
-    filter.iter().any(|(k, _)| k == key)
-}
-
-/// Magnet: item entities in the cube around the player are picked up or moved onto them, and XP orbs absorbed.
-fn magnet_tick(host: &mut dyn ServerHost, player: PlayerRef, helmet: &ItemStack, range: i32) -> bool {
-    let Some(settings) = installed(helmet).into_iter().find(|(card, _)| *card == MAGNET).map(|(_, v)| v) else { return false };
-    let entity = player.entity();
-    let (Some(at), Some(level)) = (entity.position(&*host), entity.level(&*host)) else { return false };
-    let r = f64::from(range);
-    let (min, max) = ([at[0] - r, at[1] - r, at[2] - r], [at[0] + r, at[1] + r, at[2] + r]);
-    let mut found = Vec::new();
-    let _ = level.visit_entities_in(&*host, min, max, &mut |e| {
-        found.push(e);
-        ControlFlow::Continue(())
-    });
-    let mut orbs = Vec::new();
-    let _ = level.visit_experience_orbs(&*host, min, max, &mut |orb| {
-        orbs.push(orb);
-        ControlFlow::Continue(())
-    });
-    let mut acted = false;
-    for e in found {
-        let Some(item) = host.item_entity(e) else { continue };
-        let Some(stack) = item.with_stack(&*host, |view| view.project()).flatten() else { continue };
-        let age = item.age(&*host).unwrap_or(0);
-        let mine = item.owner(&*host).is_some_and(|o| o == entity);
-        if mine && age < THROWN_GRACE {
-            continue;
-        }
-        if !magnet_takes(settings.extra, item_in_filter(&settings.filter, &key_of_stack(&*host, &stack))) {
-            continue;
-        }
-        acted = true;
-        if player.touch_item(host, item).unwrap_or(0) == 0 && item.pickup_delay(&*host).unwrap_or(0) == 0 {
-            let _ = item.entity().teleport_to(host, at, None);
-        }
-    }
-    for orb in orbs {
-        acted |= player.touch_orb(host, orb).unwrap_or(false);
-    }
-    acted
 }
 
 /// Takes what the tick owes from each worn piece's charge, in one edit per piece.
@@ -831,7 +669,6 @@ fn apply_speed(event: &mut LivingTravelEvent<'_>, speed: Speed, yaw: f32) {
 /// Registers the listener and the keys it compares against.
 pub(crate) fn register(r: &mut dyn Registrar) {
     let _ = KEYS.set(PIECES.map(|(id, _, _)| r.item_key(id)));
-    let _ = NIGHT_VISION_EFFECT.set(r.effect_key("minecraft:night_vision"));
     register_player_hooks(&EFFECTS);
 }
 
@@ -853,23 +690,33 @@ mod tests {
             (LAVA_IMMUNITY, "LAVA_IMMUNITY"),
             (FLIGHT, "FLIGHT"),
             (WATER_BREATHING, "WATER_BREATHING"),
-            (MAGNET, "MAGNET"),
             (HP_BUFFER, "HP_BUFFER"),
             (EVASION, "EVASION"),
-            (REGENERATION, "REGENERATION"),
             (STRENGTH, "STRENGTH"),
             (ATTACK_SPEED, "ATTACK_SPEED"),
             (LUCK, "LUCK"),
             (REACH, "REACH"),
             (SWIM, "SWIM_SPEED"),
-            (NIGHT_VISION, "NIGHT_VISION"),
             (FLIGHT_DRIFT, "FLIGHT_DRIFT"),
         ];
-        assert_eq!(named.len(), OWN.len());
         for (i, key) in named {
             assert_eq!(card(key), i);
-            assert!(OWN.contains(&i));
         }
+    }
+
+    #[test]
+    fn the_effects_tick_charges_only_a_jump() {
+        let none = [Owed::default(); 4];
+        let ground = Stance { on_ground: true, ..Stance::default() };
+        let rising = Stance { vertical: 0.42, ..Stance::default() };
+        let mut every = Worn { value: [1; CARDS.len()], ..Worn::default() };
+        for now in [ground, rising, Stance { in_water: true, ..ground }] {
+            assert_eq!(tick_owed(Some(ground), &now, &every, none), none);
+        }
+        every.jump = true;
+        let jump = tick_owed(Some(ground), &rising, &every, none);
+        assert_eq!(jump[index(Piece::Feet)], Owed { card: 10.0, raw: 0.0 });
+        assert!([Piece::Head, Piece::Chest, Piece::Legs].iter().all(|p| jump[index(*p)] == Owed::default()));
     }
 
     #[test]
@@ -929,12 +776,6 @@ mod tests {
         assert_eq!(absorb(1.2, [Some(1.0e9); 4]).remaining, 0.0);
         assert_eq!(absorb(3.0, [Some(1.0e9); 4]).remaining, 2.1);
         assert_eq!(absorb(5.0, [None; 4]), Absorbed { remaining: 5.0, paid: [0.0; 4] });
-    }
-
-    #[test]
-    fn the_magnet_filter_is_a_black_or_white_list() {
-        assert!(magnet_takes(true, false) && !magnet_takes(true, true));
-        assert!(magnet_takes(false, true) && !magnet_takes(false, false));
     }
 
     #[test]
