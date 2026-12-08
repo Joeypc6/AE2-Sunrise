@@ -152,11 +152,29 @@ fn swapped_state(host: &dyn Host, from: &str, to: &str) -> Option<BlockState> {
     Some(host.block_state_id(&format!("{to}[{}]", shared.join(","))).unwrap_or(default))
 }
 
+/// Maps container slot `idx` from `from` to `to`: interfaces and pattern providers place their
+/// upgrade card / return inventory immediately after their variable-size prefix, so growing the
+/// prefix shifts those tail slots instead of overwriting storage/pattern slots.
+fn remap_slot(from: &str, to: &str, idx: usize) -> Option<usize> {
+    let base = crate::api::hosts::base_of(from);
+    let (old_prefix, new_prefix) = match base {
+        "ae2:interface" => (crate::api::hosts::interface_slots(from), crate::api::hosts::interface_slots(to)),
+        "ae2:pattern_provider" => (crate::api::hosts::provider_slots(from), crate::api::hosts::provider_slots(to)),
+        _ => return Some(idx),
+    };
+    if idx < old_prefix {
+        (idx < new_prefix).then_some(idx)
+    } else {
+        Some(new_prefix + (idx - old_prefix))
+    }
+}
+
 /// `api::hosts::upgrade_host` on a block: `to` replaces the block at `pos` with its shared block-state properties,
 /// block entity data and item slots kept, and the network works the node out again. False (world untouched) when
 /// there is no block entity or `to` has no state.
 pub(crate) fn swap_block(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str) -> bool {
     let Some(from) = level.block_state(&*host, pos).and_then(|s| host.block_state_string(s)) else { return false };
+    let from_id = from.split('[').next().unwrap_or(&from);
     let Some(state) = swapped_state(&*host, &from, to) else { return false };
     let Some(be) = host.block_entity(level, pos) else { return false };
     let Some(data) = be.data(&*host) else { return false };
@@ -173,10 +191,17 @@ pub(crate) fn swap_block(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, t
     }
     let Some(be) = host.block_entity(level, pos) else { return false };
     let _ = be.replace_data(host, data);
+    let dst_slots = match be.item_slot(&*host, u32::MAX) {
+        Err(BlockEntityItemError::SlotOutOfBounds { slots, .. }) => slots as usize,
+        _ => 0,
+    };
     let _ = host.transaction(|host, tx| {
         for (i, stack) in items.into_iter().enumerate() {
-            if stack.is_some() {
-                be.set_item_slot(host, tx, i as u32, stack).map_err(|_| ())?;
+            if stack.is_some()
+                && let Some(dst) = remap_slot(from_id, to, i)
+                && dst < dst_slots
+            {
+                be.set_item_slot(host, tx, dst as u32, stack).map_err(|_| ())?;
             }
         }
         Ok::<(), ()>(())
@@ -1331,5 +1356,23 @@ mod tests {
         for b in JAVA_NO_SCREEN {
             assert!(!has_screen(b), "{b} opens no screen in Java");
         }
+    }
+
+    #[test]
+    fn swap_block_remaps_tail_slots_for_extended_hosts() {
+        use super::remap_slot;
+        use crate::api::hosts::{HostKind, HostSpec, record_host};
+        let _ = record_host(HostSpec::new("test_swap:ex_interface", HostKind::Interface { slots: 36 }).with_menu("test_swap:ex_interface"));
+        let _ = record_host(HostSpec::new("test_swap:ex_provider", HostKind::PatternProvider { slots: 36 }).with_menu("test_swap:ex_provider"));
+
+        // Interface: storage 0..9 stays in place, upgrade card 9 shifts to 36.
+        assert_eq!(remap_slot("ae2:interface", "test_swap:ex_interface", 0), Some(0));
+        assert_eq!(remap_slot("ae2:interface", "test_swap:ex_interface", 8), Some(8));
+        assert_eq!(remap_slot("ae2:interface", "test_swap:ex_interface", 9), Some(36));
+
+        // Pattern provider: patterns 0..9 stay in place, return slots 9..18 shift to 36..45.
+        assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 3), Some(3));
+        assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 9), Some(36));
+        assert_eq!(remap_slot("ae2:pattern_provider", "test_swap:ex_provider", 17), Some(44));
     }
 }

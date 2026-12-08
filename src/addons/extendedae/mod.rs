@@ -34,7 +34,14 @@ pub const EX_PATTERN_ACCESS_PART: &str = "extendedae:ex_pattern_access_part";
 #[cfg(test)]
 const SLICE_IDS: [&[&str]; 3] = [
     &[EX_PATTERN_PROVIDER_BLOCK, EX_INTERFACE_BLOCK, EX_IMPORT_BUS_PART, EX_EXPORT_BUS_PART],
-    &[INFINITY_CELL, EX_PATTERN_ACCESS_PART],
+    &[
+        INFINITY_CELL,
+        EX_PATTERN_ACCESS_PART,
+        upgrades::PATTERN_PROVIDER_UPGRADE,
+        upgrades::INTERFACE_UPGRADE,
+        upgrades::IO_BUS_UPGRADE,
+        upgrades::PATTERN_TERMINAL_UPGRADE,
+    ],
     &[],
 ];
 
@@ -81,6 +88,10 @@ mod tests {
         assert_eq!(id("ex_export_bus_part"), EX_EXPORT_BUS_PART);
         assert_eq!(id("infinity_cell"), INFINITY_CELL);
         assert_eq!(id("ex_pattern_access_part"), EX_PATTERN_ACCESS_PART);
+        assert_eq!(id("pattern_provider_upgrade"), upgrades::PATTERN_PROVIDER_UPGRADE);
+        assert_eq!(id("interface_upgrade"), upgrades::INTERFACE_UPGRADE);
+        assert_eq!(id("io_bus_upgrade"), upgrades::IO_BUS_UPGRADE);
+        assert_eq!(id("pattern_terminal_upgrade"), upgrades::PATTERN_TERMINAL_UPGRADE);
         assert!(crate::api::api_version().0 >= 1);
     }
 

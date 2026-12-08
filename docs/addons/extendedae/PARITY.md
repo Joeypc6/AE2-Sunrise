@@ -2,13 +2,13 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 24%** (20 of 83 rows are Same).
+**Parity: 24%** (20 of 82 rows are Same).
 
 | Status | Rows |
 |---|---:|
 | Same | 20 |
 | deliberate difference | 3 |
-| engine-blocked | 7 |
+| engine-blocked | 6 |
 | missing | 43 |
 | untested | 10 |
 

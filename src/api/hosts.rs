@@ -461,7 +461,7 @@ pub fn upgrade_host(host: &mut dyn ServerHost, pos: Pos, side: Option<usize>, to
         None => level.block(&*host, pos).and_then(|b| b.id(&*host).map(str::to_owned)),
     };
     let Some(current) = current else { return false };
-    if !upgrade_allowed(&current, to) {
+    if !upgrade_allowed(&current, to, side) {
         return false;
     }
     match side {
@@ -470,12 +470,22 @@ pub fn upgrade_host(host: &mut dyn ServerHost, pos: Pos, side: Option<usize>, to
     }
 }
 
-fn upgrade_allowed(current: &str, to: &str) -> bool {
-    current != to && is_registered_host(to) && base_of(current) == base_of(to)
-}
-
-fn is_registered_host(id: &str) -> bool {
-    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == id)
+fn upgrade_allowed(current: &str, to: &str, side: Option<usize>) -> bool {
+    if current == to || base_of(current) != base_of(to) {
+        return false;
+    }
+    let hosts = HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(target) = hosts.iter().find(|h| h.id == to) else { return false };
+    let form_ok = match side {
+        Some(_) => target.kind.is_part(),
+        None => target.kind.has_block(),
+    };
+    if !form_ok {
+        return false;
+    }
+    let cur_is_term = hosts.iter().any(|h| h.id == current && h.kind == HostKind::TerminalPart);
+    let dst_is_term = target.kind == HostKind::TerminalPart;
+    cur_is_term == dst_is_term
 }
 
 /// IPartHost.selectPartLocal: the cable bus side and id of the part a click is on, else None and the clicked block's id.
@@ -794,17 +804,31 @@ mod tests {
         assert_eq!(record_host(HostSpec::new("thost:up_provider", HostKind::PatternProvider { slots: 9 })), Ok(true));
         assert_eq!(record_host(HostSpec::new("thost:up_interface", HostKind::Interface { slots: 9 })), Ok(true));
         assert_eq!(record_host(HostSpec::new("thost:up_bus", HostKind::ImportBus)), Ok(true));
-        assert!(upgrade_allowed("ae2:pattern_provider", "thost:up_provider"));
-        assert!(upgrade_allowed("ae2:import_bus", "thost:up_bus"));
+        assert_eq!(record_host(HostSpec::new("thost:up_req_term", HostKind::TerminalPart)), Ok(true));
+        assert_eq!(
+            record_host(HostSpec::new("thost:up_pat_term", HostKind::PatternAccessTerminal).with_menu("thost:up_pat_menu")),
+            Ok(true)
+        );
+        assert!(upgrade_allowed("ae2:pattern_provider", "thost:up_provider", None));
+        assert!(upgrade_allowed("ae2:import_bus", "thost:up_bus", Some(4)));
+        assert!(upgrade_allowed("ae2:pattern_access_terminal", "thost:up_pat_term", None));
+        assert!(upgrade_allowed("ae2:pattern_access_terminal", "thost:up_pat_term", Some(1)));
+        // Form mismatch (block host on a cable-bus side, or part-only host on a block).
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:up_provider", Some(1)));
+        assert!(!upgrade_allowed("ae2:import_bus", "thost:up_bus", None));
+        // TerminalPart and PatternAccessTerminal share base_id but must not cross-upgrade.
+        assert!(!upgrade_allowed("thost:up_req_term", "thost:up_pat_term", Some(1)));
+        assert!(!upgrade_allowed("thost:up_req_term", "thost:up_pat_term", None));
+        assert!(!upgrade_allowed("ae2:pattern_access_terminal", "thost:up_req_term", Some(1)));
         // `to` not registered.
-        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:unregistered"));
-        assert!(!upgrade_allowed("ae2:pattern_provider", "ae2:pattern_provider"));
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:unregistered", None));
+        assert!(!upgrade_allowed("ae2:pattern_provider", "ae2:pattern_provider", None));
         // A different base.
-        assert!(!upgrade_allowed("ae2:interface", "thost:up_provider"));
-        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:up_interface"));
-        assert!(!upgrade_allowed("ae2:export_bus", "thost:up_bus"));
+        assert!(!upgrade_allowed("ae2:interface", "thost:up_provider", None));
+        assert!(!upgrade_allowed("ae2:pattern_provider", "thost:up_interface", None));
+        assert!(!upgrade_allowed("ae2:export_bus", "thost:up_bus", Some(4)));
         // Already `to`.
-        assert!(!upgrade_allowed("thost:up_provider", "thost:up_provider"));
+        assert!(!upgrade_allowed("thost:up_provider", "thost:up_provider", None));
     }
 
     #[test]
