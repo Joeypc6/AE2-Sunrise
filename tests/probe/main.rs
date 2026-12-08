@@ -5,10 +5,10 @@ use mod_ae2::api::{
     device::{self, DeviceNode},
     hosts::{
         self, CellHandler, CellInventory, CellStatus, ClusterRule, CpuRole, HostKind, HostSpec,
-        PatternExtension,
+        MatrixRole, MatrixRule, PatternExtension,
     },
     keys::{self, KeyBridge, KeyTypeSpec},
-    menu, storage,
+    menu, player, storage, wireless,
 };
 use mod_api::{ClientHost, Direction, DrawContext, Host, ItemStack, LevelRef, Registrar, ServerHost};
 
@@ -155,13 +155,38 @@ impl PatternExtension for ProbePatternExtension {
 static PROBE_GAS_BRIDGE: ProbeGasBridge = ProbeGasBridge;
 static PROBE_CELL_HANDLER: ProbeCellHandler = ProbeCellHandler;
 static BAD_CELL_HANDLER: BadBuiltinCellHandler = BadBuiltinCellHandler;
+struct ProbeMatrixRule;
+
+impl MatrixRule for ProbeMatrixRule {
+    fn owns(&self, block: &str) -> bool {
+        block.starts_with("probe:matrix_")
+    }
+
+    fn valid(&self, blocks: &[(Pos, &str)]) -> bool {
+        blocks.len() > 1
+    }
+
+    fn max_edge(&self) -> i32 {
+        7
+    }
+
+    fn pace(&self, speed_cores: usize) -> (usize, u32) {
+        (speed_cores.min(5), 2)
+    }
+
+    fn menu(&self) -> &'static str {
+        "probe:matrix"
+    }
+}
+
+static PROBE_MATRIX_RULE: ProbeMatrixRule = ProbeMatrixRule;
 static PROBE_CLUSTER_RULE: ProbeClusterRule = ProbeClusterRule;
 static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 3));
+    assert_eq!(api::API_VERSION, (1, 6));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -289,6 +314,9 @@ fn probe_seam_hosts_registries_and_signatures() {
     ));
 
     assert_eq!(hosts::register_cluster_rule(&PROBE_CLUSTER_RULE), Ok(()));
+    assert_eq!(PROBE_CLUSTER_RULE.capacity(&[]), None);
+    let capacity = hosts::CpuCapacity::new(5, 7);
+    assert_eq!((capacity.bytes, capacity.co_processors), (5, 7));
     assert_eq!(hosts::register_pattern_extension(&PROBE_PATTERN_EXT), Ok(()));
     assert_eq!(hosts::register_pattern_extension(&PROBE_PATTERN_EXT), Ok(()));
 
@@ -297,6 +325,15 @@ fn probe_seam_hosts_registries_and_signatures() {
     let _rh: fn(&mut dyn Registrar, HostSpec) -> Result<(), ApiError> = hosts::register_host;
     let _rc: fn(&mut dyn Registrar, &'static str, CpuRole) -> Result<(), ApiError> = hosts::register_cpu_block;
     let _bc: fn(&dyn Host, &ItemStack, KeyType, i64, i32, f64) -> Box<dyn CellInventory> = hosts::basic_cell;
+    assert!(spec_36.with_advanced_logic().advanced && !spec_36.advanced);
+    let _pl: fn(&ItemStack) -> Option<(Vec<(AeKey, i64)>, Vec<(AeKey, i64)>)> = hosts::pattern_lists;
+    let _rt: fn(&dyn Host, &ItemStack, &str) -> Option<ItemStack> = hosts::retag_pattern;
+    let _pt: fn(&dyn ClientHost, &ItemStack) -> Vec<String> = hosts::pattern_tooltip;
+    let _lk: fn(&mut dyn Registrar, &'static str) = hosts::register_pattern_look;
+    let _rmb: fn(&mut dyn Registrar, &'static str, MatrixRole, f64) -> Result<(), ApiError> = hosts::register_matrix_block;
+    let _rmr: fn(&mut dyn Registrar, &'static dyn MatrixRule) -> Result<(), ApiError> = hosts::register_matrix_rule;
+    let _ = [MatrixRole::Casing, MatrixRole::Pattern { slots: 36 }, MatrixRole::Crafter { threads: 8 }, MatrixRole::Speed];
+    assert_eq!(PROBE_MATRIX_RULE.pace(9), (5, 2));
 }
 
 #[test]
@@ -321,6 +358,7 @@ fn probe_seam_menu_consts_and_signatures() {
     assert_ne!(menu::PROVIDER_BLOCKING, menu::PROVIDER_LOCK);
     assert_ne!(menu::PROVIDER_LOCK, menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL);
     assert_ne!(menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL, menu::PROVIDER_PRIORITY);
+    assert_ne!(menu::PROVIDER_FILTERED_IMPORT, menu::PROVIDER_SHOW_IN_ACCESS_TERMINAL);
 
     let _kn: fn(&dyn ClientHost, &AeKey) -> String = menu::key_name;
     let _dk: fn(&dyn ClientHost, &mut dyn DrawContext, &AeKey, [f32; 2], Option<&str>) = menu::draw_key;
@@ -331,4 +369,31 @@ fn probe_seam_menu_consts_and_signatures() {
     let _sb: fn(&mut dyn DrawContext, [f32; 2], [f32; 2], [f32; 2]) = menu::state_button;
     let _sl: fn(&str, usize, &ItemStack) -> (bool, u32) = menu::slot_accepts;
     let _oh: fn(&mut dyn ServerHost, u128, Pos) -> bool = menu::open_host_screen;
+
+    assert_ne!(menu::MATRIX_CANCEL, menu::MATRIX_SHOW);
+    assert_ne!(menu::MATRIX_CANCEL, menu::matrix_slot_button(0, 0, menu::PatternClick::Pickup));
+    let _mv: fn() -> Option<menu::MatrixView> = menu::client_matrix_view;
+    assert_eq!(menu::client_matrix_view(), None);
+}
+
+#[test]
+fn probe_armor_seams() {
+    struct Listener;
+    impl player::PlayerHooks for Listener {}
+    player::register_player_hooks(&Listener);
+    wireless::register_linkable("probe:linked_armor");
+
+    let _lk: fn(&ItemStack) -> Option<(String, Pos)> = wireless::link_of;
+    let _ln: fn(&dyn Host, &(String, Pos)) -> Option<wireless::LinkedNode> = wireless::linked_node;
+    let _ll: fn(&mut dyn ServerHost, wireless::LinkedNode) -> Vec<(AeKey, i64)> = wireless::linked_list;
+    let _li: fn(&mut dyn ServerHost, wireless::LinkedNode, &AeKey, i64, Actionable) -> i64 = wireless::linked_insert;
+    let _le: fn(&mut dyn ServerHost, wireless::LinkedNode, &AeKey, i64, Actionable) -> i64 = wireless::linked_extract;
+    let _ie: fn(&dyn Host, wireless::LinkedNode, f64, Actionable) -> f64 = wireless::linked_inject_energy;
+    let _ee: fn(&dyn Host, wireless::LinkedNode, f64, Actionable) -> f64 = wireless::linked_extract_energy;
+    let _ic: fn(&dyn Host, wireless::LinkedNode, &AeKey) -> bool = wireless::linked_is_craftable;
+    let _wb: fn(&mut dyn ServerHost, u128, i32) -> bool = menu::open_item_cell_workbench;
+    let _ca: fn(&mut dyn ServerHost, u128, i32, wireless::LinkedNode, &AeKey) -> bool = menu::open_craft_amount;
+    let _pi: fn(&mut dyn Registrar, &'static str, f64, f64) = storage::register_powered_item;
+    let _ip: fn(&ItemStack) -> f64 = storage::item_power;
+    let _sp: fn(&mut ItemStack, f64) = storage::set_item_power;
 }

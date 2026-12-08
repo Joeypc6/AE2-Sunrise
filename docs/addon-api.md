@@ -330,7 +330,7 @@ With nothing registered AE2 behaves as before.
   registers both its flat part block and its cable bus placement, and declares no storage.
 - `register_part_use` refuses an id that is not a registered `TerminalPart`. AE2 calls the function from
   `bus::use_cell` and `devices::use_block` when the player is not sneaking, and predicts the click as taken.
-- `PROTOCOL` is `ae2-mr2-1`.
+- `PROTOCOL` is `ae2-mp-1`.
 - In-fork only (`pub(crate)`): `device::custom_name_of`, the block entity NBT's anvil name
   (`appeng.blockentity.AEBaseBlockEntity.hasCustomName`).
 
@@ -396,3 +396,197 @@ Additions for ExtendedAE's specialized buses (`docs/addons/extendedae/slices/eae
 - In-fork only (`pub(crate)`): `hosts::{bus_logic, part_view, setting_declared}`, which AE2's part code calls.
   `eae3-core-bus`, `eae3-core-plane` and `eae3-core-screens` wire them in; until then the three stubs
   `planes::active_plane_tick`, `part_screens::client_setting` and `craft_screens::screen_data` answer AE2's value.
+
+## 12. Amendment eae3b (API 1.4)
+
+Additions for ExtendedAE's extended machines (`docs/addons/extendedae/slices/eae3b.md` §4). `API_VERSION` is `(1, 4)`.
+With nothing registered AE2 behaves as before: every hook answers AE2's current value (a drive has 10 slots, an IO port
+3 cards and 256 to 2,048 items a tick, the assembler one job at AE2's pace, the crank fills to 1,600).
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `HostKind::Drive { slots }` | `appeng.blockentity.storage.DriveBlockEntity` (`getCellCount`) |
+| `hosts` | `HostKind::IoPort { card_slots, budget }` | `appeng.blockentity.storage.IOPortBlockEntity` (`Upgrades.add`, `tickingRequest`) |
+| `hosts` | `HostKind::MolecularAssembler { threads, speed }` | `appeng.blockentity.crafting.MolecularAssemblerBlockEntity` |
+| `hosts` | `CraftingMachine`, `PushedPattern`, `register_crafting_machine` | `appeng.api.crafting.ICraftingMachine` (`acceptsPlans`, `pushPattern`) |
+| `hosts` | `register_crank_target` | `appeng.api.implementations.blockentities.ICrankable` |
+| `machines` | `inscriber_recipe`, `inscriber_accepts`, `inscriber_speed`, `InscriberSlot`, `InscriberResult` | `appeng.recipes.handlers.InscriberRecipes`, `InscriberBlockEntity` (`BaseFilter.allowInsert`, speed factor) |
+| `machines` | `charger_result`, `item_charge`, `set_item_charge`, `charger_charge_rate` | `appeng.blockentity.misc.ChargerRecipes`, `appeng.api.implementations.items.IAEItemPowerStorage`, `AEConfig.chargerChargeRate` |
+| `menu` | `IO_PORT_DIRECTION`, `IO_PORT_FULLNESS`, `IO_PORT_REDSTONE` | `appeng.client.gui.implementations.IOPortScreen` toolbar buttons |
+| `menu` | `AssemblerJobView`, `client_assembler_jobs` | `appeng.client.gui.implementations.MolecularAssemblerScreen` |
+
+- The three new kinds are blocks, take no part form, and have AE2 bases `ae2:drive`, `ae2:io_port` and
+  `ae2:molecular_assembler` (also their base menus). `host_slots` still answers only providers and interfaces.
+- Validation, by `register_host`: a `Drive` has 10 or 20 slots (a multiple of 10 in `10..=20`); an `IoPort` has
+  `card_slots` in `1..=5` and a `budget` that is positive and never falls; a `MolecularAssembler` has `threads` in
+  `1..=8` and `speed` at least 1. Any value other than AE2's (10 slots; 3 cards and `[256, 512, 1024, 2048, 2048,
+  2048]`; 1 thread at speed 1) needs `with_menu`, as a provider with other than 9 slots does.
+- An `IoPort`'s `budget` is the items a tick by acceleration cards installed, 0 to 5. A `MolecularAssembler` at `speed` s
+  progresses `s` times AE2's per-tick bonus and pays `s` times its AE (AE2's tables fall out at speed 1).
+- `register_crafting_machine(block, machine)` makes an addon block entity a target a pattern provider beside it pushes a
+  processing pattern into as a whole (`accepts`, then `push` with the side facing the provider), instead of inserting
+  the inputs through capabilities. It refuses an empty or `ae2:` id and a second, different machine; the same machine
+  again is Ok.
+- `register_crank_target(block, max)` lets a crank turn the block from any side but its front (its `facing`
+  property), adding AE to `internalCurrentPower` up to `max`. It refuses an empty or `ae2:` id, a `max` that is not
+  finite and positive, and a second, different `max`.
+- `machines` is read only. `inscriber_recipe(host, top, middle, bottom)` is AE2's recipe match for the three slots
+  (the presses go either way up; a Name Press names the middle item) and its `press` flag says both presses are used
+  up. `inscriber_accepts` is the slot filter, with `held` in the order top, middle, bottom. `item_charge` answers
+  stored AE, capacity and charge rate a tick for a chargeable stack; `set_item_charge` clamps to the capacity.
+- `client_assembler_jobs` lists the open variant's threads by index (`None`: idle), each with its pattern, its filled
+  grid cells and its progress in percent. Client side.
+- In-fork only (`pub(crate)`): `hosts::{drive_slots, io_port_spec, assembler_spec, crafting_machine, crank_max}`, which
+  AE2's code calls. The seam lane rebases the drive, comparator, priority, wrench, toolbox, effects, crank and screen
+  sites on `base_of`; `eae3b-core-drive`, `eae3b-core-io-port` and `eae3b-core-assembler` do the machines' own logic,
+  and until then `io_port_spec`, `assembler_spec` and `crafting_machine` are not read.
+
+## 13. Amendment aae3 (API 1.4)
+
+Additions for AdvancedAE's pattern providers and directional processing pattern
+(`docs/addons/advanced_ae/slices/aae3.md` §2). `API_VERSION` is `(1, 4)`. With nothing registered AE2 behaves as
+before.
+
+| Seam | Item | Java |
+|---|---|---|
+| `hosts` | `HostSpec::advanced`, `HostSpec::with_advanced_logic` | AdvancedAE `AdvPatternProviderLogic` |
+| `hosts` | `pattern_lists`, `retag_pattern` | `appeng.api.crafting.PatternDetailsHelper`, `AEProcessingPattern.getSparseInputs` |
+| `hosts` | `pattern_tooltip`, `register_pattern_look` | `appeng.crafting.pattern.EncodedPatternItem.appendHoverText`, `EncodedPatternBakedModel` |
+| `hosts` | `PatternExtension::reencode` (defaulted) | `appeng.menu.me.items.PatternEncodingTermMenu.encodeProcessingPattern` |
+| `menu` | `PROVIDER_FILTERED_IMPORT` | AdvancedAE `AAESettings.FILTERED_IMPORT` |
+| `menu` | `client_screen_data` | `AbstractContainerMenu.dataSlots` as the screen reads them (`MenuScreens`, client side) |
+
+- Only a provider registered `with_advanced_logic` asks `PatternExtension::input_face`. AE2's providers and other
+  variants push an extension's pattern as a plain processing pattern. This replaces §3.5's "every provider asks".
+- An advanced provider tries the pattern's faces first and, if an input is refused there, puts all inputs into the
+  touching face of the same machine. Leftovers keep their face; a face with no handler gets the touching face.
+- A saved send-list line is `<n> <key>`, followed by the face's name only when it is not the touching face.
+- `menu::client_screen_data() -> Vec<i32>` returns the open part or host screen's menu data slots as last drawn (a
+  provider's Filtered Import is slot 4). Client side; it keeps the last draw's slots after the screen closes.
+- Filtered Import covers item returns. Fluid return tanks are not filtered: the SDK has no tank admission hook.
+- AE2 adds its pattern tooltip lines to its own patterns only. An extension's item draws its own, with
+  `pattern_tooltip` for AE2's lines.
+
+## 13. Amendment aae4 (API 1.5)
+
+Additions for AdvancedAE's Quantum Computer (`docs/addons/advanced_ae/slices/aae4.md` §2). `API_VERSION` is
+`(1, 5)`. With nothing registered AE2 behaves as before.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `CpuCapacity`, `ClusterRule::capacity` (defaulted) | `appeng.api.networking.crafting.ICraftingCPU.getAvailableStorage`, `getCoProcessors` |
+
+- `ClusterRule::capacity` gives a cluster its bytes and co-processors in place of the sum of its blocks' `CpuRole`s.
+  It is asked only for a cluster `valid` accepted. None, the default, keeps the sum.
+- Crafting blocks join one cluster, and share its one channel, only within one family
+  (`appeng.me.cluster.MBCalculator.isValidBlockEntity`): the first registered rule that `owns` the block, or AE2's own
+  family for a block no rule owns. A rule must therefore own every block of its multiblock. This replaces judging a
+  mixed cluster by the rule.
+- `register_cpu_block` also declares the block's CPU container (menu `ae2:crafting_cpu`), so a formed addon CPU opens
+  AE2's CPU screen.
+
+## 14. Amendment aae5 (API 1.6)
+
+Additions for AdvancedAE's Quantum Armor (`docs/addons/advanced_ae/slices/aae5.md` §2). `API_VERSION` is `(1, 6)`.
+With nothing registered AE2 behaves as before.
+
+| Seam | Item | Java |
+|---|---|---|
+| `player` | `PlayerHooks`, `register_player_hooks` | NeoForge `PlayerTickEvent.Pre`, `ClientTickEvent.Post`, `MovementInputUpdateEvent`, `ItemAttributeModifierEvent`, `LivingEvent.LivingJumpEvent`, `LivingFallEvent`, `LivingIncomingDamageEvent`, `LivingDamageEvent.Pre`, `LivingBreatheEvent`, `PlayerEvent.BreakSpeed`, `EntityRenderersEvent.AddLayers` |
+| `wireless` | `register_linkable` | `appeng.api.features.GridLinkables.register`, `IGridLinkableHandler` |
+| `wireless` | `link_of`, `LinkedNode`, `linked_node` | `appeng.items.tools.powered.WirelessTerminalItem.getLinkedGrid` |
+| `wireless` | `linked_list`, `linked_insert`, `linked_extract`, `linked_inject_energy`, `linked_extract_energy`, `linked_is_craftable` | `MEStorage`, `IEnergyService`, `ICraftingService.isCraftable` of that grid |
+| `menu` | `open_item_cell_workbench` | `appeng.menu.implementations.CellWorkbenchMenu` on an `ItemMenuHost` |
+| `menu` | `open_craft_amount` | `appeng.menu.me.crafting.CraftAmountMenu.open` with `MenuLocators.forInventorySlot` |
+| `storage` | `register_powered_item`, `item_power`, `set_item_power` | `appeng.items.tools.powered.powersink.AEBasePoweredItem`, `appeng.api.implementations.items.IAEItemPowerStorage` |
+
+- Player hooks run for every registered listener in registration order, after AE2's own handling. A listener that
+  sets `cancelled` ends the event: later listeners are not asked.
+- `linked_node` answers only for a loaded level with an access point on a grid. It checks no range or booster rule;
+  those are the item's own.
+- `open_item_cell_workbench` and `open_craft_amount` take a slot in `ItemPlace::PlayerSlot`'s numbers. Call them from
+  a server tick: a payload handler cannot read the player's slots.
+- The portable workbench keeps its cell, cards and config in the host item's custom data (`ae2:workbench`). It takes
+  an armor slot (100..=103) as well as an inventory slot.
+- The craft amount and confirm screens opened by `open_craft_amount` work on the linked grid in any loaded level and
+  return to no screen.
+- A registered powered item's capacity is the one given: Energy Cards do not raise it. Its bar is AE2's, always shown.
+  Ids in the `ae2` namespace are refused.
+
+## 13. Amendment eae3c (API 1.5)
+
+Additions for ExtendedAE's assembler matrix (`docs/addons/extendedae/slices/eae3c.md` §3.2). `API_VERSION` is
+`(1, 5)`. With nothing registered AE2 behaves as before: no block is a matrix block, no matrix forms and the pattern
+scan, assembler pushes and access terminal answer AE2's current value.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `hosts` | `MatrixRole`, `register_matrix_block` | `appeng.me.cluster.IAEMultiBlock`, `appeng.api.networking.crafting.ICraftingProvider` |
+| `hosts` | `MatrixRule`, `register_matrix_rule` | `appeng.me.cluster.MBCalculator`, `appeng.api.networking.GridFlags.MULTIBLOCK` |
+| `menu` | `MatrixView`, `client_matrix_view`, `matrix_slot_button` | `appeng.menu.AEBaseMenu` over a block's many slots (`PatternAccessTermMenu` is the nearest AE2 model) |
+| `menu` | `MATRIX_CANCEL`, `MATRIX_SHOW` | the toolbar's buttons of the addon's own screen |
+
+- A matrix is a core multiblock kind with an addon-supplied rule, as the quantum computer's `ClusterRule` but its own
+  registry: a matrix block is a grid device, never a crafting CPU. The core forms the matrix (face-connected blocks of
+  one rule, at most `max_edge` long on each axis, then `valid`), gives it one channel and no grid sides until it forms.
+- `MatrixRole` is `Casing` (frame, wall, glass), `Pattern { slots }` (a pattern core), `Crafter { threads }` (a craft
+  core) or `Speed`.
+- `register_matrix_block(r, block, role, idle_power)` refuses an empty or `ae2:` id, an id already a host or CPU
+  block (either order), `Pattern { slots }` outside `1..=36`, `Crafter { threads }` outside `1..=8`, an idle power that
+  is not finite and at least 0, a block a second rule owns, and a second, different role or idle power. The same call
+  again is Ok.
+- `register_matrix_rule(r, rule)` registers `rule.menu()` and refuses a `max_edge` outside `3..=17`, an empty menu, a
+  `pace(n)` for any `n` in `0..=4096` with more than 5 cards or a speed outside `1..=8`, and a rule that owns a matrix
+  block another rule owns. The same rule again is Ok. Register the rule before its blocks.
+- `MatrixRule::pace(speed_cores)` is the AE2 acceleration cards (0 to 5) and speed multiplier the matrix's crafts run
+  at, as a `MolecularAssembler { speed }` host does (`speed` times AE2's per-tick bonus and AE).
+- `MatrixView` is what the open menu last received: each pattern core's slots in position order (a core's `group` is
+  its block id), the busy craft threads over all craft cores, and whether the cores show in pattern access terminals.
+  `matrix_slot_button(core, slot, click)` is a slot click as `pattern_slot_button` is, with `core` an index in
+  `MatrixView::cores`. `MATRIX_CANCEL` stops every craft core's jobs and returns their ingredients; `MATRIX_SHOW`
+  toggles the show-in-terminal setting.
+- In-fork only (`pub(crate)`): `hosts::{matrix_role, matrix_rule}`, `net::matrix_of` and `autocraft::{matrix_running,
+  matrix_cancel}`, plus `matrix::{Matrix, assembler_pattern, ...}`. `eae3c-core-net`, `eae3c-core-autocraft`,
+  `eae3c-core-access` and `eae3c-core-matrix` wire them in; until then `net::matrix_of` answers `None`, `matrix_running`
+  0 and `matrix_cancel` and the matrix menu's server side do nothing.
+- Button ids: the matrix's `MATRIX_CANCEL` and `MATRIX_SHOW` are `ENC | 80` and `ENC | 81` (the spec's `ENC | 70` and
+  `71` fall inside `PP_PRIORITY..PP_PRIORITY + 8`).
+
+## 14. Amendment eae3d (API 1.6)
+
+Additions for ExtendedAE's wireless connectors, tools, terminals and oversize interface
+(`docs/addons/extendedae/slices/eae3d.md` §3). `API_VERSION` is `(1, 6)`. With nothing registered AE2 behaves as before:
+no grid links, the crafting terminal's 16 slots and AE2's screen, AE2's wireless kinds, an interface's 64 per item and
+4,000 mB.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `device` | `report_grid_link`, `remove_grid_link`, `grid_link_up` | `appeng.api.networking.GridHelper.createConnection`, `appeng.api.networking.IGridConnection` |
+| `hosts` | `HostKind::CraftingTerminal` | `appeng.parts.reporting.CraftingTerminalPart` |
+| `hosts` | `TerminalModes`, `register_terminal_modes` | `appeng.menu.me.items.CraftingTermMenu` (its grid and result slot) |
+| `hosts` | `ItemHostSpec`, `register_item_host` | `appeng.items.tools.powered.WirelessTerminalItem`, `appeng.api.features.GridLinkables` |
+| `hosts` | `HostSpec::with_stack_multiplier` | `appeng.helpers.InterfaceLogic` (`GenericStackInv.setCapacity`) |
+| `hosts` | `PackedPart`, `take_part`, `put_part` | `appeng.api.parts.IPartHost` (`removePart`, `addPart`), `IPart.writeToNBT` |
+| `crafting` | `PatternMode`, `PatternCells`, `pattern_cells`, `encode_pattern` | `appeng.api.crafting.PatternDetailsHelper` |
+| `menu` | `client_terminal_mode`, `client_terminal_choices`, `TERMINAL_MODE_BASE`, `send_terminal_choice` | `appeng.menu.AEBaseMenu` data of the addon's modes |
+
+- A grid link joins two reported nodes of one level. It is reported every server tick, as nodes are, and leaves 40 ticks
+  after its last report or at once on `remove_grid_link`. `(a, b)` and `(b, a)` are one link; `a == b` does nothing.
+- `CraftingTerminal` is a part with a flat block form, `ae2:crafting_terminal`'s storage, node and base menu. It takes
+  AE2's menu or one of its own.
+- `register_terminal_modes` takes only a registered `CraftingTerminal` id and one value an id. `grid` is the nine grid
+  stacks; `inputs(mode)` numbers them 1..=9, so number `n` is `grid[n - 1]`. `result` and `take` get the part's
+  `stonecuttingRecipe` (`selected`) and `itemName` (`name`). Mode 0 is AE2's crafting and is never asked.
+- A terminal with modes declares the part settings `craftingMode`, `stonecuttingRecipe` and `itemName`.
+- `ItemHostSpec.terminal` is what the item shows: with base `ae2:wireless_crafting_terminal`, `ae2:crafting_terminal` or
+  a `CraftingTerminal` host (its modes apply); with base `ae2:wireless_terminal`, `ae2:terminal` or a
+  `PatternAccessTerminal` host. Register that host first. Any other base or pair, an `ae2:` id, an empty menu and a
+  second, different spec are refused.
+- `with_stack_multiplier(m)` is for `HostKind::Interface` only (not `InterfacePart`); `m` is at least 1.
+- `take_part` and `put_part` move a cable bus part with its NBT and its side's slots, without drops.
+- `pattern_cells` reads only AE2's four encoded patterns (an addon's pattern item answers None). `encode_pattern`
+  refuses a cell the mode does not have and an amount below 1.
+- In-fork only (`pub(crate)`): `hosts::{terminal_modes, item_host, stack_multiplier, base_menu}`. The seam lane leaves
+  stubs that answer AE2's value in `net::{report_link, remove_link, link_up}`, `bus::{take_part, put_part}`,
+  `wireless::register_item_host` and `screens::{client_terminal_mode, client_terminal_choices}`; `eae3d-core-net`,
+  `-bus`, `-wireless`, `-terminal` and `-iface` fill them in.
