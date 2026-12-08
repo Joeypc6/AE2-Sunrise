@@ -219,6 +219,17 @@ pub(crate) fn import_memory_card(state: &mut RequesterState, data: &Compound) ->
     true
 }
 
+fn load_from_nbt(dim: &str, pos: Pos, nbt: &Compound) -> RequesterState {
+    let count = config().requests;
+    let mut state = RequesterState::new(count);
+    if let Some(tag) = nbt.get(&js(NBT_SLOTS)) {
+        state.slots = decode_slots(tag, count, true);
+    }
+    let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    map.insert((dim.to_owned(), pos), Entry { state: state.clone(), dirty: false });
+    state
+}
+
 fn ensure_loaded(dim: &str, pos: Pos, nbt: &Compound) -> RequesterState {
     let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
     let key = (dim.to_owned(), pos);
@@ -238,8 +249,9 @@ fn remove_block_state(host: &mut dyn ServerHost, pos: Pos) {
     let dim = host.dimension().to_owned();
     let removed = {
         let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&(dim, pos)).map(|e| e.state)
+        map.remove(&(dim.clone(), pos)).map(|e| e.state)
     };
+    ui::evict_viewers(&dim, pos);
     if let Some(mut state) = removed {
         logic::cancel_all_links(host, &mut state);
     }
@@ -305,7 +317,7 @@ impl BlockEntityPart for RequesterBlock {
         if let BlockEntitySideScope::Server(scope) = &mut event.subject {
             let dim = scope.host().dimension().to_owned();
             if let Some((pos, nbt)) = scope.with_view(|v| (v.position(), v.nbt().clone())) {
-                let _ = ensure_loaded(&dim, pos, &nbt);
+                let _ = load_from_nbt(&dim, pos, &nbt);
             }
         }
     }
@@ -363,13 +375,17 @@ impl BlockEntityPart for RequesterBlock {
         let need_save = {
             let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
             let entry = map
-                .entry((dim, pos))
+                .entry((dim.clone(), pos))
                 .or_insert_with(|| Entry { state: state.clone(), dirty: false });
             let was_dirty = entry.dirty;
             entry.state = state.clone();
             entry.dirty = false;
             was_dirty || ticked_changed
         };
+
+        if ticked_changed {
+            ui::sync_viewers(event.subject.host(), &dim, pos);
+        }
 
         if need_save {
             let encoded = encode_slots(&state.slots, true);

@@ -9,8 +9,8 @@ Audited 2026-12-08 against ME Requester 1.2.1 (`1.20.1-forge` @ `411e55d`), on t
 | Same | 9 |
 | deliberate difference | 0 |
 | engine-blocked | 0 |
-| missing | 1 |
-| untested | 20 |
+| missing | 5 |
+| untested | 16 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
@@ -30,7 +30,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 
 | Feature | Status | Notes |
 |---|---|---|
-| ME Requester Terminal (`merequester:requester_terminal`) | untested | Slice 2 (cable bus part item) |
+| ME Requester Terminal (`merequester:requester_terminal`) | missing | Slice 2 (cable bus part item; not yet implemented) |
 
 ## Network & Device
 
@@ -66,17 +66,17 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Per-row amount and batch numeric input fields with Enter / submit button | Same | Slice 1; typed values applied through the submit button; the Enter key was not driven |
 | Per-row status icon and descriptive tooltip (`IDLE`, `MISSING`, `LINK`, `EXPORT`) | untested | Slice 1; the `MISSING` icon was covered by a tooltip in the screenshot, so no icon or tooltip was confirmed |
 | Input locking while a slot is in `LINK` or `EXPORT` status | untested | Slice 1 |
-| ME Requester Terminal menu & screen listing all requesters on the grid | untested | Slice 2 |
-| Remote editing of requester slots from the ME Requester Terminal | untested | Slice 2 |
+| ME Requester Terminal menu & screen listing all requesters on the grid | missing | Slice 2 (not yet implemented) |
+| Remote editing of requester slots from the ME Requester Terminal | missing | Slice 2 (not yet implemented) |
 
 ## Recipes, Drops & Assets
 
 | Feature | Status | Notes |
 |---|---|---|
-| ME Requester crafting recipe (`data/merequester/recipes/requester.json`) | untested | Slice 1 |
+| ME Requester crafting recipe (`data/merequester/recipe/requester.json`) | untested | Slice 1 |
 | ME Requester loot table and `minecraft:mineable/pickaxe` tag | untested | Slice 1 |
 | ME Requester blockstates, models, textures, and `en_us` lang keys | Same | Slice 1; block model, textures, `facing` and `active` states and the menu title seen in game |
-| ME Requester Terminal crafting recipe, part models, and textures | untested | Slice 2 |
+| ME Requester Terminal crafting recipe, part models, and textures | missing | Slice 2 (not yet implemented) |
 
 ## Config
 

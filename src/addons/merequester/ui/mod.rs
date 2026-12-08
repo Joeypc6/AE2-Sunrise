@@ -1,5 +1,5 @@
 use crate::addons::merequester::block::{self, REQUESTER_MENU};
-use crate::addons::merequester::logic::{RequestSlot, RequestStatus, RequesterState};
+use crate::addons::merequester::logic::{RequestStatus, RequesterState};
 use crate::api::menu::{draw_key, fit_text, key_name, register_screen_input, translate};
 use crate::api::storage::{key_from_string, key_of_stack, key_to_string};
 use crate::api::{AeKey, Pos};
@@ -170,7 +170,7 @@ fn sync_player(host: &mut dyn ServerHost, player: u128, dimension: &str, pos: Po
     }
 }
 
-fn sync_viewers(host: &mut dyn ServerHost, dimension: &str, pos: Pos) {
+pub(crate) fn sync_viewers(host: &mut dyn ServerHost, dimension: &str, pos: Pos) {
     let Some(state) = block::snapshot(dimension, pos) else {
         return;
     };
@@ -184,6 +184,12 @@ fn sync_viewers(host: &mut dyn ServerHost, dimension: &str, pos: Pos) {
     for player in viewers {
         send_to_player(host, player, payload.as_bytes());
     }
+}
+
+pub(crate) fn evict_viewers(dimension: &str, pos: Pos) {
+    with_sessions(|s| {
+        s.retain(|_, sess| !(sess.dimension == dimension && sess.pos == pos));
+    });
 }
 
 pub(crate) fn apply_slot_key(state: &mut RequesterState, idx: usize, carried_key: Option<AeKey>) {
@@ -256,6 +262,18 @@ fn apply_button(host: &mut dyn ServerHost, player: u128, id: i32, carried: Optio
     }
 }
 
+pub(crate) fn apply_submit(state: &mut RequesterState, slot: usize, amount: i64, batch: i64) {
+    if !can_edit_slot(state, slot) {
+        return;
+    }
+    if amount <= 0 {
+        state.reset_slot(slot);
+    } else {
+        state.set_slot_amount(slot, amount);
+        state.set_slot_batch(slot, batch);
+    }
+}
+
 fn handle_client_payload(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
@@ -265,10 +283,7 @@ fn handle_client_payload(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
     };
     let changed = if let Some((slot, amount, batch)) = decode_submit(text) {
         block::mutate_state(&sess.dimension, sess.pos, |state| {
-            if can_edit_slot(state, slot) {
-                state.set_slot_amount(slot, amount);
-                state.set_slot_batch(slot, batch);
-            }
+            apply_submit(state, slot, amount, batch);
         })
     } else if let Some(slot) = decode_toggle(text) {
         block::mutate_state(&sess.dimension, sess.pos, |state| {
@@ -308,7 +323,10 @@ impl MenuPart for RequesterMenu {
     }
 
     fn menu_still_valid(&self, _cx: &dyn LoopContext, event: &mut MenuStillValidEvent<'_>) {
-        event.valid = with_sessions(|s| s.contains_key(&event.player));
+        event.valid = with_sessions(|s| {
+            s.get(&event.player)
+                .is_some_and(|sess| block::snapshot(&sess.dimension, sess.pos).is_some())
+        });
     }
 }
 
@@ -481,6 +499,11 @@ impl IPayloadHandler for FromServer {
                 ui.scroll = ui.scroll.min(max_scroll);
                 ui.draft_amount.retain(|&idx, _| idx < ui.slots.len());
                 ui.draft_batch.retain(|&idx, _| idx < ui.slots.len());
+                if let Some((f_idx, _)) = ui.focus {
+                    if ui.slots.get(f_idx).is_none_or(|s| s.status.locks_request()) {
+                        ui.focus = None;
+                    }
+                }
             });
         }
         Ok(())
@@ -766,6 +789,20 @@ pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::addons::merequester::logic::RequestSlot;
+
+    #[test]
+    fn submit_zero_amount_resets_slot_without_overwriting_batch() {
+        let mut state = RequesterState::new(1);
+        let key = AeKey::item("minecraft:oak_planks", "", 0, 0);
+        state.set_slot_key(0, Some(key), 1);
+        state.set_slot_amount(0, 16);
+        state.set_slot_batch(0, 4);
+        apply_submit(&mut state, 0, 0, 8);
+        assert_eq!(state.slots[0].key, None);
+        assert_eq!(state.slots[0].amount, 0);
+        assert_eq!(state.slots[0].batch, 1);
+    }
 
     #[test]
     fn button_encoding_round_trip() {
