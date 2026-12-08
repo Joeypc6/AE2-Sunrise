@@ -324,7 +324,8 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
     }
     if spec.kind.is_part() {
         crate::devices::register_part_items(r, &[spec.id]);
-    } else {
+    }
+    if !spec.kind.is_part() || spec.kind == HostKind::PatternAccessTerminal {
         crate::declare_storage_for(r, spec.id);
     }
     if let Some(menu) = spec.menu {

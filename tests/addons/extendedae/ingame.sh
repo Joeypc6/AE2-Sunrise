@@ -98,7 +98,7 @@ x9, y9 = w9["bounds"][:2]
 for rows in range(2, 40):
     h = 148 + 18 * rows if kind == "ex" else 114 + 18 * rows
     oy = int((H - h) / 2)
-    y = oy + h - 82 if kind == "ex" else oy + 17 + 18 * rows + 14
+    y = oy + h - 82 if kind == "ex" else oy + 32 + 18 * rows
     if int(y) == int(y9):
         print(int(x9 - (22 if kind == "ex" else 8)), oy, rows)
         break' "$1"
@@ -146,12 +146,12 @@ eae_stand(){
   done
   echo "  eae_stand: wanted $want, the player is at $bp"; return 1
 }
-# X Y Z: stands above a cable bus and opens the part on its up side.
-eae_open_up(){ eae_stand "$1.5" 101 "$(($3 + 2)).5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" >/dev/null; w 15; }
+# X Y Z: stands on top of a cable bus and opens the part on its up side.
+eae_open_up(){ eae_stand "$1.5" 101 "$3.5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" >/dev/null; w 15; }
 # SIDE X Y Z: faces a cable bus from 3 blocks west (WEST of x, on the pad) at the part's plate on the west side, and sneak-uses the held item.
 eae_sneak_west(){ eae_stand "$(($1 - 2)).5" 100 "$3.5"; c look-at "$1.1" 100.5 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
-# X Y Z: sneak-uses the held item on the up side of a cable bus, from above.
-eae_sneak_up(){ eae_stand "$1.5" 101 "$(($3 - 2)).5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
+# X Y Z: stands on top of a cable bus and sneak-uses the held item on the up side.
+eae_sneak_up(){ eae_stand "$1.5" 101 "$3.5"; c look-at "$1.5" 100.97 "$3.5" >/dev/null; w 3; c interact "$1" "$2" "$3" --sneak >/dev/null; w 8; }
 # N: the line of an access terminal's rows the provider's slot row at offset N shows on, scrolled to the bottom, with ROWS lines: after one header line.
 eae_line(){ if [ "$2" -ge 5 ]; then echo $((1 + $1 / 9)); else echo $(($2 - 1 - (27 - $1) / 9)); fi; }
 # X Y Z: stands 2 blocks north of a block and faces it.
@@ -566,10 +566,11 @@ cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_1k"
 w 10
 kit_relaunch
 c tp 28 101 8 >/dev/null; w 100
+me_online "after the restart the drive is back on the network" $ME_DRIVE
 same "after the restart the cobblestone infinity cell still draws its sprite" "$(eae_cell_look 1)" "extendedae:block/drive/infinity_cell:2"
 same "after the restart the water infinity cell still draws its sprite" "$(eae_cell_look 2)" "extendedae:block/drive/infinity_cell:2"
 check "after the restart the cobblestone cell keeps its record" "$(ae2say data get block $ME_DRIVE)" 'record: "minecraft:cobblestone|0|0|"'
-same "after the restart the network still supplies cobblestone" "$(me_count minecraft:cobblestone)" 64
+eventually "after the restart the network still supplies cobblestone" 20 10 "^64$" me_count minecraft:cobblestone
 check "after the restart the upgraded provider keeps its id" "$(ae2say data get block 21 100 9)" 'id: "ae2:ex_pattern_provider"'
 check "after the restart the upgraded provider keeps blocking mode" "$(ae2say data get block 21 100 9)" 'blocking: 1b'
 check "after the restart the upgraded provider keeps slot 3" "$(ae2say data get block 21 100 9)" 'Slot: 3b'

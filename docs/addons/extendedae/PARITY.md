@@ -2,21 +2,21 @@
 
 Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 20%** (17 of 83 rows are Same).
+**Parity: 24%** (20 of 83 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 17 |
+| Same | 20 |
 | deliberate difference | 3 |
 | engine-blocked | 7 |
-| missing | 45 |
-| untested | 11 |
+| missing | 43 |
+| untested | 10 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
 
-Evidence: Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=130 fail=7 skip=2`; its seven failures are the AE2 cable-bus terminal part opening and upgrading and the flat extended terminal, recorded in the rows above. Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in that run are `Same`; unexercised Slice 1 rows (recipes, provider toolbar modes, set-stock/card sub-menus) remain `untested`. Block and item rows are matched id by id against the jar.
+Evidence: Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
 Every row uses exactly one of the five statuses above. Notes for deliberate difference, engine-blocked and missing rows say what differs or what is needed, with a link to the Sunrise issue where there is one.
 
@@ -62,7 +62,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Pattern Provider Upgrade (`extendedae:pattern_provider_upgrade`) | Same | Slice 2 — sneak-use turns an `ae2:pattern_provider` into the extended one keeping pattern, blocking and priority; one item used in survival (`eae2-ingame` 130/7/2) |
 | Interface Upgrade (`extendedae:interface_upgrade`) | Same | Slice 2 — keeps the config cell; one item used in survival (`eae2-ingame` 130/7/2) |
 | Import/Export Bus Upgrade (`extendedae:io_bus_upgrade`) | Same | Slice 2 — import and export bus parts on a cable bus; filter and card slot kept, item used in survival, no change without sneaking (`eae2-ingame` 130/7/2) |
-| Pattern Access Terminal Upgrade (`extendedae:pattern_terminal_upgrade`) | missing | Slice 2 — in-game run: sneak-use on an `ae2:pattern_access_terminal` part of a cable bus changed nothing and kept the item (`eae2-ingame` 130/7/2); `merequester:requester_terminal` is left alone (verified) |
+| Pattern Access Terminal Upgrade (`extendedae:pattern_terminal_upgrade`) | Same | Slice 2 — sneak-use turns a cable-bus `ae2:pattern_access_terminal` into `extendedae:ex_pattern_access_part` consuming 1 item in survival, while leaving `merequester:requester_terminal` alone (`eae2-ingame` 138/1/2) |
 | ME Tag Storage Bus (`extendedae:tag_storage_bus`) | missing | Slice 3a |
 | ME Tag Export Bus (`extendedae:tag_export_bus`) | missing | Slice 3a |
 | ME Mod Storage Bus (`extendedae:mod_storage_bus`) | missing | Slice 3a |
@@ -93,8 +93,8 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Extended terminal: output and input searches (matches green, others dimmed), right-click clears | Same | Slice 2 — `oak`, `log`, `birch`, `zzz` and cleared boxes checked by pixel (`eae2-ingame` 130/7/2) |
 | Extended terminal: highlight button (blinking red box through walls, position on the action bar) | deliberate difference | Slice 2 — red box and action-bar line verified in-game; Java sends a chat line with a click-to-suggest `/tp` (D-3) |
 | Extended terminal: display mode and terminal style toolbar buttons | untested | Slice 2 |
-| Extended terminal as a flat block (`extendedae:ex_pattern_access_part` placed on a block) | missing | In-game run: the flat block joins the grid but using it opens nothing (`register_host` skips `declare_storage_for` for `PatternAccessTerminal`, so the block has no container; `src/api/hosts.rs`) |
-| AE2's access terminal shows all 36 slots of a provider (F-5 fix) | untested | Slice 2 — AE2's `ae2:pattern_access_terminal` part on a cable bus did not open in the in-game run (`eae2-ingame` 130/7/2), so the fix was not seen |
+| Extended terminal as a flat block (`extendedae:ex_pattern_access_part` placed on a block) | Same | Slice 2 — flat block joins the grid and opens the 209-wide extended terminal screen (`eae2-ingame` 138/1/2) |
+| AE2's access terminal shows all 36 slots of a provider (F-5 fix) | Same | Slice 2 — AE2's `ae2:pattern_access_terminal` opens, draws slots 20 & 35, and clicks slot 35 pick-up/put-back (`eae2-ingame` 138/1/2) |
 | Upgrade item recipes (`epa`, `epa_upgrade`, `epp_upgrade`, `ei_upgrade`, `ebus_upgrade`) | untested | Slice 2 |
 
 ## Pattern Provider
