@@ -1960,14 +1960,13 @@ mod cell_look_tests {
 mod grid_idle_tests {
     use super::*;
 
-    const DIM: &str = "aae1:idle";
-
     fn grid(nodes: &[Pos], idle: f64, channel_drain: f64) -> GridInfo {
         GridInfo { nodes: nodes.iter().copied().collect(), idle, channel_drain, ..Default::default() }
     }
 
     #[test]
     fn idle_is_the_grids_draw_and_none_off_a_grid() {
+        const DIM: &str = "aae1:idle_single";
         let (a, b, off) = ([0, 64, 0], [1, 64, 0], [9, 64, 9]);
         with_net(DIM, |n| {
             *n = LevelNet::default();
@@ -1984,6 +1983,7 @@ mod grid_idle_tests {
 
     #[test]
     fn idle_adds_the_power_groups_other_grids() {
+        const DIM: &str = "aae1:idle_group";
         let (a, b) = ([0, 64, 0], [5, 64, 0]);
         with_net(DIM, |n| {
             *n = LevelNet::default();

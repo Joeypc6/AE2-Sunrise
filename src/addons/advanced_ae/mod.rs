@@ -2,6 +2,11 @@
 
 use mod_api::{Registrar, RegistrationContext};
 
+pub(crate) mod reaction;
+pub(crate) mod recipes;
+pub(crate) mod ui;
+pub(crate) mod wire;
+
 /// Manifest namespace for AdvancedAE blocks, items, fluids, menus, and assets.
 pub const NS: &str = "advanced_ae";
 
@@ -164,7 +169,20 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_slice5(r, cx);
 }
 
-fn register_slice1(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+pub(crate) fn forget_all() {
+    reaction::forget_all();
+    recipes::forget_all();
+}
+
+pub(crate) fn client_forget() {
+    ui::client_forget();
+}
+
+fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    recipes::register(r, cx);
+    reaction::register(r, cx);
+    ui::register(r, cx);
+}
 
 fn register_slice2(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
 

@@ -31,10 +31,12 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
 
 pub(crate) fn forget_all() {
     merequester::forget_all();
+    advanced_ae::forget_all();
 }
 
 pub(crate) fn client_forget() {
     merequester::client_forget();
+    advanced_ae::client_forget();
 }
 
 #[cfg(test)]
