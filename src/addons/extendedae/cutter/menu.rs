@@ -6,13 +6,33 @@ use super::{BTN_AUTO_EXPORT, CUTTER_MENU, NET_TANK, host, recipe};
 use crate::api::menu::rate_ok;
 use mod_api::*;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The fluid id sent to each viewer, with the window it was sent for.
 static SENT: Mutex<Option<HashMap<u128, (i32, String)>>> = Mutex::new(None);
 
+fn sent() -> MutexGuard<'static, Option<HashMap<u128, (i32, String)>>> {
+    SENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(super) fn forget() {
-    *SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *sent() = None;
+}
+
+pub(super) fn player_logout(player: u128) {
+    if let Some(map) = sent().as_mut() {
+        map.remove(&player);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn seed_sent(player: u128) {
+    sent().get_or_insert_with(HashMap::new).insert(player, (1, String::new()));
+}
+
+#[cfg(test)]
+pub(crate) fn has_sent(player: u128) -> bool {
+    sent().as_ref().is_some_and(|map| map.contains_key(&player))
 }
 
 /// The tank as the payload names it: its fluid id, or `-` when it is empty.
@@ -94,7 +114,7 @@ fn send_tank(host: &mut dyn ServerHost, player: u128, text: &str) {
 pub(super) fn sync_viewers(host: &mut dyn ServerHost, uuid: u128) {
     let Some(player) = host.player(uuid) else { return };
     let current = open_tank(&*host, &player);
-    let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sent = sent();
     let map = sent.get_or_insert_with(HashMap::new);
     let Some((window, text)) = current else {
         map.remove(&uuid);
@@ -111,6 +131,19 @@ pub(super) fn sync_viewers(host: &mut dyn ServerHost, uuid: u128) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logout_forgets_what_that_player_was_sent() {
+        const LEFT: u128 = 0xC700_0001;
+        const STAYED: u128 = 0xC700_0002;
+        seed_sent(LEFT);
+        seed_sent(STAYED);
+        player_logout(LEFT);
+        assert!(!has_sent(LEFT));
+        assert!(has_sent(STAYED));
+        player_logout(STAYED);
+        assert!(!has_sent(STAYED));
+    }
 
     #[test]
     fn the_tank_payload_round_trips() {

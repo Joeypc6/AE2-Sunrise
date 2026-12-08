@@ -53,6 +53,13 @@ pub(crate) fn client_forget() {
     highlight::forget();
 }
 
+pub(crate) fn player_logout(player: u128) {
+    menu::player_logout(player);
+}
+
+#[cfg(test)]
+pub(crate) use menu::{has_sent, seed_sent};
+
 /// What a setup kit's write did, or would do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SetFreq {
