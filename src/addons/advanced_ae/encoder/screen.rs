@@ -44,6 +44,11 @@ pub(super) fn locked_slot() -> Option<usize> {
     *LOCKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(super) fn client_forget() {
+    SCROLL.store(0, Ordering::Relaxed);
+    *LOCKED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
 fn most(count: usize) -> usize {
     count.saturating_sub(VISIBLE)
 }
@@ -200,6 +205,14 @@ mod tests {
 
     fn centre(r: [f32; 4]) -> [f32; 2] {
         [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]
+    }
+
+    #[test]
+    fn leaving_the_world_resets_the_scroll_and_the_locked_slot() {
+        SCROLL.store(5, Ordering::Relaxed);
+        *LOCKED.lock().unwrap() = Some(3);
+        crate::addons::advanced_ae::encoder::client_forget();
+        assert_eq!((top(12), locked_slot()), (0, None));
     }
 
     #[test]

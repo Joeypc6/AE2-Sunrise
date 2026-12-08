@@ -236,6 +236,12 @@ pub(crate) fn client_forget() {
     matrix_screen::client_forget();
     wireless::client_forget();
     modifier::client_forget();
+    interface::client_forget();
+    oversize::client_forget();
+    assembler::client_forget();
+    threshold::client_forget();
+    storage_bus::client_forget();
+    export_bus::client_forget();
 }
 
 /// Drops the server-side caches that depend on the loaded world and tags.
@@ -246,6 +252,12 @@ pub(crate) fn forget_all() {
     cutter::forget_all();
     wireless::forget_all();
     modifier::forget_all();
+}
+
+pub(crate) fn player_logout(player: u128) {
+    caner::player_logout(player);
+    cutter::player_logout(player);
+    wireless::player_logout(player);
 }
 
 fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -336,6 +348,21 @@ mod tests {
         assert_eq!(id("fishbig"), FISHBIG);
         assert_eq!(terminal::EX_CRAFTING_TERMINAL, EX_CRAFTING_TERMINAL);
         assert!(crate::api::api_version().0 >= 1);
+    }
+
+    #[test]
+    fn logout_drops_only_that_players_menu_rows() {
+        const LEFT: u128 = 0xEAE0_0001;
+        const STAYED: u128 = 0xEAE0_0002;
+        for player in [LEFT, STAYED] {
+            caner::seed_sent(player);
+            cutter::seed_sent(player);
+            wireless::seed_sent(player);
+        }
+        player_logout(LEFT);
+        assert_eq!([caner::has_sent(LEFT), cutter::has_sent(LEFT), wireless::has_sent(LEFT)], [false; 3]);
+        assert_eq!([caner::has_sent(STAYED), cutter::has_sent(STAYED), wireless::has_sent(STAYED)], [true; 3]);
+        player_logout(STAYED);
     }
 
     #[test]

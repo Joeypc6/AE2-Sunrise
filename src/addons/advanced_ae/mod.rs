@@ -185,7 +185,13 @@ pub(crate) fn forget_all() {
 
 pub(crate) fn client_forget() {
     armor::client_forget();
+    encoder::client_forget();
     ui::client_forget();
+}
+
+pub(crate) fn player_logout(player: u128) {
+    armor::effects::player_logout(player);
+    armor::hotkeys::player_logout(player);
 }
 
 fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {

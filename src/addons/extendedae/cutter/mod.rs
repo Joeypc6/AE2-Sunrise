@@ -77,5 +77,12 @@ pub(crate) fn client_forget() {
     screen::client_forget();
 }
 
+pub(crate) fn player_logout(player: u128) {
+    menu::player_logout(player);
+}
+
+#[cfg(test)]
+pub(crate) use menu::{has_sent, seed_sent};
+
 #[cfg(test)]
 mod tests;

@@ -12,6 +12,10 @@ use crate::api::wireless::{link_of, linked_is_craftable, linked_node};
 use mod_api::*;
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(test)]
+#[path = "../../../mp_tests/armor_hotkeys.rs"]
+mod mp_tests;
+
 const CATEGORY: &str = "key.advanced_ae.category";
 /// The mod the key mappings are registered under.
 const KEY_MOD: &str = "ae2";
@@ -53,6 +57,11 @@ pub(crate) fn decode_action(bytes: &[u8]) -> Option<(HotkeyAction, Option<[i32; 
 pub(crate) fn forget_all() {
     menu::forget_all();
     INBOX.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+pub(crate) fn player_logout(player: u128) {
+    menu::player_logout(player);
+    INBOX.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != player);
 }
 
 pub(crate) fn client_forget() {
@@ -278,7 +287,6 @@ mod tests {
 
     #[test]
     fn the_inbox_hands_a_player_their_messages_in_order_and_keeps_the_rest() {
-        forget_all();
         {
             let mut inbox = INBOX.lock().unwrap();
             for i in 0..6u8 {
@@ -290,6 +298,15 @@ mod tests {
         assert_eq!(take_inbox(1), [vec![4], vec![5]]);
         assert_eq!(take_inbox(2), [vec![4]]);
         assert!(take_inbox(2).is_empty());
+    }
+
+    #[test]
+    fn logout_drops_only_that_players_queued_actions() {
+        let (leaver, stayer) = (0xAAE5_2001, 0xAAE5_2002);
+        INBOX.lock().unwrap().extend([(leaver, vec![1]), (stayer, vec![2]), (leaver, vec![3])]);
+        ids::player_logout(leaver);
+        assert!(take_inbox(leaver).is_empty());
+        assert_eq!(take_inbox(stayer), [vec![2]]);
     }
 
     #[test]

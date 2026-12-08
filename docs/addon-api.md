@@ -330,7 +330,7 @@ With nothing registered AE2 behaves as before.
   registers both its flat part block and its cable bus placement, and declares no storage.
 - `register_part_use` refuses an id that is not a registered `TerminalPart`. AE2 calls the function from
   `bus::use_cell` and `devices::use_block` when the player is not sneaking, and predicts the click as taken.
-- `PROTOCOL` is `ae2-mr2-1`.
+- `PROTOCOL` is `ae2-mp-1`.
 - In-fork only (`pub(crate)`): `device::custom_name_of`, the block entity NBT's anvil name
   (`appeng.blockentity.AEBaseBlockEntity.hasCustomName`).
 

@@ -308,9 +308,34 @@ fn take_owed(entity: u32) -> [Owed; 4] {
     OWED.lock().unwrap_or_else(|e| e.into_inner()).remove(&entity).unwrap_or_default()
 }
 
+/// The entity id each server player last ticked with: logout names a uuid, the tables above are by entity id.
+static ENTITIES: LazyLock<Mutex<HashMap<u128, u32>>> = LazyLock::new(Default::default);
+
+fn forget_entity(entity: u32) {
+    set_worn(LoopSide::Server, entity, None);
+    set_stance(LoopSide::Server, entity, None);
+    OWED.lock().unwrap_or_else(|e| e.into_inner()).remove(&entity);
+    EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).remove(&entity);
+}
+
+fn track(player: u128, entity: u32) {
+    let old = ENTITIES.lock().unwrap_or_else(|e| e.into_inner()).insert(player, entity);
+    if let Some(old) = old.filter(|old| *old != entity) {
+        forget_entity(old);
+    }
+}
+
+pub(crate) fn player_logout(player: u128) {
+    let entity = ENTITIES.lock().unwrap_or_else(|e| e.into_inner()).remove(&player);
+    if let Some(entity) = entity {
+        forget_entity(entity);
+    }
+}
+
 /// Server state of every player goes with the world.
 pub(crate) fn forget_all() {
     forget_side(true);
+    ENTITIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
     OWED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
@@ -438,6 +463,7 @@ fn tick_owed(before: Option<Stance>, now: &Stance, worn: &Worn, mut owed: [Owed;
 
 fn server_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let id = player.entity().id();
+    track(player.uuid(), id);
     let before = stance(LoopSide::Server, id);
     let Some(frame) = observe(&*host, player, None) else {
         publish(LoopSide::Server, id, &Frame { stacks: Vec::new(), worn: Worn::default(), stance: Stance::default() });
@@ -848,8 +874,62 @@ mod tests {
         assert_eq!(take_owed(id), [Owed::default(); 4]);
     }
 
+    /// Held by tests that keep server rows, as `forget_side(true)` drops every one.
+    static SERVER_ROWS: Mutex<()> = Mutex::new(());
+
+    fn fill_server_rows(player: u128, entity: u32) {
+        track(player, entity);
+        set_stance(LoopSide::Server, entity, Some(Stance::default()));
+        set_worn(LoopSide::Server, entity, Some(Worn::default()));
+        owe_card(entity, EVASION);
+        EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).insert(entity);
+    }
+
+    fn server_rows(entity: u32) -> [bool; 4] {
+        [
+            stance(LoopSide::Server, entity).is_some(),
+            worn(LoopSide::Server, entity).is_some(),
+            OWED.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&entity),
+            EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).contains(&entity),
+        ]
+    }
+
+    fn tracked(player: u128) -> Option<u32> {
+        ENTITIES.lock().unwrap_or_else(|e| e.into_inner()).get(&player).copied()
+    }
+
+    #[test]
+    fn logout_drops_only_that_players_server_rows() {
+        let _rows = SERVER_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        let (leaver, stayer) = (0xAAE5_1001, 0xAAE5_1002);
+        let (gone, kept) = (0xAAE5_0101, 0xAAE5_0102);
+        fill_server_rows(leaver, gone);
+        fill_server_rows(stayer, kept);
+        set_stance(LoopSide::Client, gone, Some(Stance::default()));
+        set_worn(LoopSide::Client, gone, Some(Worn::default()));
+        crate::addons::advanced_ae::player_logout(leaver);
+        assert_eq!((tracked(leaver), server_rows(gone)), (None, [false; 4]));
+        assert_eq!((tracked(stayer), server_rows(kept)), (Some(kept), [true; 4]));
+        assert!(stance(LoopSide::Client, gone).is_some() && worn(LoopSide::Client, gone).is_some());
+        player_logout(stayer);
+        assert_eq!(server_rows(kept), [false; 4]);
+    }
+
+    #[test]
+    fn a_new_entity_id_drops_the_old_ones_rows() {
+        let _rows = SERVER_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        let (player, old, new) = (0xAAE5_1003, 0xAAE5_0103, 0xAAE5_0104);
+        fill_server_rows(player, old);
+        track(player, old);
+        assert_eq!(server_rows(old), [true; 4]);
+        track(player, new);
+        assert_eq!((tracked(player), server_rows(old)), (Some(new), [false; 4]));
+        player_logout(player);
+    }
+
     #[test]
     fn forgetting_a_side_leaves_the_other() {
+        let _rows = SERVER_ROWS.lock().unwrap_or_else(|e| e.into_inner());
         let id = 0xAAE5_0002;
         set_stance(LoopSide::Server, id, Some(Stance::default()));
         set_stance(LoopSide::Client, id, Some(Stance::default()));
