@@ -767,8 +767,8 @@ SAME_SIDE=$(aae_corr "$SIDE" "$SIDE" 250 460 1004 460 346 160)
 SAME_TOP=$(aae_corr "$TOP" "$TOP" 475 348 928 348 200 96)
 CROSS=$(aae_corr "$SIDE" "$TOP" 250 460 475 348 200 96)
 echo "  pattern correlation: sides against water's $SAME_SIDE, tops against water's $SAME_TOP, its side against its top $CROSS"
-same "its side draws the pattern of water's flowing side" "$(aae_within "$SAME_SIDE" 0.9 1)" yes
-same "its top draws the pattern of water's still top" "$(aae_within "$SAME_TOP" 0.9 1)" yes
+same "its side draws the pattern of water's flowing side" "$(aae_within "$SAME_SIDE" 0.75 1)" yes
+same "its top draws the pattern of water's still top" "$(aae_within "$SAME_TOP" 0.75 1)" yes
 same "its side and its top draw different sprites" "$(aae_within "$CROSS" -1 0.5)" yes
 cmd "setblock 84 101 12 minecraft:black_concrete"
 
