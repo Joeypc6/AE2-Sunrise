@@ -105,6 +105,8 @@ mod cell_icons;
 mod jei_extra;
 #[cfg(feature = "jade")]
 mod jade;
+#[cfg(test)]
+mod mp_tests;
 
 use mod_api::*;
 
@@ -112,7 +114,7 @@ use mod_api::*;
 pub(crate) struct Mod;
 
 /// Every payload registrar's version: bump it when any payload grammar, menu `extra` or `ModMenuOpen.data` changes.
-pub const PROTOCOL: &str = "ae2-eae2-1";
+pub const PROTOCOL: &str = "ae2-mp-1";
 
 /// The item tint source of the storage cells' status light (BasicStorageCell's item colour, index 1).
 const CELL_TINT: &str = "ae2:cell_status";
@@ -783,6 +785,7 @@ impl Hooks for Mod {
         bus::logged_out(event.player);
         encoder::logged_out(event.player);
         ct_transfer::logged_out(event.player);
+        addons::player_logout(event.player);
     }
 
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {

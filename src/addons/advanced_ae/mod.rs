@@ -188,6 +188,8 @@ pub(crate) fn client_forget() {
     ui::client_forget();
 }
 
+pub(crate) fn player_logout(_player: u128) {}
+
 fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
     recipes::register(r, cx);
     reaction::register(r, cx);

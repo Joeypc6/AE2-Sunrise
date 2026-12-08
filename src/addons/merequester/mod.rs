@@ -37,6 +37,8 @@ pub(crate) fn client_forget() {
     ui::client_forget();
 }
 
+pub(crate) fn player_logout(_player: u128) {}
+
 fn register_requester(r: &mut dyn Registrar, cx: &RegistrationContext) {
     block::register(r, cx);
     ui::register(r, cx);

@@ -248,6 +248,8 @@ pub(crate) fn forget_all() {
     modifier::forget_all();
 }
 
+pub(crate) fn player_logout(_player: u128) {}
+
 fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
     storage_bus::register(r, cx);
     export_bus::register(r, cx);
