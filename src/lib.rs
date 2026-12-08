@@ -266,7 +266,7 @@ impl Mod {
             return Some(c);
         }
         if let Some((menu, slots)) = parts::menu_of(block) {
-            let reach: Vec<usize> = if parts::kind(block) == Some(parts::Kind::Interface) { (0..9).collect() } else { Vec::new() };
+            let reach: Vec<usize> = if parts::kind(block) == Some(parts::Kind::Interface) { (0..crate::api::hosts::interface_slots(block)).collect() } else { Vec::new() };
             return Some(ModContainer {
                 slots,
                 faces: std::array::from_fn(|_| reach.clone()),
@@ -1175,6 +1175,17 @@ mod s6_tests {
         for source in [include_str!("lib.rs"), include_str!("commands_menu.rs"), include_str!("addons/merequester/ui/mod.rs")] {
             assert!(source.contains("PROTOCOL)"));
             assert!(!source.contains(concat!("registrar", "(\"")));
+        }
+    }
+
+    #[test]
+    fn built_in_interfaces_reach_nine_slots() {
+        for block in ["ae2:interface", "ae2:cable_interface"] {
+            assert_eq!(crate::api::hosts::interface_slots(block), 9);
+            if let Some(c) = Mod::container_of(block) {
+                assert_eq!(c.inputs, (0..9).collect::<Vec<_>>());
+                assert!(c.faces.iter().all(|f| *f == c.inputs));
+            }
         }
     }
 

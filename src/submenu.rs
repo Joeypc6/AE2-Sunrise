@@ -692,10 +692,11 @@ pub(crate) fn open_message<'a>(host: &mut dyn ServerHost, player: u128, words: &
             open(host, player, Sub::new(PRIORITY, h), Body::Priority { value });
         }
         Some("stock") if h.takes(SET_STOCK) => {
-            let MenuHost::Block { pos, .. } = &h else { return };
-            let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < 9) else { return };
+            let MenuHost::Block { pos, block, .. } = &h else { return };
+            let n = crate::api::hosts::interface_slots(block);
+            let Some(slot) = words.next().and_then(|w| w.parse::<usize>().ok()).filter(|s| *s < n) else { return };
             let Some(nbt) = here(&*host).and_then(|l| crate::bus::nbt_at(&*host, l, *pos)) else { return };
-            let Some((key, amount)) = crate::parts::ghosts(&nbt, 9).into_iter().nth(slot).flatten() else { return };
+            let Some((key, amount)) = crate::parts::ghosts(&nbt, n).into_iter().nth(slot).flatten() else { return };
             let max = stock_max(&*host, &key);
             let mut sub = Sub::new(SET_STOCK, h);
             sub.key = Some(key.clone());
