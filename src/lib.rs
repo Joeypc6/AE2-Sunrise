@@ -110,19 +110,28 @@ use mod_api::*;
 #[derive(Default)]
 pub(crate) struct Mod;
 
+/// Every payload registrar's version: bump it when any payload grammar, menu `extra` or `ModMenuOpen.data` changes.
+pub const PROTOCOL: &str = "ae2-s6-1";
+
 /// The item tint source of the storage cells' status light (BasicStorageCell's item colour, index 1).
 const CELL_TINT: &str = "ae2:cell_status";
+
+/// Channels that may change any device's settings; the aim stream and tools don't, and `parts` wakes what it changes.
+fn wakes_all(channel: &str) -> bool {
+    channel == autocraft::NET_CRAFT || channel == wireless::NET_WIRELESS
+}
 
 /// A serverbound channel: the sender is the connection's player, never one named in the bytes.
 struct FromClient(&'static str);
 impl IPayloadHandler for FromClient {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
-        // A screen's action may change a device's settings: sleeping devices (`ticks`) run on their next tick.
-        ticks::wake_all();
         let Ok(player) = cx.player() else { return Ok(()) };
         let player = player.uuid();
         let Ok(host) = cx.server_host() else { return Ok(()) };
         let data = &payload.0;
+        if wakes_all(self.0) {
+            ticks::wake_all();
+        }
         if self.0 == bus::NET_BUS {
             // A level typed into an emitter's screen, and the bus's other requests.
             bus::from_client(host, player, data);
@@ -145,7 +154,7 @@ impl IPayloadHandler for FromServer {
     fn handle(&self, payload: PayloadBytes, cx: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(host) = cx.client_host() else { return Ok(()) };
         let (channel, data) = (self.0, &payload.0[..]);
-        if submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
+        if config::from_server(channel, data) || submenu::from_server(channel, data) || priority::from_server(channel, data) || bus::from_server(channel, data) || tool::from_server(host, channel, data) || wireless::from_server(host, channel, data) || handtools::from_server(host, channel, data) || craft_screens::from_server(host, channel, data) {
             return Ok(());
         }
         if !part_screens::from_server(channel, data) {
@@ -424,7 +433,7 @@ impl Hooks for Mod {
         {
             use std::sync::Arc;
             let mut payloads = r.payload_handlers();
-            let mut reg = payloads.registrar("1");
+            let mut reg = payloads.registrar(PROTOCOL);
             for ch in [bus::NET_BUS, parts::NET_PART, wireless::NET_WIRELESS, handtools::NET_TOOLS] {
                 reg.play_bidirectional(PayloadId(ch.into()), Arc::new(FromClient(ch)), Some(Arc::new(FromServer(ch))));
             }
@@ -440,6 +449,7 @@ impl Hooks for Mod {
                 tool::NET_STATUS,
                 priority::NET_PRIORITY,
                 submenu::NET_SUB,
+                config::NET_CONFIG,
             ] {
                 reg.play_to_client(PayloadId(ch.into()), Some(Arc::new(FromServer(ch))));
             }
@@ -562,6 +572,7 @@ impl Hooks for Mod {
 
     /// The overworld opens before its spawn chunks: the meteorites' biome table for the worldgen workers.
     fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+        screens::server_thread_here();
         crate::api::keys::seal();
         meteor::level_load(&*host, event.dimension);
     }
@@ -591,7 +602,7 @@ impl Hooks for Mod {
             anchor::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new);
             dev_tools::note_changed(dim, [event.pos.x, event.pos.y, event.pos.z], &old, &new); // F15
             if bus::is_cell_block(&old) && !bus::is_cell_block(&new) {
-                misc_blocks::note_cell([event.pos.x, event.pos.y, event.pos.z], &Default::default());
+                misc_blocks::note_cell(false, dim, [event.pos.x, event.pos.y, event.pos.z], &Default::default());
             }
         }
     }
@@ -697,11 +708,19 @@ impl Hooks for Mod {
         }
     }
 
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        config::send_rules(host, event.player);
+    }
+
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         sky_chest::closed(host, event.player);
         wireless::logged_out(event.player);
         submenu::logged_out(event.player);
         handtools::logged_out(event.player);
+        autocraft::logged_out(event.player);
+        bus::logged_out(event.player);
+        encoder::logged_out(event.player);
+        ct_transfer::logged_out(event.player);
     }
 
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
@@ -715,6 +734,21 @@ impl Hooks for Mod {
     /// client.json (and common.json) for the client's own options (config files aren't readable during Setup).
     fn client_player_logging_in(&self, host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingInEvent) {
         config::load(&*host);
+    }
+
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        bus::client_forget();
+        screens::client_forget();
+        craft_screens::client_forget();
+        part_screens::client_forget();
+        encoder::client_forget();
+        access_term::client_forget();
+        wireless::client_forget();
+        ct_transfer::client_forget();
+        sky_chest::client_forget();
+        anchor::client_forget();
+        misc_blocks::client_forget();
+        addons::client_forget();
     }
 
     #[cfg(feature = "jei")]
@@ -749,6 +783,7 @@ impl Hooks for Mod {
         tiny_tnt::forget_all();
         advancements::forget_all(); // polish
         dev_tools::forget_all(); // F15
+        addons::forget_all();
     }
 
     /// An annihilation plane placed: its item's enchantments onto it.
@@ -1129,4 +1164,24 @@ fn overlay_screen(id: &str) -> bool {
         id,
         "command_prompt" | "link_prompt" | "code_of_conduct" | "server_pack_prompt" | "dialog" | "book_view" | "book_edit" | "book_sign" | "lectern" | "sign_editor"
     )
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    #[test]
+    fn the_protocol_is_versioned_and_every_registrar_uses_it() {
+        assert_ne!(PROTOCOL, "1");
+        for source in [include_str!("lib.rs"), include_str!("commands_menu.rs"), include_str!("addons/merequester/ui/mod.rs")] {
+            assert!(source.contains("PROTOCOL)"));
+            assert!(!source.contains(concat!("registrar", "(\"")));
+        }
+    }
+
+    #[test]
+    fn only_rate_limited_channels_wake_everything() {
+        assert!(wakes_all(autocraft::NET_CRAFT) && wakes_all(wireless::NET_WIRELESS));
+        assert!(!wakes_all(bus::NET_BUS) && !wakes_all(parts::NET_PART) && !wakes_all(handtools::NET_TOOLS));
+    }
 }

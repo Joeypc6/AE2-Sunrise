@@ -39,6 +39,7 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 pub(crate) fn forget_all() {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LADDERS_SERVER.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
@@ -81,32 +82,49 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: LevelRef) {
 
 // ---- The cable anchor
 
-/// Cells with a cable anchor on a side (CableAnchorPart.isLadder: a horizontal side), as each side last saw them
-/// (the server's cell tick, the client's drawing). `is_ladder` has no host to read the cell's parts with.
-static LADDERS: Mutex<Option<HashSet<Pos>>> = Mutex::new(None);
+// Climbable cells per side (`is_ladder` has no host); the server keeps each level's own entry but can't ask by level yet.
+static LADDERS_SERVER: Mutex<Option<HashMap<Pos, HashSet<&'static str>>>> = Mutex::new(None);
+static LADDERS_CLIENT: Mutex<Option<HashSet<Pos>>> = Mutex::new(None);
 
 /// Whether a cell's parts make it climbable: a cable anchor on a side that isn't up or down.
 pub(crate) fn anchors_climb(parts: &[Option<String>; 6]) -> bool {
     (2..6).any(|s| parts[s].as_deref() == Some("ae2:cable_anchor"))
 }
 
-pub(crate) fn note_cell(pos: Pos, parts: &[Option<String>; 6]) {
+pub(crate) fn note_cell(client: bool, dim: &'static str, pos: Pos, parts: &[Option<String>; 6]) {
     let climb = anchors_climb(parts);
-    let mut g = LADDERS.lock().unwrap_or_else(|e| e.into_inner());
-    let set = g.get_or_insert_with(HashSet::new);
+    if client {
+        let mut g = LADDERS_CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+        let set = g.get_or_insert_with(HashSet::new);
+        if climb {
+            set.insert(pos);
+        } else {
+            set.remove(&pos);
+        }
+        return;
+    }
+    let mut g = LADDERS_SERVER.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
     if climb {
-        set.insert(pos);
-    } else {
-        set.remove(&pos);
+        map.entry(pos).or_default().insert(dim);
+    } else if let Some(dims) = map.get_mut(&pos) {
+        dims.remove(dim);
+        if dims.is_empty() {
+            map.remove(&pos);
+        }
     }
 }
 
-pub(crate) fn is_ladder(pos: Pos) -> bool {
-    LADDERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|s| s.contains(&pos))
+pub(crate) fn is_ladder(client: bool, pos: Pos) -> bool {
+    if client {
+        LADDERS_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&pos))
+    } else {
+        LADDERS_SERVER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains_key(&pos))
+    }
+}
+
+pub(crate) fn client_forget() {
+    *LADDERS_CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 // ---- The light detector
@@ -461,5 +479,22 @@ mod tests {
         assert!(!anchors_climb(&parts), "on top: not a ladder");
         parts[4] = Some("ae2:cable_anchor".into());
         assert!(anchors_climb(&parts));
+    }
+
+    #[test]
+    fn ladders_are_per_side_and_level() {
+        let mut anchored: [Option<String>; 6] = Default::default();
+        anchored[2] = Some("ae2:cable_anchor".into());
+        let plain: [Option<String>; 6] = Default::default();
+        let pos = [561, 6, 1];
+        note_cell(false, "minecraft:the_nether", pos, &anchored);
+        assert!(is_ladder(false, pos) && !is_ladder(true, pos));
+        note_cell(false, "minecraft:overworld", pos, &plain);
+        assert!(is_ladder(false, pos), "another level's plain cell keeps the nether's ladder");
+        note_cell(true, "minecraft:overworld", pos, &anchored);
+        client_forget();
+        assert!(!is_ladder(true, pos) && is_ladder(false, pos));
+        note_cell(false, "minecraft:the_nether", pos, &plain);
+        assert!(!is_ladder(false, pos));
     }
 }

@@ -183,6 +183,9 @@ fn ae2(host: &mut dyn ServerHost, source: &CommandSource, c: &CommandInvocation,
             let was = crate::grid::channel_factor();
             let tools = crate::dev_tools::enabled();
             crate::config::load(&*host);
+            for player in host.players().server_players() {
+                crate::config::send_rules(host, player.uuid());
+            }
             // F15: the test commands appear or go with `unsupportedDeveloperTools` (AECommand's `requires`).
             if crate::dev_tools::enabled() != tools {
                 host.commands().refresh_commands();

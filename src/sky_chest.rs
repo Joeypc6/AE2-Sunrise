@@ -233,6 +233,10 @@ pub(crate) fn update_tag(block_nbt: &Compound) -> Option<Compound> {
 /// Each chest's lid on this client: how far open (0 to 1) and the time that was at.
 static LIDS: Mutex<Option<HashMap<Pos, (f32, f64)>>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *LIDS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The lid's openness moving towards `target` at a tenth a tick (ChestLidController), from `was` at `then` to `now`.
 pub(crate) fn lid_step(was: f32, target: f32, then: f64, now: f64) -> f32 {
     let dt = (now - then).clamp(0.0, 20.0) as f32;

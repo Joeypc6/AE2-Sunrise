@@ -26,6 +26,15 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_terminal(r, cx);
 }
 
+pub(crate) fn forget_all() {
+    block::forget_all();
+    ui::forget_all();
+}
+
+pub(crate) fn client_forget() {
+    ui::client_forget();
+}
+
 fn register_requester(r: &mut dyn Registrar, cx: &RegistrationContext) {
     block::register(r, cx);
     ui::register(r, cx);

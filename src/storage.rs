@@ -906,6 +906,7 @@ pub(crate) fn holder_tick(dim: &'static str, pos: Pos, block: &str, fields: &mut
 /// bus's part screen opens at the level tick), so the menu's own window is learnt later (`viewer_checked`).
 pub(crate) fn opened(player: u128, window: Option<i32>, dim: &'static str, pos: Pos, block: &str, chest_term: bool) {
     debug(&format!("opened {block} at {pos:?} window {window:?}"));
+    crate::autocraft::opened(player);
     let window = window.filter(|w| *w != 0);
     with_store(|s| {
         let opened_tick = s.tick;
@@ -920,6 +921,7 @@ pub(crate) fn viewed(dim: &'static str, pos: Pos) -> bool {
 
 /// A player opened a wireless terminal: they view the grid `pos` (an access point of it) is on, as `block`'s screen.
 pub(crate) fn opened_remote(player: u128, dim: &'static str, pos: Pos, block: &str) {
+    crate::autocraft::opened(player);
     with_store(|s| {
         let opened_tick = s.tick;
         s.viewers.insert(player, Viewer { dim, pos, block: block.to_owned(), chest_term: false, window: None, remote: true, opened_tick, sent: Sent::default() });
@@ -1447,6 +1449,13 @@ fn crafting_result(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<ItemSta
     level.recipe_for(host, &crafting, &RecipeInput::Crafting { width: 3, height: 3, slots: cells }).ok().flatten().map(|m| m.output)
 }
 
+/// The acting player's terminal at `pos` and whether it is the chest's; with no actor none, never another viewer's.
+fn acting_terminal(viewers: &HashMap<u128, Viewer>, acting: Option<u128>, dim: &str, pos: Pos) -> Option<(u128, bool)> {
+    let player = acting?;
+    let v = viewers.get(&player).filter(|v| v.dim == dim && v.pos == pos && (is_terminal(&v.block) || v.chest_term))?;
+    Some((player, v.chest_term))
+}
+
 /// `menu_quick_move` on a terminal: a shift-click from the inventory goes into the network (MEStorageMenu.
 /// quickMoveStack), made in the hook with the player's state swapped in: the clicked stack is the hook's `stack`, which
 /// keeps what didn't fit (`None` when all of it goes). Other slots route as the game does.
@@ -1459,11 +1468,7 @@ pub(crate) fn quick_move(host: &mut dyn ServerHost, pos: Pos, slot: usize, conta
     let dim = host.dimension();
     let acting = host.players().acting_player();
     let acting = acting.and_then(|p| p.entity().uuid(host));
-    let is_term = |v: &Viewer| v.dim == dim && v.pos == pos && (is_terminal(&v.block) || v.chest_term);
-    let found = with_store(|s| match acting {
-        Some(p) => s.viewers.get(&p).filter(|v| is_term(v)).map(|v| (p, v.chest_term)),
-        None => s.viewers.iter().find(|(_, v)| is_term(v)).map(|(p, v)| (*p, v.chest_term)),
-    });
+    let found = with_store(|s| acting_terminal(&s.viewers, acting, dim, pos));
     debug(&format!("quick_move slot {slot} of {container_slots} at {pos:?}: acting {acting:?}, viewer {found:?}"));
     let Some((player, chest)) = found else { return false };
     let pattern = sid(stack) == "ae2:blank_pattern" || crate::autocraft::is_pattern(sid(stack));
@@ -2188,5 +2193,23 @@ mod fixf_tests {
         w.flush();
         assert_eq!((w.on_disk(&planks()), w.on_disk(&log())), (8, 0));
         assert_eq!(w.stored(A, &planks()), 8);
+    }
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    fn viewer(pos: Pos, block: &str) -> Viewer {
+        Viewer { dim: "minecraft:overworld", pos, block: block.to_owned(), chest_term: false, window: None, remote: false, opened_tick: 0, sent: Sent::default() }
+    }
+
+    #[test]
+    fn quick_move_only_credits_the_acting_player() {
+        let viewers: HashMap<u128, Viewer> = [(1, viewer([0, 0, 0], "ae2:terminal"))].into_iter().collect();
+        assert_eq!(acting_terminal(&viewers, Some(1), "minecraft:overworld", [0, 0, 0]), Some((1, false)));
+        assert_eq!(acting_terminal(&viewers, None, "minecraft:overworld", [0, 0, 0]), None);
+        assert_eq!(acting_terminal(&viewers, Some(2), "minecraft:overworld", [0, 0, 0]), None);
+        assert_eq!(acting_terminal(&viewers, Some(1), "minecraft:the_nether", [0, 0, 0]), None);
     }
 }
