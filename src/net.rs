@@ -83,6 +83,8 @@ enum Reported {
 struct ExtLevel {
     tick: u64,
     nodes: HashMap<Pos, (Reported, u64)>,
+    /// Grid links between two reported nodes (`api::device::report_grid_link`): the ordered ends and the tick last reported.
+    links: HashMap<(Pos, Pos), u64>,
 }
 
 /// Kept apart from `NETS`: a report may come while a level's state is out for its rebuild.
@@ -125,13 +127,49 @@ pub(crate) fn remove_external(dim: &'static str, pos: Pos) {
     }
 }
 
-// Grid links (`api::device`), ends already ordered; stubs until eae3d-core-net.
-pub(crate) fn report_link(_dim: &'static str, _a: Pos, _b: Pos) {}
+/// A grid link's report (`api::device::report_grid_link`, ends already ordered): a new one makes the level's grids again.
+pub(crate) fn report_link(dim: &'static str, a: Pos, b: Pos) {
+    let new = with_ext(dim, |e| {
+        let seen = e.tick;
+        e.links.insert((a, b), seen).is_none()
+    });
+    if new {
+        mark_dirty(dim);
+    }
+}
 
-pub(crate) fn remove_link(_dim: &'static str, _a: Pos, _b: Pos) {}
+/// A link removed: it leaves at once.
+pub(crate) fn remove_link(dim: &'static str, a: Pos, b: Pos) {
+    if with_ext(dim, |e| e.links.remove(&(a, b)).is_some()) {
+        mark_dirty(dim);
+    }
+}
 
-pub(crate) fn link_up(_dim: &'static str, _a: Pos, _b: Pos) -> bool {
-    false
+/// Whether the link is still reported and joined its two ends at the last walk.
+pub(crate) fn link_up(dim: &'static str, a: Pos, b: Pos) -> bool {
+    with_ext(dim, |e| e.links.contains_key(&(a, b))) && with_net(dim, |n| n.linked.contains(&(a, b)))
+}
+
+/// At a rebuild: the links not reported for 40 ticks go (as nodes do); whether any did.
+fn expire_links(dim: &'static str, tick: u64) -> bool {
+    with_ext(dim, |e| {
+        let before = e.links.len();
+        e.links.retain(|_, seen| tick.saturating_sub(*seen) <= 40);
+        e.links.len() != before
+    })
+}
+
+/// A walk's last step: every reported link whose two ends were walked joins them (GridHelper.createConnection); the
+/// links made.
+fn connect_links(graph: &mut Network, blocks: &HashMap<Pos, String>, links: impl IntoIterator<Item = (Pos, Pos)>) -> HashSet<(Pos, Pos)> {
+    let mut made = HashSet::new();
+    for (a, b) in links {
+        if blocks.contains_key(&a) && blocks.contains_key(&b) {
+            graph.connect(pack(a), pack(b));
+            made.insert((a, b));
+        }
+    }
+    made
 }
 
 fn reported(dim: &'static str, pos: Pos) -> Option<Reported> {
@@ -555,6 +593,8 @@ pub(crate) struct LevelNet {
     pub(crate) prop_sets: Vec<(Pos, &'static str, String)>,
     /// Every member of a formed assembler matrix, as the last rebuild found it, with its matrix.
     pub(crate) matrices: HashMap<Pos, Arc<Matrix>>,
+    /// The grid links the last walk made (`connect_links`).
+    linked: HashSet<(Pos, Pos)>,
     /// A block joined or left since the last rebuild.
     dirty: bool,
     /// P2P tunnels as their block entities last reported (stage 4): frequency, output, kind, tick seen.
@@ -1357,7 +1397,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     // (under 256 blocks) is walked every pass as before, a big one every minute too, for any change that marks nothing.
     let start_set: HashSet<Pos> = starts.iter().copied().collect();
     let stale = net.topo.as_ref().is_none_or(|t| t.blocks.len() < 256 || tick.saturating_sub(t.walked) >= 1200);
-    let cached = if full || stale { None } else { net.topo.take().filter(|t| t.starts == start_set) };
+    let links_expired = expire_links(dim, tick);
+    let cached = if full || stale || links_expired { None } else { net.topo.take().filter(|t| t.starts == start_set) };
     let (blocks, mut grids, grid_of, matrices) = if let Some(t) = cached {
         let _cached_span = crate::perf::sub("rb.cached");
         let mut grids = t.grids.clone();
@@ -1470,6 +1511,8 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
         graph.connect(pack(*a), pack(*b));
     }
     let qnb_unpaired: Vec<Pos> = qnb_ends.iter().map(|e| e.0).filter(|p| !qnb_pairs.iter().any(|(a, b)| a == p || b == p)).collect();
+    let reported_links: Vec<(Pos, Pos)> = with_ext(dim, |e| e.links.keys().copied().collect());
+    net.linked = connect_links(&mut graph, &blocks, reported_links);
     // [blocks] A toggle bus that is on joins its cable and what is in front of it as one grid.
     for (p, t, fiber) in &outer_links {
         if !fiber && blocks.contains_key(t) {
@@ -2446,5 +2489,138 @@ mod matrix_formation_tests {
         set_matrix_channels(&mut graph, &matrices);
         let ids: Vec<u64> = world.keys().map(|p| pack(*p)).collect();
         assert_eq!(graph.channels_wanted(&ids), 27);
+    }
+}
+
+#[cfg(test)]
+mod grid_link_tests {
+    use super::*;
+
+    const A: Pos = [0, 64, 0];
+    const B: Pos = [20, 64, 0];
+    const A_DEVICE: Pos = [1, 64, 0];
+    const B_DEVICE: Pos = [19, 64, 0];
+
+    fn clear_dirty(dim: &'static str) {
+        if let Some(d) = DIRTY.lock().unwrap().as_mut() {
+            d.remove(dim);
+        }
+    }
+
+    fn is_dirty(dim: &'static str) -> bool {
+        DIRTY.lock().unwrap().as_ref().is_some_and(|d| d.contains(dim))
+    }
+
+    /// Two dense link ends 20 blocks apart, each with a cable-side device next to it: (graph, walked blocks).
+    fn two_grids() -> (Network, HashMap<Pos, String>) {
+        let mut graph = Network::new();
+        let mut blocks = HashMap::new();
+        for (p, kind) in [(A, NodeKind::DENSE_CABLE), (A_DEVICE, NodeKind::device(1.0)), (B, NodeKind::DENSE_CABLE), (B_DEVICE, NodeKind::device(1.0))] {
+            graph.add_node(pack(p), kind, p);
+            blocks.insert(p, if kind.requires_channel { "ae2:drive" } else { EXT }.to_owned());
+        }
+        graph.connect(pack(A), pack(A_DEVICE));
+        graph.connect(pack(B), pack(B_DEVICE));
+        (graph, blocks)
+    }
+
+    fn grid_sizes(graph: &Network) -> Vec<usize> {
+        let mut sizes: Vec<usize> = graph.grids().iter().map(|g| g.nodes.len()).collect();
+        sizes.sort();
+        sizes
+    }
+
+    #[test]
+    fn a_link_joins_two_grids_and_without_one_they_stay_apart() {
+        let (mut graph, blocks) = two_grids();
+        assert_eq!(grid_sizes(&graph), vec![2, 2]);
+        assert!(connect_links(&mut graph, &blocks, []).is_empty(), "no links: AE2's grids untouched");
+        assert_eq!(grid_sizes(&graph), vec![2, 2]);
+
+        let made = connect_links(&mut graph, &blocks, [(A, B)]);
+        assert_eq!(made, HashSet::from([(A, B)]));
+        assert_eq!(grid_sizes(&graph), vec![4], "one grid: the devices on both sides share it");
+        let joined = graph.grid_of(pack(A_DEVICE)).expect("grid");
+        assert!(joined.nodes.contains(&pack(B_DEVICE)));
+    }
+
+    #[test]
+    fn the_link_carries_dense_channels_between_its_ends() {
+        let (mut graph, blocks) = two_grids();
+        connect_links(&mut graph, &blocks, [(A, B)]);
+        let grid = graph.grid_of(pack(A)).expect("grid");
+        assert!(grid.is_active(pack(A_DEVICE), graph.kinds()) || grid.is_active(pack(B_DEVICE), graph.kinds()), "a channel crosses the link");
+        assert!(graph.kinds()[&pack(A)].dense && graph.kinds()[&pack(B)].dense);
+    }
+
+    #[test]
+    fn a_link_with_an_end_not_walked_joins_nothing() {
+        let (mut graph, mut blocks) = two_grids();
+        blocks.remove(&B);
+        assert!(connect_links(&mut graph, &blocks, [(A, B), (A, [99, 64, 0])]).is_empty());
+        assert_eq!(grid_sizes(&graph), vec![2, 2]);
+    }
+
+    #[test]
+    fn the_same_link_twice_is_one_edge_and_several_links_chain_grids() {
+        let (mut graph, blocks) = two_grids();
+        let made = connect_links(&mut graph, &blocks, [(A, B), (A, B)]);
+        assert_eq!(made.len(), 1);
+        assert_eq!(grid_sizes(&graph), vec![4]);
+
+        let c = [40, 64, 0];
+        let (mut graph, mut blocks) = two_grids();
+        graph.add_node(pack(c), NodeKind::DENSE_CABLE, c);
+        blocks.insert(c, EXT.to_owned());
+        assert_eq!(connect_links(&mut graph, &blocks, [(A, B), (B, c)]).len(), 2);
+        assert_eq!(grid_sizes(&graph), vec![5]);
+    }
+
+    #[test]
+    fn a_report_is_new_once_and_the_level_is_marked_dirty_only_for_a_change() {
+        const DIM: &str = "eae3d:link_report";
+        report_link(DIM, A, B);
+        assert!(is_dirty(DIM), "a new link makes the grids again");
+        clear_dirty(DIM);
+        report_link(DIM, A, B);
+        assert!(!is_dirty(DIM), "a refresh changes nothing");
+        remove_link(DIM, A, B);
+        assert!(is_dirty(DIM), "removed: the grids again at once");
+        clear_dirty(DIM);
+        remove_link(DIM, A, B);
+        assert!(!is_dirty(DIM), "removing a link that is not there changes nothing");
+    }
+
+    #[test]
+    fn a_link_drops_40_ticks_after_its_last_report_and_a_refresh_keeps_it() {
+        const DIM: &str = "eae3d:link_expiry";
+        with_ext(DIM, |e| e.tick = 100);
+        report_link(DIM, A, B);
+        with_ext(DIM, |e| e.tick = 130);
+        report_link(DIM, A, B);
+        assert!(!expire_links(DIM, 170), "40 ticks after the last report: still there");
+        assert!(expire_links(DIM, 171), "41 ticks: gone");
+        assert!(!expire_links(DIM, 172), "nothing left to expire");
+        with_ext(DIM, |e| assert!(e.links.is_empty()));
+    }
+
+    #[test]
+    fn link_up_follows_the_report_and_the_last_walk() {
+        const DIM: &str = "eae3d:link_up";
+        assert!(!link_up(DIM, A, B), "empty state");
+        report_link(DIM, A, B);
+        assert!(!link_up(DIM, A, B), "reported, but no walk has joined it yet");
+        with_net(DIM, |n| n.linked.insert((A, B)));
+        assert!(link_up(DIM, A, B));
+        assert!(!link_up(DIM, A, [21, 64, 0]), "another pair");
+        remove_link(DIM, A, B);
+        assert!(!link_up(DIM, A, B), "removed: down at once, before the next walk");
+        report_link(DIM, A, B);
+        with_net(DIM, |n| n.linked.clear());
+        assert!(!link_up(DIM, A, B), "a walk that did not join it");
+        with_net(DIM, |n| n.linked.insert((A, B)));
+        with_ext(DIM, |e| e.tick = 0);
+        assert!(expire_links(DIM, 41));
+        assert!(!link_up(DIM, A, B), "expired");
     }
 }
