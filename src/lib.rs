@@ -824,6 +824,10 @@ impl Hooks for Mod {
         event.register(std::sync::Arc::new(jei_extra::Plugin::new(host)));
     }
 
+    fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        autocraft::save_cpus(host);
+    }
+
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
         planner::forget_all();
         ticks::forget_all();

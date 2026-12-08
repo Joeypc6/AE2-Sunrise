@@ -2607,6 +2607,35 @@ pub(crate) fn assembler_tick(host: &mut dyn ServerHost, pos: Pos, fields: &mut F
     });
 }
 
+/// Sets the CPU's saved copy in its key block's data; false when it already says that.
+fn store_cpu_text(nbt: &mut Compound, text: &str) -> bool {
+    let old = match nbt.get(&java(SAVED_CPU)) {
+        Some(Tag::String(t)) => t.to_string_lossy(),
+        _ => String::new(),
+    };
+    if text == old {
+        return false;
+    }
+    if text.is_empty() {
+        nbt.remove(&java(SAVED_CPU));
+    } else {
+        nbt.insert(java(SAVED_CPU), Tag::String(java(text)));
+    }
+    true
+}
+
+/// A world save starts: each loaded CPU's block takes its state as it is now, not as of the last once-a-second copy.
+pub(crate) fn save_cpus(host: &mut dyn ServerHost) {
+    let saved: Vec<(Loc, String)> = with_state(|s| s.cpus.iter().map(|(&(d, p), c)| ((d, p), save_text(s, d, p, c))).collect());
+    for ((dim, pos), text) in saved {
+        let Some(level) = loaded_level(&*host, dim, pos) else { continue };
+        let mut nbt = be_nbt(&*host, level, pos);
+        if store_cpu_text(&mut nbt, &text) {
+            crate::bus::set_nbt_at(host, level, pos, nbt);
+        }
+    }
+}
+
 /// A crafting block's tick: the CPU saved on its lowest block (once a second), a saved one read back after a load,
 /// and the crafting monitor's item (the job's final output) for its renderer.
 pub(crate) fn crafting_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
@@ -2618,17 +2647,7 @@ pub(crate) fn crafting_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fi
     });
     match save {
         Some(Some(text)) => {
-            let old = match fields.nbt.get(&java(SAVED_CPU)) {
-                Some(Tag::String(t)) => t.to_string_lossy(),
-                _ => String::new(),
-            };
-            if text != old {
-                if text.is_empty() {
-                    fields.nbt.remove(&java(SAVED_CPU));
-                } else {
-                    fields.nbt.insert(java(SAVED_CPU), Tag::String(java(&text)));
-                }
-            }
+            store_cpu_text(&mut fields.nbt, &text);
         }
         Some(None) => {}
         None => {
