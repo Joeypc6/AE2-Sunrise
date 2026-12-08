@@ -36,6 +36,18 @@
     "extendedae:interface_upgrade",
     "extendedae:io_bus_upgrade",
     "extendedae:pattern_terminal_upgrade",
-    "extendedae:drive_upgrade"
+    "extendedae:drive_upgrade",
+    "extendedae:wireless_connect",
+    "extendedae:wireless_hub",
+    "extendedae:wireless_tool",
+    "extendedae:wireless_advanced_tool",
+    "extendedae:me_packing_tape",
+    "extendedae:pattern_modifier",
+    "extendedae:ex_crafting_terminal",
+    "extendedae:wireless_ex_ct",
+    "extendedae:wireless_ex_pat",
+    "extendedae:oversize_interface",
+    "extendedae:silicon_block",
+    "extendedae:fishbig"
   ]
 }

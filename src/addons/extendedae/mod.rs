@@ -11,6 +11,7 @@ pub(crate) mod cutter;
 pub(crate) mod drive;
 pub(crate) mod export_bus;
 pub(crate) mod filter;
+pub(crate) mod fishbig;
 pub(crate) mod fixer;
 pub(crate) mod infinity;
 pub(crate) mod inscriber;
@@ -20,11 +21,18 @@ pub(crate) mod machine_kit;
 pub(crate) mod matrix;
 pub(crate) mod matrix_rule;
 pub(crate) mod matrix_screen;
+pub(crate) mod modifier;
+pub(crate) mod oversize;
 pub(crate) mod pattern_access;
 pub(crate) mod provider;
 pub(crate) mod storage_bus;
+pub(crate) mod tape;
+pub(crate) mod terminal;
 pub(crate) mod threshold;
 pub(crate) mod upgrades;
+pub(crate) mod wireless;
+pub(crate) mod wireless_terms;
+pub(crate) mod wireless_tools;
 
 /// Manifest namespace for ExtendedAE blocks, items, menus, and assets.
 pub const NS: &str = "extendedae";
@@ -101,9 +109,48 @@ pub const CIRCUIT_CUTTER: &str = "extendedae:circuit_cutter";
 /// Block id for the ME Ingredient Buffer (slice 3b).
 pub const INGREDIENT_BUFFER: &str = "extendedae:ingredient_buffer";
 
+/// Id for the ME Wireless Connector block (slice 3d/3e).
+pub const WIRELESS_CONNECT: &str = "extendedae:wireless_connect";
+
+/// Id for the ME Wireless Hub block (slice 3d/3e).
+pub const WIRELESS_HUB: &str = "extendedae:wireless_hub";
+
+/// Id for the Wireless Setup Tool item (slice 3d/3e).
+pub const WIRELESS_TOOL: &str = "extendedae:wireless_tool";
+
+/// Id for the Advanced Wireless Setup Tool item (slice 3d/3e).
+pub const WIRELESS_ADVANCED_TOOL: &str = "extendedae:wireless_advanced_tool";
+
+/// Id for the ME Packing Tape item (slice 3d/3e).
+pub const ME_PACKING_TAPE: &str = "extendedae:me_packing_tape";
+
+/// Id for the Packaged device item (slice 3d/3e).
+pub const PACKAGE: &str = "extendedae:package";
+
+/// Id for the Pattern Modifier item (slice 3d/3e).
+pub const PATTERN_MODIFIER: &str = "extendedae:pattern_modifier";
+
+/// Id for the Extended Crafting Terminal part (slice 3d/3e).
+pub const EX_CRAFTING_TERMINAL: &str = "extendedae:ex_crafting_terminal";
+
+/// Id for the Wireless Extended Crafting Terminal item (slice 3d/3e).
+pub const WIRELESS_EX_CT: &str = "extendedae:wireless_ex_ct";
+
+/// Id for the Wireless Extended Pattern Access Terminal item (slice 3d/3e).
+pub const WIRELESS_EX_PAT: &str = "extendedae:wireless_ex_pat";
+
+/// Id for the ME Oversize Interface block (slice 3d/3e).
+pub const OVERSIZE_INTERFACE: &str = "extendedae:oversize_interface";
+
+/// Id for the Silicon Block (slice 3d/3e).
+pub const SILICON_BLOCK: &str = "extendedae:silicon_block";
+
+/// Id for the Fishbig decorative block (slice 3d/3e).
+pub const FISHBIG: &str = "extendedae:fishbig";
+
 /// Every canonical id the port plans to register, grouped by slice.
 #[cfg(test)]
-const SLICE_IDS: [&[&str]; 4] = [
+const SLICE_IDS: [&[&str]; 5] = [
     &[EX_PATTERN_PROVIDER_BLOCK, EX_INTERFACE_BLOCK, EX_IMPORT_BUS_PART, EX_EXPORT_BUS_PART],
     &[
         INFINITY_CELL,
@@ -136,6 +183,21 @@ const SLICE_IDS: [&[&str]; 4] = [
         CIRCUIT_CUTTER,
         INGREDIENT_BUFFER,
     ],
+    &[
+        WIRELESS_CONNECT,
+        WIRELESS_HUB,
+        WIRELESS_TOOL,
+        WIRELESS_ADVANCED_TOOL,
+        ME_PACKING_TAPE,
+        PACKAGE,
+        PATTERN_MODIFIER,
+        EX_CRAFTING_TERMINAL,
+        WIRELESS_EX_CT,
+        WIRELESS_EX_PAT,
+        OVERSIZE_INTERFACE,
+        SILICON_BLOCK,
+        FISHBIG,
+    ],
 ];
 
 /// Format a namespaced identifier under `extendedae`.
@@ -150,6 +212,7 @@ pub(crate) fn register(r: &mut dyn Registrar, cx: &RegistrationContext) {
     register_slice3(r, cx);
     register_slice3b(r, cx);
     register_slice3c(r, cx);
+    register_slice3d(r, cx);
 }
 
 fn register_slice1(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -171,6 +234,8 @@ pub(crate) fn client_forget() {
     caner::client_forget();
     cutter::client_forget();
     matrix_screen::client_forget();
+    wireless::client_forget();
+    modifier::client_forget();
 }
 
 /// Drops the server-side caches that depend on the loaded world and tags.
@@ -179,6 +244,8 @@ pub(crate) fn forget_all() {
     inscriber::forget_all();
     caner::forget_all();
     cutter::forget_all();
+    wireless::forget_all();
+    modifier::forget_all();
 }
 
 fn register_slice3(r: &mut dyn Registrar, cx: &RegistrationContext) {
@@ -203,6 +270,19 @@ fn register_slice3c(r: &mut dyn Registrar, cx: &RegistrationContext) {
     matrix_rule::register(r, cx);
     matrix::register(r, cx);
     matrix_screen::register(r, cx);
+}
+
+/// Slices 3d and 3e; `silicon_block` is a plain data block and needs no code.
+fn register_slice3d(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    wireless::register(r, cx);
+    wireless_tools::register(r, cx);
+    tape::register(r, cx);
+    modifier::register(r, cx);
+    terminal::register(r, cx);
+    oversize::register(r, cx);
+    fishbig::register(r);
+    // Its item hosts name the terminal and pattern access hosts, so it runs after both.
+    wireless_terms::register(r, cx);
 }
 
 #[cfg(test)]
@@ -241,6 +321,20 @@ mod tests {
         assert_eq!(id("caner"), CANER);
         assert_eq!(id("circuit_cutter"), CIRCUIT_CUTTER);
         assert_eq!(id("ingredient_buffer"), INGREDIENT_BUFFER);
+        assert_eq!(id("wireless_connect"), WIRELESS_CONNECT);
+        assert_eq!(id("wireless_hub"), WIRELESS_HUB);
+        assert_eq!(id("wireless_tool"), WIRELESS_TOOL);
+        assert_eq!(id("wireless_advanced_tool"), WIRELESS_ADVANCED_TOOL);
+        assert_eq!(id("me_packing_tape"), ME_PACKING_TAPE);
+        assert_eq!(id("package"), PACKAGE);
+        assert_eq!(id("pattern_modifier"), PATTERN_MODIFIER);
+        assert_eq!(id("ex_crafting_terminal"), EX_CRAFTING_TERMINAL);
+        assert_eq!(id("wireless_ex_ct"), WIRELESS_EX_CT);
+        assert_eq!(id("wireless_ex_pat"), WIRELESS_EX_PAT);
+        assert_eq!(id("oversize_interface"), OVERSIZE_INTERFACE);
+        assert_eq!(id("silicon_block"), SILICON_BLOCK);
+        assert_eq!(id("fishbig"), FISHBIG);
+        assert_eq!(terminal::EX_CRAFTING_TERMINAL, EX_CRAFTING_TERMINAL);
         assert!(crate::api::api_version().0 >= 1);
     }
 

@@ -102,10 +102,19 @@ pub(crate) fn key_of(host: &dyn Host, stack: &ItemStack) -> AeKey {
 
 /// `count` of a key's item (none for a fluid or an unknown item).
 pub(crate) fn stack_of(host: &dyn Host, key: &AeKey, count: u32) -> Option<ItemStack> {
+    stack_with(item_key(host, key.id())?, key, count)
+}
+
+/// `stack_of` for a hook with no host: the item ids are read once, by any earlier hook that had one.
+pub(crate) fn known_stack_of(key: &AeKey, count: u32) -> Option<ItemStack> {
+    stack_with(*IDS.get()?.by_id.get(key.id())?, key, count)
+}
+
+fn stack_with(item: ItemKey, key: &AeKey, count: u32) -> Option<ItemStack> {
     if key.key_type() != KeyType::Items {
         return None;
     }
-    let mut stack = new_stack(host, key.id(), count)?;
+    let mut stack = ItemStack::new(item, count)?;
     if !key.components().is_empty()
         && let Some((Tag::Compound(patch), _)) = unhex(key.components()).and_then(|b| Tag::from_network_bytes(&b, None).ok())
     {

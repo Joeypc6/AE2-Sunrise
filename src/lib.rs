@@ -368,7 +368,7 @@ impl Mod {
             inputs: (0..slots).collect(),
             outputs: (0..slots).collect(),
             insert_rules: Vec::new(),
-            menu: Some(block.to_owned()),
+            menu: Some(crate::api::hosts::menu_of(block).unwrap_or(crate::api::hosts::base_of(block)).to_owned()),
         })
     }
 
@@ -738,7 +738,7 @@ impl Hooks for Mod {
             None => event.menu.and_then(|m| m.container_id(&*host)).and_then(|w| storage::menu_closed(player, w)),
         };
         if let Some((dim, pos, block)) = closed
-            && block == "ae2:crafting_terminal"
+            && api::hosts::base_of(&block) == "ae2:crafting_terminal"
             && autocraft::clears_grid(player)
         {
             storage::clear_grid_on_close(host, dim, pos);
@@ -1212,6 +1212,7 @@ impl Hooks for Mod {
             let (dim, pos) = (event.dimension.key().id(), [event.pos.x, event.pos.y, event.pos.z]);
             handtools::block_drops(dim, pos, block, &mut event.drops);
             planes::block_drops(dim, pos, block, event.block_entity_data, &mut event.drops);
+            parts::block_drops(pos, block, event.block_entity_data, &mut event.drops);
         }
         Flow::Continue
     }

@@ -1,20 +1,22 @@
 # ExtendedAE for Sunrise: parity with Java ExtendedAE 1.20-1.4.22-forge
 
-Audited 2026-12-08 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
+Audited 2026-12-09 against ExtendedAE 1.20-1.4.22-forge (`1.20.1-forge` @ `35d6c10`), on the current source for Sunrise Dev 2026-12-02 (`814d486`).
 
-**Parity: 46%** (41 of 89 rows are Same).
+**Parity: 58%** (54 of 93 rows are Same).
 
 | Status | Rows |
 |---|---:|
-| Same | 41 |
-| deliberate difference | 13 |
+| Same | 54 |
+| deliberate difference | 17 |
 | engine-blocked | 6 |
-| missing | 19 |
+| missing | 6 |
 | untested | 10 |
 
 Statuses: **Same** works as in Java, from code and a recorded in-game test. **deliberate difference** works, but differs from Java on purpose. **engine-blocked** needs something Sunrise doesn't offer yet. **missing** is not there. **untested** is ported but has no recorded in-game test, or changed since its last one.
 
 Parity counts only Same rows, so untested rows count against it. A row leaves untested only on in-game evidence; `cargo test` and `cargo build` alone don't count.
+
+Evidence: Slices 3d and 3e (`eae3d-ingame`, `tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3D`): their sections ran 181 passed, 0 failed, 3 skipped, within a whole-suite `RESULT pass=318 fail=2 skip=4`. The 2 fails are Slice 2 checks: the `me_count` one below, and the fresh 1k cell's drive look, which passed in the run before on the same mod source. Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
 Evidence: Slice 3c (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE3C`) ran `RESULT pass=257 fail=1 skip=2`: every Slice 3c check passed, with the matrix menu's show/hide icon fixed in this run; the 1 fail is the Slice 2 restart check described next. Slice 2 (`tests/addons/extendedae/ingame.sh`, world `AE2TestEAE2`) ran `RESULT pass=138 fail=1 skip=2` (all Slice 2 features passed including flat `ex_pattern_access_part`, AE2 36-slot access terminal F-5 fix, and all 4 upgrade items; the 1 fail was `me_count` returning 0 right after `kit_relaunch` while drive sprite & record persisted). Slice 1 (`tests/addons/extendedae/ingame.sh`) passed in-game (`RESULT pass=67 fail=0 skip=3` on Sunrise Dev `814d486`). Rows verified in those runs are `Same`; unexercised rows remain `untested`. Block and item rows are matched id by id against the jar.
 
@@ -45,11 +47,11 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | Assembler Matrix Pattern Core (`extendedae:assembler_matrix_pattern`) | Same | Slice 3c — recipe, 36 slots, crafting patterns in by hopper, menu and terminal (processing refused), drops them, menu scroll/search/show-or-hide, restart (`eae3c-ingame` 257/1/2). Smithing and stonecutting patterns are not exercised in-game |
 | Assembler Matrix Crafter Core (`extendedae:assembler_matrix_crafter`) | Same | Slice 3c — recipe, self-drop, 8 threads a core (16 over two), Running Jobs, cancel returns the ingredients, CPU ETA (`eae3c-ingame` 257/1/2) |
 | Assembler Matrix Speed Core (`extendedae:assembler_matrix_speed`) | Same | Slice 3c — recipe, self-drop, 5 / 4 / 1 ticks a craft with 0 / 1 / 23 cores (capped at 5) (`eae3c-ingame` 257/1/2). AE per craft is not read back |
-| ME Wireless Connector (`extendedae:wireless_connect`) | missing | Slice 3d |
-| ME Wireless Hub (`extendedae:wireless_hub`) | missing | Slice 3d |
-| ME Oversize Interface (`extendedae:oversize_interface`) | missing | Slice 3e |
-| Silicon Block (`extendedae:silicon_block`) | missing | Slice 3e |
-| Fishbig (`extendedae:fishbig`) | missing | Slice 3e |
+| ME Wireless Connector (`extendedae:wireless_connect`) | Same | Slice 3d: pairing, the screen, energy cards, highlight, self, range, dimension and missing refusals, breaking one end and restart verified in-game (`eae3d-ingame`) |
+| ME Wireless Hub (`extendedae:wireless_hub`) | Same | Slice 3d: eight ports, the ninth refused, per-port disconnect, the screen and restart verified in-game (`eae3d-ingame`) |
+| ME Oversize Interface (`extendedae:oversize_interface`) | Same | Slice 3e: 1,024 items and 64,000 mB a slot, amounts held to the cap, both pages with their stored-cell clicks, hopper pull, restart and drops on breaking verified in-game (`eae3d-ingame`). The amount screen opens from the wrench; a middle click is not delivered to menu screens, as on AE2's interface here |
+| Silicon Block (`extendedae:silicon_block`) | Same | Slice 3e: pickaxe drop, `#c:storage_blocks/silicon` block and item tags and the `cutter/silicon` recipe (9 printed silicon, 100 mB water) verified in-game (`eae3d-ingame`) |
+| Fishbig (`extendedae:fishbig`) | Same | Slice 3e: faces the placer from all four sides, waterlogged when placed in water, no screen; verified in-game (`eae3d-ingame`) |
 
 ## Item
 
@@ -62,7 +64,7 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Oversize Interface part (`extendedae:oversize_interface_part`) | missing | D-1, as above |
 | ME Infinity Cell (`extendedae:infinity_cell`) | Same | Slice 2 — water and cobblestone records on one item; endless export, void-on-insert preferring it over a basic cell, drive sprite and restart verified in-game (`eae2-ingame` 130/7/2). Name, tooltip and the +8 AE/t idle draw per cell are not read back (the network status usage row changes when the cells leave, no value is asserted) |
 | ME Extended Pattern Access Terminal (`extendedae:ex_pattern_access_part`) | Same | Slice 2 — cable-bus part form verified in-game (`eae2-ingame` 130/7/2); the flat block form is a separate row |
-| Wireless Extended Pattern Access Terminal (`extendedae:wireless_ex_pat`) | missing | Slice 3d (D-4): needs a wireless item-host seam |
+| Wireless Extended Pattern Access Terminal (`extendedae:wireless_ex_pat`) | Same | Slice 3d (D-4): linking, opening in range with the network's providers, out-of-range message and two energy cards verified in-game (`eae3d-ingame`) |
 | Pattern Provider Upgrade (`extendedae:pattern_provider_upgrade`) | Same | Slice 2 — sneak-use turns an `ae2:pattern_provider` into the extended one keeping pattern, blocking and priority; one item used in survival (`eae2-ingame` 130/7/2) |
 | Interface Upgrade (`extendedae:interface_upgrade`) | Same | Slice 2 — keeps the config cell; one item used in survival (`eae2-ingame` 130/7/2) |
 | Import/Export Bus Upgrade (`extendedae:io_bus_upgrade`) | Same | Slice 2 — import and export bus parts on a cable bus; filter and card slot kept, item used in survival, no change without sneaking (`eae2-ingame` 130/7/2) |
@@ -77,13 +79,13 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 | ME Threshold Level Emitter (`extendedae:threshold_level_emitter`) | Same | Slice 3a — upper 40 / lower 20 on iron: hysteresis (64 on, 30 on, 19 off, 30 off, 40 on) and the flipped emit mode (inverted) verified through the saved `emit_on`; `x:upperValue`, `x:lowerValue` and the mode survive `kit_relaunch` (`eae3-ingame` 276/1/3). The redstone output itself is not observed (see the evidence note), and the hysteresis memory does not survive a restart: the emitter answers off while its network is inactive (`emit_decision`), so after boot it starts again from the count alone |
 | ME Active Formation Plane (`extendedae:active_formation_plane`) | Same | Slice 3a — place mode puts a cobblestone block in front and takes 1 from the network; drop mode with 1 speed card drops cobblestone in eights; with an inverter card it places an oak log instead of the configured cobblestone (`eae3-ingame` 276/1/3); config survives `kit_relaunch` |
 | Drive Upgrade (`extendedae:drive_upgrade`) | Same | Slice 3b — sneak-use turns an `ae2:drive` into an ex drive keeping cells 0 and 9, one item used in survival, unsneaked use opens the drive verified in-game (`eae3b-ingame` 265/2/3) |
-| ME Wireless Setup Kit (`extendedae:wireless_tool`) | missing | Slice 3d |
-| ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | missing | Slice 3d |
-| ME Packing Tape (`extendedae:me_packing_tape`) | missing | Slice 3d |
-| Packaged Device (`extendedae:package`) | missing | Slice 3d |
-| Pattern Modifier (`extendedae:pattern_modifier`) | missing | Slice 3d |
-| ME Extended Crafting Terminal (`extendedae:ex_crafting_terminal`) | missing | Slice 3d |
-| Wireless Extended Crafting Terminal (`extendedae:wireless_ex_ct`) | missing | Slice 3d |
+| ME Wireless Setup Kit (`extendedae:wireless_tool`) | Same | Slice 3d: bind, connect, clear and every refusal message verified in-game (`eae3d-ingame`) |
+| ME Wireless Advanced Setup Kit (`extendedae:wireless_advanced_tool`) | Same | Slice 3d: add and use modes, queue, duplicate refusal, clearing and restart verified in-game (`eae3d-ingame`) |
+| ME Packing Tape (`extendedae:me_packing_tape`) | Same | Slice 3d: packs a block and a cable-bus part, wears by one, refuses what is not whitelisted; verified in-game (`eae3d-ingame`). A part taken off a cable bus can stay drawn until the chunk reloads, as when AE2's parts are broken by hand here |
+| Packaged Device (`extendedae:package`) | Same | Slice 3d: puts a block or a part back with its settings and contents, rejoins the grid, refuses an occupied side; verified in-game (`eae3d-ingame`) |
+| Pattern Modifier (`extendedae:pattern_modifier`) | Same | Slice 3d: multiply, divide, clear, replace, clone and restart verified in-game (`eae3d-ingame`) |
+| ME Extended Crafting Terminal (`extendedae:ex_crafting_terminal`) | Same | Slice 3d: crafting, stonecutting, smithing and anvil modes (network experience fluid first, with water tagged `#c:experience` by a test data pack, else levels) and restart verified in-game (`eae3d-ingame`) |
+| Wireless Extended Crafting Terminal (`extendedae:wireless_ex_ct`) | Same | Slice 3d: linking, opening in range, out-of-range message, two energy cards and mode, recipe and grid saved on the item across a restart verified in-game (`eae3d-ingame`) |
 | Transmutation (EMC) interface, buses and upgrades (`ex_emc_interface`, `ex_emc_interface_part`, `emc_interface_upgrade`, `ex_emc_import_bus_part`, `ex_emc_export_bus_part`, `emc_io_bus_upgrade`) | engine-blocked | Registered upstream only with ProjectE/AppliedE, which Sunrise doesn't have |
 
 ## Infinity Cell and Pattern Access Terminal
@@ -137,6 +139,10 @@ Every row uses exactly one of the five statuses above. Notes for deliberate diff
 |---|---|---|
 | Extended Molecular Assembler: where a finished craft goes and how it looks | deliberate difference | Slice 3b (F-21). Upstream's threads push outputs to neighbours and play their own animation; as with AE2's assembler here, the crafting CPU is credited directly |
 | Extended Molecular Assembler and Extended Inscriber job pages | deliberate difference | Slice 3b (F-25). Upstream syncs the page through the menu; Sunrise keeps it per screen on the client |
+| ME Wireless Connector and Hub grid colour (`recolourBlock`) | deliberate difference | Slice 3d (F-26). Sunrise's external nodes join every cable colour, so a colour has no grid effect; the `color` blockstate still follows the saved colour, and nothing in the port recolours the block with an applicator |
+| ME Wireless Connector remote preview | deliberate difference | Slice 3d (F-27). Upstream renders the remote block in a live 3D view; the port draws its item icon and highlights it in the world |
+| Wireless frequency generator | deliberate difference | Slice 3d (F-28). Upstream's used-set is per process; frequencies are random 64-bit values, so a clash is negligible, and the port keeps it as is |
+| ME Extended Crafting Terminal mode inputs | deliberate difference | Slice 3d (F-29). The stonecutting, smithing and anvil inputs share the crafting grid's slots, since a cable-bus side holds 18 slots and separate inputs would need 22 |
 | ME Ingredient Buffer item access | deliberate difference | Slice 3b (F-22). Upstream exposes no item handler; Sunrise adds one so pattern providers can push items, which also lets hoppers in |
 
 ## Assembler Matrix

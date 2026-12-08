@@ -570,7 +570,7 @@ fn edit_pattern(st: &mut ItemStack, f: impl FnOnce(&mut Compound)) {
 }
 
 /// The mode's pattern made of the cells (encodePattern), or None when they make none.
-fn make_pattern(host: &dyn Host, level: LevelRef, nbt: &Compound) -> Option<ItemStack> {
+pub(crate) fn make_pattern(host: &dyn Host, level: LevelRef, nbt: &Compound) -> Option<ItemStack> {
     let mode = mode_of(nbt);
     let cells = cells_of(nbt);
     let subs = subs_on(nbt);

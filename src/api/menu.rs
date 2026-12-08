@@ -64,6 +64,16 @@ pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
     crate::part_screens::client_ghost(cell)
 }
 
+/// A stored cell's click on an interface with a stack multiplier: `STORAGE_CELL | cell << 3 | flags` (bit 0 right-click,
+/// bit 1 shift).
+pub const STORAGE_CELL: i32 = crate::parts::STORAGE_CELL;
+
+/// The open interface's stored cell `cell` (an interface with a stack multiplier keeps its stock in NBT, not slots) as
+/// the server last streamed it: its key and amount. None when it is empty or no host screen is open. Client side.
+pub fn client_storage(cell: usize) -> Option<(AeKey, i64)> {
+    crate::part_screens::client_storage(cell)
+}
+
 /// Asks the server to write `value` (at most 256 bytes, no newline) into declared setting `key` of the open part
 /// screen's part (`BusLogic::settings`); anything else is dropped here and refused again by the server. Client side.
 pub fn send_part_setting(key: &str, value: &str) {
@@ -179,6 +189,26 @@ pub fn open_item_cell_workbench(host: &mut dyn ServerHost, player: u128, slot: i
 /// False when nothing opened. Call it from a server tick: a payload handler cannot read the player's slots.
 pub fn open_craft_amount(host: &mut dyn ServerHost, player: u128, slot: i32, node: super::wireless::LinkedNode, key: &AeKey) -> bool {
     crate::submenu::open_linked_amount(host, player, slot, (node.dim, node.pos), key.clone())
+}
+
+// ---- Extended crafting terminals (API 1.6; docs/addon-api.md §14)
+
+/// The open terminal's mode as the server last streamed it; 0 (crafting) for AE2's terminal. Client side.
+pub fn client_terminal_mode() -> u8 {
+    crate::screens::client_terminal_mode()
+}
+
+/// The open terminal's stonecutting choices as streamed: recipe id, output and count. Client side.
+pub fn client_terminal_choices() -> Vec<(String, AeKey, i64)> {
+    crate::screens::client_terminal_choices()
+}
+
+/// The button that picks mode `m`: `TERMINAL_MODE_BASE | m`.
+pub const TERMINAL_MODE_BASE: i32 = crate::storage::CT_MODE;
+
+/// Picks the stonecutting recipe (the part setting `stonecuttingRecipe`). Client side.
+pub fn send_terminal_choice(recipe: &str) {
+    send_part_setting("stonecuttingRecipe", recipe);
 }
 
 // ---- The pattern access terminal (AE2's server side serves an addon's variant)
@@ -514,6 +544,16 @@ mod tests {
         assert_eq!(setting_message("oreExp", "a\nb"), None);
         assert_eq!(setting_message("bad key", "v"), None);
         assert_eq!(setting_message("", "v"), None);
+    }
+
+    #[test]
+    fn terminal_mode_answers_and_buttons() {
+        assert_eq!(client_terminal_mode(), 0);
+        assert!(client_terminal_choices().is_empty());
+        assert_eq!(TERMINAL_MODE_BASE & 0xFF, 0);
+        for ct in [crate::storage::CT_STASH, crate::storage::CT_STASH_PLAYER, crate::storage::CT_TAKE, crate::storage::CT_TAKE_ALL] {
+            assert_ne!(ct & !0xFF, TERMINAL_MODE_BASE);
+        }
     }
 
     #[test]

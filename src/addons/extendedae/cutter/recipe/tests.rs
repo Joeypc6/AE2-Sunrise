@@ -16,6 +16,7 @@ impl mod_api::prelude::RecipesHost for Stub {
             r##""#c:certus_quartz_blocks""## => &["ae2:quartz_block", "test:quartz_block"],
             r##""#c:storage_blocks/gold""## => &["minecraft:gold_block"],
             r##""#c:storage_blocks/diamond""## => &["minecraft:diamond_block"],
+            r##""#c:storage_blocks/silicon""## => &["extendedae:silicon_block"],
             _ => return Ok(None),
         };
         Ok(Some(Ingredient::of(items.iter().map(|i| (*i).to_owned()).collect())))
@@ -53,10 +54,10 @@ fn shipped() -> Vec<(String, Value)> {
 #[test]
 fn every_shipped_cutter_recipe_parses() {
     let files = shipped();
-    assert_eq!(files.len(), 3);
+    assert_eq!(files.len(), 4);
     let host = Stub(files);
     let parsed = load(&host);
-    assert_eq!(parsed.len(), 3, "a recipe was skipped");
+    assert_eq!(parsed.len(), 4, "a recipe was skipped");
     let by = |name: &str| parsed.iter().find(|r| r.id == format!("extendedae:cutter/{name}")).expect(name);
     let water = Some(FluidInput { fluid: "minecraft:water".into(), amount: 100 });
 
@@ -74,13 +75,18 @@ fn every_shipped_cutter_recipe_parses() {
     assert_eq!(engineering.input, ItemInput { ids: ids(&["minecraft:diamond_block"]), amount: 1 });
     assert_eq!(engineering.fluid, water);
     assert_eq!(engineering.output, Output { id: "ae2:printed_engineering_processor".into(), count: 9 });
+
+    let silicon = by("silicon");
+    assert_eq!(silicon.input, ItemInput { ids: ids(&["extendedae:silicon_block"]), amount: 1 });
+    assert_eq!(silicon.fluid, water);
+    assert_eq!(silicon.output, Output { id: "ae2:printed_silicon".into(), count: 9 });
 }
 
 #[test]
 fn the_recipes_are_sorted_by_id() {
     let host = Stub(shipped());
     let order: Vec<_> = load(&host).into_iter().map(|r| r.id).collect();
-    assert_eq!(order, ["extendedae:cutter/calculation", "extendedae:cutter/engineering", "extendedae:cutter/logic"]);
+    assert_eq!(order, ["extendedae:cutter/calculation", "extendedae:cutter/engineering", "extendedae:cutter/logic", "extendedae:cutter/silicon"]);
 }
 
 #[test]

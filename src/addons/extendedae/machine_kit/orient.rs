@@ -93,6 +93,16 @@ pub(crate) fn full(source: &PlacementSource) -> (Direction, u8) {
     (direction(front), spin_for(front, up).unwrap_or(0))
 }
 
+/// `OrientationStrategies.horizontalFacing()`: the front back at the placer, never up or down.
+pub(crate) fn horizontal(source: &PlacementSource) -> Direction {
+    direction(neg(horizontal_looking(placer_look(source).0)))
+}
+
+/// The state for a block with a horizontal `facing` property, placed as `source` places it.
+pub(crate) fn placement_horizontal(level: &dyn LevelHost, event: &StateForPlacementEvent<'_>) -> Option<BlockState> {
+    level.state_with_property(event.state, "facing", name(horizontal(&event.context.source)))
+}
+
 /// The state for a block with a `facing` property, placed as `source` places it.
 pub(crate) fn placement_facing(level: &dyn LevelHost, event: &StateForPlacementEvent<'_>) -> Option<BlockState> {
     level.state_with_property(event.state, "facing", name(facing(&event.context.source)))
@@ -147,6 +157,12 @@ mod tests {
         assert_eq!(facing(&player(0.0, 90.0)), Direction::Up);
         assert_eq!(facing(&player(0.0, -90.0)), Direction::Down);
         assert_eq!(facing(&PlacementSource::Directional { direction: Direction::North }), Direction::South);
+    }
+
+    #[test]
+    fn horizontal_stays_level_however_steeply_the_placer_looks() {
+        let from = |yaw: f32| horizontal(&player(yaw, 90.0));
+        assert_eq!([0.0, 90.0, 180.0, 270.0].map(from), [Direction::North, Direction::East, Direction::South, Direction::West]);
     }
 
     #[test]

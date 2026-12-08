@@ -21,10 +21,11 @@
 //! `appeng.me.cluster.IAEMultiBlock` / `appeng.me.cluster.MBCalculator` / `appeng.api.networking.GridFlags.MULTIBLOCK`
 //! (a multiblock on one channel) and `appeng.api.networking.crafting.ICraftingProvider` (an assembler matrix's cores).
 //! Amendment aae3's mirrors are in docs/addon-api.md §12.
+//! API 1.6: `appeng.parts.reporting.CraftingTerminalPart`, `appeng.items.tools.powered.WirelessTerminalItem`.
 
 use super::{Actionable, AeKey, ApiError, Pos};
 use crate::core::{BasicCellInventory, CellState, CellType, KeyCounter};
-use mod_api::{BlockClick, BlockKey, ClientHost, Direction, Host, ItemStack, Registrar, ServerHost};
+use mod_api::{BlockClick, BlockKey, ClientHost, Compound, Direction, Host, ItemStack, LevelRef, Registrar, ServerHost};
 use std::sync::Mutex;
 
 static HOSTS: Mutex<Vec<HostSpec>> = Mutex::new(Vec::new());
@@ -39,6 +40,11 @@ static PATTERN_EXTS: Mutex<Vec<&'static dyn PatternExtension>> = Mutex::new(Vec:
 static BUS_LOGICS: Mutex<Vec<(&'static str, &'static dyn BusLogic)>> = Mutex::new(Vec::new());
 static CRAFTING_MACHINES: Mutex<Vec<(&'static str, &'static dyn CraftingMachine)>> = Mutex::new(Vec::new());
 static CRANK_TARGETS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+static TERMINAL_MODES: Mutex<Vec<(&'static str, &'static dyn TerminalModes)>> = Mutex::new(Vec::new());
+static ITEM_HOSTS: Mutex<Vec<ItemHostSpec>> = Mutex::new(Vec::new());
+
+/// The part settings a terminal with modes takes beyond AE2's.
+const TERMINAL_SETTINGS: [&str; 3] = ["craftingMode", "stonecuttingRecipe", "itemName"];
 
 /// AE2's IO port items a tick by acceleration cards installed, 0..=5.
 const AE2_IO_BUDGET: [i64; 6] = [256, 512, 1024, 2048, 2048, 2048];
@@ -72,7 +78,7 @@ const BUILTIN_CELLS: &[&str] = &[
     "ae2:color_applicator",
 ];
 
-const BUILTIN_PATTERNS: &[&str] = &[
+pub(crate) const BUILTIN_PATTERNS: &[&str] = &[
     "ae2:crafting_pattern",
     "ae2:processing_pattern",
     "ae2:smithing_table_pattern",
@@ -95,6 +101,7 @@ impl HostKind {
             Self::Drive { .. } => "ae2:drive",
             Self::IoPort { .. } => "ae2:io_port",
             Self::MolecularAssembler { .. } => "ae2:molecular_assembler",
+            Self::CraftingTerminal => "ae2:crafting_terminal",
         }
     }
 
@@ -110,6 +117,7 @@ impl HostKind {
             Self::Drive { .. } => "ae2:drive",
             Self::IoPort { .. } => "ae2:io_port",
             Self::MolecularAssembler { .. } => "ae2:molecular_assembler",
+            Self::CraftingTerminal => "ae2:crafting_terminal",
         }
     }
 
@@ -123,12 +131,13 @@ impl HostKind {
                 | Self::StorageBus
                 | Self::LevelEmitter
                 | Self::FormationPlane
+                | Self::CraftingTerminal
         )
     }
 
     /// Whether it stands as a block of its own: a block variant, or a terminal part's flat form.
     fn has_block(self) -> bool {
-        !self.is_part() || matches!(self, Self::TerminalPart | Self::PatternAccessTerminal)
+        !self.is_part() || matches!(self, Self::TerminalPart | Self::PatternAccessTerminal | Self::CraftingTerminal)
     }
 
     fn slots(self) -> Option<usize> {
@@ -146,7 +155,8 @@ impl HostKind {
             | Self::LevelEmitter
             | Self::FormationPlane
             | Self::IoPort { .. }
-            | Self::MolecularAssembler { .. } => None,
+            | Self::MolecularAssembler { .. }
+            | Self::CraftingTerminal => None,
         }
     }
 }
@@ -166,6 +176,9 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
     if spec.advanced && !matches!(spec.kind, HostKind::PatternProvider { .. } | HostKind::PatternProviderPart { .. }) {
         return Err(ApiError::Invalid(format!("host {} has the advanced logic but is no pattern provider", spec.id)));
     }
+    if spec.stack_multiplier == 0 || (spec.stack_multiplier != 1 && !matches!(spec.kind, HostKind::Interface { .. })) {
+        return Err(ApiError::Invalid(format!("host {}: a stack multiplier is at least 1 and only for an interface block", spec.id)));
+    }
     match spec.kind {
         HostKind::PatternProviderPart { slots } | HostKind::InterfacePart { slots } => {
             if slots == 0 || slots > 9 {
@@ -183,7 +196,12 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
                 return Err(ApiError::Invalid(format!("host {} with {slots} slots requires a custom menu", spec.id)));
             }
         }
-        HostKind::ImportBus | HostKind::ExportBus | HostKind::StorageBus | HostKind::LevelEmitter | HostKind::FormationPlane => {}
+        HostKind::ImportBus
+        | HostKind::ExportBus
+        | HostKind::StorageBus
+        | HostKind::LevelEmitter
+        | HostKind::FormationPlane
+        | HostKind::CraftingTerminal => {}
         HostKind::TerminalPart => {
             if spec.menu.is_some() {
                 return Err(ApiError::Invalid(format!("terminal part {} opens its own menu through register_part_use", spec.id)));
@@ -345,6 +363,8 @@ pub enum HostKind {
     IoPort { card_slots: usize, budget: [i64; 6] },
     /// A molecular assembler block (`ae2:molecular_assembler`): `threads` jobs at once, each at `speed` times AE2's pace.
     MolecularAssembler { threads: usize, speed: u32 },
+    /// AE2's crafting terminal part (`ae2:crafting_terminal`), flat block and cable bus; takes `register_terminal_modes`.
+    CraftingTerminal,
 }
 
 /// An addon block or part item and what it is.
@@ -365,12 +385,19 @@ pub struct HostSpec {
     pub extra_cards: &'static [(&'static str, usize)],
     /// AdvPatternProviderLogic (input faces, Filtered Import); pattern provider blocks and parts only.
     pub advanced: bool,
+    /// What each storage slot of an interface block holds, times AE2's; 1 for AE2's. `Interface` only.
+    pub stack_multiplier: u32,
 }
 
 impl HostSpec {
     /// `id` as a `kind`, with AE2's menu (only valid with 9 slots), idle power and pace, and no extra cards.
     pub fn new(id: &'static str, kind: HostKind) -> Self {
-        Self { id, kind, menu: None, idle_power: None, speed: 1, extra_cards: &[], advanced: false }
+        Self { id, kind, menu: None, idle_power: None, speed: 1, extra_cards: &[], advanced: false, stack_multiplier: 1 }
+    }
+
+    /// Interface block only: each storage slot holds `m` times AE2's (an item's max stack, four buckets of fluid).
+    pub fn with_stack_multiplier(self, m: u32) -> Self {
+        Self { stack_multiplier: m, ..self }
     }
 
     pub fn with_menu(self, menu: &'static str) -> Self {
@@ -413,11 +440,16 @@ pub fn register_host(r: &mut dyn Registrar, spec: HostSpec) -> Result<(), ApiErr
     if spec.kind.is_part() {
         crate::devices::register_part_items(r, &[spec.id]);
     }
-    if !spec.kind.is_part() || spec.kind == HostKind::PatternAccessTerminal {
+    if !spec.kind.is_part() || matches!(spec.kind, HostKind::PatternAccessTerminal | HostKind::CraftingTerminal) {
         crate::declare_storage_for(r, spec.id);
     }
     if let Some(menu) = spec.menu {
         crate::devices::register_menu(r, menu);
+        if spec.kind == HostKind::CraftingTerminal {
+            if let Err(e) = r.register_menu_screen(menu, std::sync::Arc::new(crate::devices::menu_screen)) {
+                crate::util::debug(&format!("hosts: {menu} screen: {e}"));
+            }
+        }
     }
     Ok(())
 }
@@ -1008,8 +1040,134 @@ pub fn register_crank_target(block: &'static str, max: f64) -> Result<(), ApiErr
     Ok(())
 }
 
+// ---- Crafting terminal modes (API 1.6; docs/addon-api.md §14)
+
+/// Modes beyond AE2's crafting (mode 0, never asked) over the same grid; `grid` is its nine stacks.
+pub trait TerminalModes: Send + Sync {
+    /// Mode count including crafting.
+    fn modes(&self) -> u8;
+    /// The grid slots mode `mode` reads, numbered 1..=9: number `n` is `grid[n - 1]`.
+    fn inputs(&self, mode: u8) -> &'static [usize];
+    /// The output slot's result (server). `selected` is the part's `stonecuttingRecipe`, `name` its `itemName`.
+    #[allow(clippy::too_many_arguments)]
+    fn result(&self, host: &dyn Host, level: LevelRef, mode: u8, grid: &[Option<ItemStack>], selected: Option<&str>, name: Option<&str>) -> Option<ItemStack>;
+    /// The result is taken: use up the inputs in `grid` and pay the costs. False: refused, nothing changes.
+    #[allow(clippy::too_many_arguments)]
+    fn take(&self, host: &mut dyn ServerHost, pos: Pos, player: u128, mode: u8, grid: &mut [Option<ItemStack>], selected: Option<&str>, name: Option<&str>) -> bool;
+}
+
+/// Modes for a registered `CraftingTerminal` host; a second, different value is refused.
+pub fn register_terminal_modes(id: &'static str, modes: &'static dyn TerminalModes) -> Result<(), ApiError> {
+    if !HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == id && h.kind == HostKind::CraftingTerminal) {
+        return Err(ApiError::Invalid(format!("{id} is not registered as a crafting terminal")));
+    }
+    let mut all = TERMINAL_MODES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, existing)) = all.iter().find(|(i, _)| *i == id) {
+        if std::ptr::addr_eq(*existing, modes) {
+            return Ok(());
+        }
+        return Err(ApiError::AlreadyRegistered(id.to_owned()));
+    }
+    all.push((id, modes));
+    Ok(())
+}
+
+// ---- Wireless item hosts (API 1.6)
+
+/// An addon's wireless terminal item (`WirelessTerminalItem`): AE2's link, range, battery, cards and drain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemHostSpec {
+    /// The addon's item id.
+    pub id: &'static str,
+    /// The AE2 item it is a variant of: `ae2:wireless_terminal` or `ae2:wireless_crafting_terminal`.
+    pub base: &'static str,
+    /// The item menu it opens.
+    pub menu: &'static str,
+    /// The item's own menu slots before its cards (a crafting grid's nine).
+    pub own_slots: usize,
+    /// What it shows: a crafting terminal for the crafting base, else `ae2:terminal` or a `PatternAccessTerminal` host.
+    pub terminal: &'static str,
+}
+
+fn record_item_host(spec: ItemHostSpec) -> Result<bool, ApiError> {
+    if spec.id.is_empty() || spec.id.starts_with("ae2:") || spec.menu.is_empty() {
+        return Err(ApiError::Invalid(format!("item host {} needs an addon item id and a menu", spec.id)));
+    }
+    let registered = |kind: HostKind| HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|h| h.id == spec.terminal && h.kind == kind);
+    let paired = match spec.base {
+        "ae2:wireless_crafting_terminal" => spec.terminal == "ae2:crafting_terminal" || registered(HostKind::CraftingTerminal),
+        "ae2:wireless_terminal" => spec.terminal == "ae2:terminal" || registered(HostKind::PatternAccessTerminal),
+        _ => return Err(ApiError::Invalid(format!("item host {} base {} is not a wireless terminal", spec.id, spec.base))),
+    };
+    if !paired {
+        return Err(ApiError::Invalid(format!("item host {}: terminal {} does not go with {}", spec.id, spec.terminal, spec.base)));
+    }
+    let mut items = ITEM_HOSTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = items.iter().find(|i| i.id == spec.id) {
+        if *existing == spec {
+            return Ok(false);
+        }
+        return Err(ApiError::AlreadyRegistered(spec.id.to_owned()));
+    }
+    items.push(spec);
+    Ok(true)
+}
+
+/// Makes `spec.id` a wireless terminal; register its `terminal` host first (refusals: docs/addon-api.md §14).
+pub fn register_item_host(r: &mut dyn Registrar, spec: ItemHostSpec) -> Result<(), ApiError> {
+    if record_item_host(spec)? {
+        crate::wireless::register_item_host(r, spec);
+    }
+    Ok(())
+}
+
+// ---- Packing a cable bus part (API 1.6)
+
+/// A cable bus part lifted out with its data.
+#[derive(Clone, Debug)]
+pub struct PackedPart {
+    /// The part item id.
+    pub id: String,
+    pub nbt: Compound,
+    /// Its side's own slots, in order.
+    pub slots: Vec<Option<ItemStack>>,
+}
+
+/// Lifts the part on `side` (0..6, Direction order) of the bus at `pos` out without drops; None leaves the world alone.
+pub fn take_part(host: &mut dyn ServerHost, pos: Pos, side: usize) -> Option<PackedPart> {
+    if side >= 6 {
+        return None;
+    }
+    crate::bus::take_part(host, pos, side)
+}
+
+/// Places `part` on `side` with a fresh grid node; false (world untouched) when it cannot go there.
+pub fn put_part(host: &mut dyn ServerHost, pos: Pos, side: usize, part: &PackedPart) -> bool {
+    side < 6 && crate::bus::put_part(host, pos, side, part)
+}
+
 // ---- Hooks: AE2's own code calls these (s0-seam-hooks puts the calls in). With nothing registered each answers
 // exactly what AE2's code answers today.
+
+/// A registered crafting terminal's modes; None: AE2's crafting only.
+pub(crate) fn terminal_modes(block: &str) -> Option<&'static dyn TerminalModes> {
+    TERMINAL_MODES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == block).map(|(_, m)| *m)
+}
+
+/// A registered wireless terminal item; None for AE2's items and everything else.
+pub(crate) fn item_host(item: &str) -> Option<ItemHostSpec> {
+    ITEM_HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|i| i.id == item).copied()
+}
+
+/// An interface's storage slot capacity, times AE2's (1 for AE2's and every other host).
+pub(crate) fn stack_multiplier(block: &str) -> u32 {
+    HOSTS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|h| h.id == block).map_or(1, |h| h.stack_multiplier)
+}
+
+/// The AE2 menu `menu` stands in for; `menu` itself when no registered host opens it.
+pub(crate) fn base_menu(menu: &str) -> &str {
+    menu_base_of(menu).map_or(menu, |(base, _)| base)
+}
 
 /// The AE2 id an addon block or part item stands in for (`extendedae:ex_pattern_provider` → `ae2:pattern_provider`);
 /// `id` itself for anything not registered.
@@ -1272,9 +1430,9 @@ pub(crate) fn part_view<'a>(block: &'a str, fields: &'a crate::util::Fields) -> 
     PartView { block, fields }
 }
 
-/// Whether `block`'s logic declares setting `key` (the server's check before it writes a setting).
+/// Whether `block`'s logic or terminal modes declare setting `key` (the server's check before it writes a setting).
 pub(crate) fn setting_declared(block: &str, key: &str) -> bool {
-    bus_logic(block).is_some_and(|l| l.settings().contains(&key))
+    bus_logic(block).is_some_and(|l| l.settings().contains(&key)) || (TERMINAL_SETTINGS.contains(&key) && terminal_modes(block).is_some())
 }
 
 /// The item the extension of `previous` makes of the encoding terminal's newly `encoded` processing pattern.
@@ -1901,6 +2059,110 @@ mod tests {
         fn settings(&self) -> &'static [&'static str] {
             self.0
         }
+    }
+
+    struct TestModes(u8);
+    impl TerminalModes for TestModes {
+        fn modes(&self) -> u8 {
+            self.0
+        }
+        fn inputs(&self, _: u8) -> &'static [usize] {
+            &[1]
+        }
+        fn result(&self, _: &dyn Host, _: LevelRef, _: u8, _: &[Option<ItemStack>], _: Option<&str>, _: Option<&str>) -> Option<ItemStack> {
+            None
+        }
+        fn take(&self, _: &mut dyn ServerHost, _: Pos, _: u128, _: u8, _: &mut [Option<ItemStack>], _: Option<&str>, _: Option<&str>) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn eae3d_empty_registry_keeps_ae2_answers() {
+        assert!(terminal_modes("ae2:crafting_terminal").is_none());
+        assert_eq!(item_host("ae2:wireless_terminal"), None);
+        assert_eq!(item_host("ae2:wireless_crafting_terminal"), None);
+        assert_eq!(stack_multiplier("ae2:interface"), 1);
+        assert_eq!(stack_multiplier("ae2:cable_interface"), 1);
+        assert_eq!(stack_multiplier("unreg:block"), 1);
+        assert_eq!(base_menu("ae2:crafting_terminal"), "ae2:crafting_terminal");
+        assert!(!setting_declared("ae2:crafting_terminal", "craftingMode"));
+    }
+
+    #[test]
+    fn crafting_terminal_variant_stands_in_for_ae2s() {
+        let kind = HostKind::CraftingTerminal;
+        assert!(kind.is_part() && kind.has_block());
+        assert_eq!(kind.slots(), None);
+        assert!(validate_host_spec(&HostSpec::new("thost:ct_plain", kind)).is_ok());
+        assert_eq!(record_host(HostSpec::new("thost:ct", kind).with_menu("thost:ct_menu")), Ok(true));
+        assert_eq!(base_of("thost:ct"), "ae2:crafting_terminal");
+        assert_eq!(menu_of("thost:ct"), Some("thost:ct_menu"));
+        assert_eq!(menu_base_of("thost:ct_menu"), Some(("ae2:crafting_terminal", 0)));
+        assert_eq!(base_menu("thost:ct_menu"), "ae2:crafting_terminal");
+        assert!(crate::storage::is_terminal("thost:ct"));
+        assert_eq!(crate::storage::view_cell_range("thost:ct"), crate::storage::view_cell_range("ae2:crafting_terminal"));
+        assert_eq!(crate::bus::own_slots("thost:ct"), 16);
+        assert!(crate::devices::has_screen("thost:ct"));
+    }
+
+    #[test]
+    fn register_terminal_modes_refuses_what_it_cannot_serve() {
+        static MODES: TestModes = TestModes(2);
+        static OTHER: TestModes = TestModes(1);
+        assert!(matches!(register_terminal_modes("thost:modes_unregistered", &MODES), Err(ApiError::Invalid(_))));
+        assert!(matches!(register_terminal_modes("ae2:crafting_terminal", &MODES), Err(ApiError::Invalid(_))));
+        assert!(record_host(HostSpec::new("thost:modes_bus", HostKind::StorageBus)).is_ok());
+        assert!(matches!(register_terminal_modes("thost:modes_bus", &MODES), Err(ApiError::Invalid(_))));
+
+        assert!(record_host(HostSpec::new("thost:modes_ct", HostKind::CraftingTerminal)).is_ok());
+        assert_eq!(register_terminal_modes("thost:modes_ct", &MODES), Ok(()));
+        assert_eq!(register_terminal_modes("thost:modes_ct", &MODES), Ok(()));
+        assert!(matches!(register_terminal_modes("thost:modes_ct", &OTHER), Err(ApiError::AlreadyRegistered(_))));
+        assert!(terminal_modes("thost:modes_ct").is_some_and(|m| std::ptr::addr_eq(m, &MODES)));
+        for key in TERMINAL_SETTINGS {
+            assert!(setting_declared("thost:modes_ct", key), "{key}");
+        }
+        assert!(!setting_declared("thost:modes_ct", "oreExp"));
+    }
+
+    #[test]
+    fn register_item_host_checks_base_and_terminal() {
+        const WT: &str = "ae2:wireless_terminal";
+        const WCT: &str = "ae2:wireless_crafting_terminal";
+        let spec = |id, base, terminal| ItemHostSpec { id, base, menu: "thost:item_menu", own_slots: 0, terminal };
+        assert!(record_host(HostSpec::new("thost:item_ct", HostKind::CraftingTerminal)).is_ok());
+        assert!(record_host(HostSpec::new("thost:item_pat", HostKind::PatternAccessTerminal).with_menu("thost:item_pat_menu")).is_ok());
+        assert!(record_host(HostSpec::new("thost:item_display", HostKind::TerminalPart)).is_ok());
+
+        for base in ["ae2:portable_item_cell_1k", "ae2:network_tool", "thost:item_ct"] {
+            assert!(matches!(record_item_host(spec("thost:bad_base", base, "ae2:terminal")), Err(ApiError::Invalid(_))), "{base}");
+        }
+        for (base, terminal) in [(WCT, "ae2:terminal"), (WCT, "thost:item_pat"), (WT, "thost:item_ct"), (WT, "thost:item_display"), (WT, "ae2:pattern_access_terminal")] {
+            assert!(matches!(record_item_host(spec("thost:bad_pair", base, terminal)), Err(ApiError::Invalid(_))), "{base} {terminal}");
+        }
+        assert!(matches!(record_item_host(spec("ae2:wireless_terminal", WT, "ae2:terminal")), Err(ApiError::Invalid(_))));
+        assert_eq!(item_host("thost:bad_pair"), None);
+
+        let ex = spec("thost:wireless_ct", WCT, "thost:item_ct");
+        assert_eq!(record_item_host(ex), Ok(true));
+        assert_eq!(record_item_host(ex), Ok(false));
+        assert!(matches!(record_item_host(ItemHostSpec { own_slots: 9, ..ex }), Err(ApiError::AlreadyRegistered(_))));
+        assert_eq!(item_host("thost:wireless_ct"), Some(ex));
+        assert_eq!(record_item_host(spec("thost:wireless_pat", WT, "thost:item_pat")), Ok(true));
+        assert_eq!(record_item_host(spec("thost:wireless_plain", WT, "ae2:terminal")), Ok(true));
+    }
+
+    #[test]
+    fn stack_multiplier_is_for_interface_blocks() {
+        let spec = |id, kind| HostSpec::new(id, kind).with_menu("thost:over_menu");
+        for kind in [HostKind::InterfacePart { slots: 9 }, HostKind::PatternProvider { slots: 36 }, HostKind::StorageBus, HostKind::CraftingTerminal] {
+            assert!(matches!(validate_host_spec(&spec("thost:over_bad", kind).with_stack_multiplier(16)), Err(ApiError::Invalid(_))), "{kind:?}");
+        }
+        let iface = spec("thost:over_iface", HostKind::Interface { slots: 36 });
+        assert!(matches!(validate_host_spec(&iface.with_stack_multiplier(0)), Err(ApiError::Invalid(_))));
+        assert_eq!(record_host(iface.with_stack_multiplier(16)), Ok(true));
+        assert_eq!(stack_multiplier("thost:over_iface"), 16);
     }
 
     #[test]
