@@ -466,3 +466,42 @@ scan, assembler pushes and access terminal answer AE2's current value.
   0 and `matrix_cancel` and the matrix menu's server side do nothing.
 - Button ids: the matrix's `MATRIX_CANCEL` and `MATRIX_SHOW` are `ENC | 80` and `ENC | 81` (the spec's `ENC | 70` and
   `71` fall inside `PP_PRIORITY..PP_PRIORITY + 8`).
+
+## 14. Amendment eae3d (API 1.6)
+
+Additions for ExtendedAE's wireless connectors, tools, terminals and oversize interface
+(`docs/addons/extendedae/slices/eae3d.md` §3). `API_VERSION` is `(1, 6)`. With nothing registered AE2 behaves as before:
+no grid links, the crafting terminal's 16 slots and AE2's screen, AE2's wireless kinds, an interface's 64 per item and
+4,000 mB.
+
+| Seam | Item | AE2 15.4 Java |
+|---|---|---|
+| `device` | `report_grid_link`, `remove_grid_link`, `grid_link_up` | `appeng.api.networking.GridHelper.createConnection`, `appeng.api.networking.IGridConnection` |
+| `hosts` | `HostKind::CraftingTerminal` | `appeng.parts.reporting.CraftingTerminalPart` |
+| `hosts` | `TerminalModes`, `register_terminal_modes` | `appeng.menu.me.items.CraftingTermMenu` (its grid and result slot) |
+| `hosts` | `ItemHostSpec`, `register_item_host` | `appeng.items.tools.powered.WirelessTerminalItem`, `appeng.api.features.GridLinkables` |
+| `hosts` | `HostSpec::with_stack_multiplier` | `appeng.helpers.InterfaceLogic` (`GenericStackInv.setCapacity`) |
+| `hosts` | `PackedPart`, `take_part`, `put_part` | `appeng.api.parts.IPartHost` (`removePart`, `addPart`), `IPart.writeToNBT` |
+| `crafting` | `PatternMode`, `PatternCells`, `pattern_cells`, `encode_pattern` | `appeng.api.crafting.PatternDetailsHelper` |
+| `menu` | `client_terminal_mode`, `client_terminal_choices`, `TERMINAL_MODE_BASE`, `send_terminal_choice` | `appeng.menu.AEBaseMenu` data of the addon's modes |
+
+- A grid link joins two reported nodes of one level. It is reported every server tick, as nodes are, and leaves 40 ticks
+  after its last report or at once on `remove_grid_link`. `(a, b)` and `(b, a)` are one link; `a == b` does nothing.
+- `CraftingTerminal` is a part with a flat block form, `ae2:crafting_terminal`'s storage, node and base menu. It takes
+  AE2's menu or one of its own.
+- `register_terminal_modes` takes only a registered `CraftingTerminal` id and one value an id. `grid` is the nine grid
+  stacks; `inputs(mode)` numbers them 1..=9, so number `n` is `grid[n - 1]`. `result` and `take` get the part's
+  `stonecuttingRecipe` (`selected`) and `itemName` (`name`). Mode 0 is AE2's crafting and is never asked.
+- A terminal with modes declares the part settings `craftingMode`, `stonecuttingRecipe` and `itemName`.
+- `ItemHostSpec.terminal` is what the item shows: with base `ae2:wireless_crafting_terminal`, `ae2:crafting_terminal` or
+  a `CraftingTerminal` host (its modes apply); with base `ae2:wireless_terminal`, `ae2:terminal` or a
+  `PatternAccessTerminal` host. Register that host first. Any other base or pair, an `ae2:` id, an empty menu and a
+  second, different spec are refused.
+- `with_stack_multiplier(m)` is for `HostKind::Interface` only (not `InterfacePart`); `m` is at least 1.
+- `take_part` and `put_part` move a cable bus part with its NBT and its side's slots, without drops.
+- `pattern_cells` reads only AE2's four encoded patterns (an addon's pattern item answers None). `encode_pattern`
+  refuses a cell the mode does not have and an amount below 1.
+- In-fork only (`pub(crate)`): `hosts::{terminal_modes, item_host, stack_multiplier, base_menu}`. The seam lane leaves
+  stubs that answer AE2's value in `net::{report_link, remove_link, link_up}`, `bus::{take_part, put_part}`,
+  `wireless::register_item_host` and `screens::{client_terminal_mode, client_terminal_choices}`; `eae3d-core-net`,
+  `-bus`, `-wireless`, `-terminal` and `-iface` fill them in.

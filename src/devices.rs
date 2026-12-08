@@ -406,7 +406,9 @@ impl MenuPart for Menus {
         match block.as_str() {
             "ae2:pattern_encoding_terminal" => Some(crate::transfer::encoder(host, at, event.recipe, event.dry_run)),
             // enc: AE2's "+" on the crafting terminal (`ct_transfer`).
-            "ae2:crafting_terminal" => Some(crate::ct_transfer::transfer(host, event.player, at, event.recipe, event.dry_run)),
+            b if crate::api::hosts::base_of(crate::api::hosts::base_menu(b)) == "ae2:crafting_terminal" => {
+                Some(crate::ct_transfer::transfer(host, event.player, at, event.recipe, event.dry_run))
+            }
             _ => None,
         }
     }
@@ -1296,7 +1298,8 @@ fn screen_click(host: &dyn ClientHost, opened: &str, data: &[i32], at: [f32; 2],
 /// it shows its terminal.
 fn hidden_slot(menu: &str, slot: usize, player: Option<u128>) -> bool {
     match (menu, slot) {
-        ("ae2:level_emitter" | "ae2:energy_level_emitter", 0) | ("ae2:crafting_terminal", 10) => true,
+        ("ae2:level_emitter" | "ae2:energy_level_emitter", 0) => true,
+        (m, 10) if crate::api::hosts::base_menu(m) == "ae2:crafting_terminal" => true,
         ("ae2:chest", 0) if crate::screens::on_server_thread() => player.is_some_and(crate::storage::chest_term_open),
         ("ae2:chest", 0) => crate::screens::chest_term_open(),
         _ => false,

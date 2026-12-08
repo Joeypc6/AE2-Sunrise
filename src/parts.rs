@@ -2422,7 +2422,7 @@ fn queue_setting(dim: &'static str, pos: Pos, key: &str, value: &str) {
 }
 
 /// The settings typed into the part's screen since its last tick, into its nbt (`x:<key>`, as `PartView::setting` reads).
-fn apply_settings(dim: &'static str, pos: Pos, fields: &mut Fields) {
+pub(crate) fn apply_settings(dim: &'static str, pos: Pos, fields: &mut Fields) {
     for (key, value) in with_state(|s| s.settings.remove(&(dim, pos))).unwrap_or_default() {
         fields.nbt.insert(java(&format!("x:{key}")), Tag::String(java(&value)));
     }

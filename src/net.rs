@@ -125,6 +125,15 @@ pub(crate) fn remove_external(dim: &'static str, pos: Pos) {
     }
 }
 
+// Grid links (`api::device`), ends already ordered; stubs until eae3d-core-net.
+pub(crate) fn report_link(_dim: &'static str, _a: Pos, _b: Pos) {}
+
+pub(crate) fn remove_link(_dim: &'static str, _a: Pos, _b: Pos) {}
+
+pub(crate) fn link_up(_dim: &'static str, _a: Pos, _b: Pos) -> bool {
+    false
+}
+
 fn reported(dim: &'static str, pos: Pos) -> Option<Reported> {
     if is_hosted(pos) {
         return None;

@@ -130,7 +130,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
         return;
     };
     let Some((term, block, _)) = storage::viewer_for_button(&*host, player) else { return };
-    if term != pos || block != "ae2:crafting_terminal" {
+    if term != pos || crate::api::hosts::base_of(&block) != "ae2:crafting_terminal" {
         return;
     }
     let Some(level) = here(&*host) else { return };
