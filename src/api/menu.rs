@@ -167,6 +167,26 @@ pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos
     crate::devices::open_block_menu(host, player, pos, &block, false, false)
 }
 
+// ---- Extended crafting terminals (API 1.6; docs/addon-api.md §14)
+
+/// The open terminal's mode as the server last streamed it; 0 (crafting) for AE2's terminal. Client side.
+pub fn client_terminal_mode() -> u8 {
+    crate::screens::client_terminal_mode()
+}
+
+/// The open terminal's stonecutting choices as streamed: recipe id, output and count. Client side.
+pub fn client_terminal_choices() -> Vec<(String, AeKey, i64)> {
+    crate::screens::client_terminal_choices()
+}
+
+/// The button that picks mode `m`: `TERMINAL_MODE_BASE | m`.
+pub const TERMINAL_MODE_BASE: i32 = crate::storage::CT_MODE;
+
+/// Picks the stonecutting recipe (the part setting `stonecuttingRecipe`). Client side.
+pub fn send_terminal_choice(recipe: &str) {
+    send_part_setting("stonecuttingRecipe", recipe);
+}
+
 // ---- The pattern access terminal (AE2's server side serves an addon's variant)
 
 /// The access terminal's display-mode button (ShowPatternProviders), forward and back.
@@ -498,6 +518,16 @@ mod tests {
         assert_eq!(setting_message("oreExp", "a\nb"), None);
         assert_eq!(setting_message("bad key", "v"), None);
         assert_eq!(setting_message("", "v"), None);
+    }
+
+    #[test]
+    fn terminal_mode_answers_and_buttons() {
+        assert_eq!(client_terminal_mode(), 0);
+        assert!(client_terminal_choices().is_empty());
+        assert_eq!(TERMINAL_MODE_BASE & 0xFF, 0);
+        for ct in [crate::storage::CT_STASH, crate::storage::CT_STASH_PLAYER, crate::storage::CT_TAKE, crate::storage::CT_TAKE_ALL] {
+            assert_ne!(ct & !0xFF, TERMINAL_MODE_BASE);
+        }
     }
 
     #[test]

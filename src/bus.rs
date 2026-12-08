@@ -1456,6 +1456,15 @@ pub(crate) fn swap_part(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, si
     true
 }
 
+// `api::hosts::{take_part, put_part}`; stubs until eae3d-core-bus.
+pub(crate) fn take_part(_host: &mut dyn ServerHost, _pos: Pos, _side: usize) -> Option<crate::api::hosts::PackedPart> {
+    None
+}
+
+pub(crate) fn put_part(_host: &mut dyn ServerHost, _pos: Pos, _side: usize, _part: &crate::api::hosts::PackedPart) -> bool {
+    false
+}
+
 /// [tools] The colour applicator on a cell (CableBusBlock.recolorBlock): its cable becomes `to` (another colour of the
 /// same kind). True when it changed.
 pub(crate) fn recolor_cable(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str) -> bool {
@@ -1888,7 +1897,8 @@ fn menu_name(id: &str) -> Option<&'static str> {
     if crate::autocraft::is_provider(id) {
         return Some("ae2:pattern_provider");
     }
-    crate::devices::MENU_BLOCKS.iter().chain(["ae2:pattern_access_terminal"].iter()).find(|m| **m == id).copied()
+    let base = crate::api::hosts::base_of(id);
+    crate::devices::MENU_BLOCKS.iter().find(|m| **m == base).copied().or_else(|| (id == "ae2:pattern_access_terminal").then_some("ae2:pattern_access_terminal"))
 }
 
 // ---- Client

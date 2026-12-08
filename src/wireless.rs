@@ -1382,6 +1382,9 @@ pub(crate) fn register(r: &mut dyn Registrar) {
     }
 }
 
+// An addon's wireless terminal (`api::hosts::register_item_host`); stub until eae3d-core-wireless.
+pub(crate) fn register_item_host(_r: &mut dyn Registrar, _spec: crate::api::hosts::ItemHostSpec) {}
+
 // ---- The screens (client)
 
 /// The open item menu's locked slot, as the server said (the client's slot rules predict with it).

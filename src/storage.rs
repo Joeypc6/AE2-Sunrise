@@ -41,6 +41,8 @@ pub(crate) const CT_STASH: i32 = (1 << 27) | 1;
 pub(crate) const CT_STASH_PLAYER: i32 = (1 << 27) | 2;
 pub(crate) const CT_TAKE: i32 = (1 << 27) | 3;
 pub(crate) const CT_TAKE_ALL: i32 = (1 << 27) | 4;
+/// `CT_MODE | mode`: an extended crafting terminal's mode tab.
+pub(crate) const CT_MODE: i32 = (1 << 27) | (1 << 8);
 
 /// The crafting terminal's container: slot 0 the insert slot, 1..10 the grid, 10 the result (no slot), then view cells.
 pub(crate) const CT_GRID: std::ops::Range<usize> = 1..10;
@@ -55,7 +57,7 @@ const ENTRY_DATA_BYTES: usize = 8 * 1024;
 const BUTTONS_PER_SECOND: u32 = 60;
 
 pub(crate) fn is_terminal(block: &str) -> bool {
-    matches!(block, "ae2:terminal" | "ae2:crafting_terminal" | "ae2:pattern_encoding_terminal")
+    matches!(crate::api::hosts::base_of(block), "ae2:terminal" | "ae2:crafting_terminal" | "ae2:pattern_encoding_terminal")
 }
 
 pub(crate) fn is_holder(block: &str) -> bool {
@@ -986,7 +988,7 @@ pub(crate) fn clear_grid_on_close(host: &mut dyn ServerHost, dim: &'static str, 
         return;
     }
     let Some(level) = here(&*host) else { return };
-    if crate::net::block_id(&*host, level, pos) != "ae2:crafting_terminal" || !crate::net::device_state(dim, pos).2 {
+    if crate::api::hosts::base_of(&crate::net::block_id(&*host, level, pos)) != "ae2:crafting_terminal" || !crate::net::device_state(dim, pos).2 {
         return;
     }
     for slot in CT_GRID {
@@ -1144,12 +1146,12 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, id:
     let scope = if chest { Scope::Chest(pos) } else { Scope::Grid(pos) };
     // The chest's own cell is in `entity` (out of the world during this hook).
     let own_holder = chest || block == "ae2:chest";
-    if block == "ae2:crafting_terminal" && (id == CT_TAKE || id == CT_TAKE_ALL) {
+    if crate::api::hosts::base_of(&block) == "ae2:crafting_terminal" && (id == CT_TAKE || id == CT_TAKE_ALL) {
         crafting_take(host, player, pos, entity, carried, id == CT_TAKE_ALL);
         refresh(player);
         return;
     }
-    if block == "ae2:crafting_terminal" && (id == CT_STASH || id == CT_STASH_PLAYER) {
+    if crate::api::hosts::base_of(&block) == "ae2:crafting_terminal" && (id == CT_STASH || id == CT_STASH_PLAYER) {
         // CraftingTermMenu.clearCraftingGrid / clearToPlayerInventory.
         for slot in CT_GRID {
             let Some(stack) = entity.items.get_mut(slot).and_then(Option::take) else { continue };
@@ -1659,7 +1661,7 @@ fn stream(host: &mut dyn ServerHost, level: LevelRef, tick: u64) {
         let (_, _, active) = crate::net::device_state(dim, pos);
         let scope = if chest { Scope::Chest(pos) } else { Scope::Grid(pos) };
         let remote = is_remote(player);
-        if block == "ae2:crafting_terminal" {
+        if crate::api::hosts::base_of(&block) == "ae2:crafting_terminal" {
             // A wireless crafting terminal's grid is on the item.
             let result = if remote { crate::wireless::grid_result(host, player) } else { crafting_result(&*host, level, pos) };
             let bytes = result.and_then(|r| r.to_nbt(&*host)).and_then(|c| Tag::Compound(c).to_network_bytes().ok()).unwrap_or_default();
@@ -1769,7 +1771,7 @@ fn stream(host: &mut dyn ServerHost, level: LevelRef, tick: u64) {
 
 /// The cells in a terminal's view cell slots don't filter yet (their partition is set in the cell workbench, stage 4).
 pub(crate) fn view_cell_range(block: &str) -> Option<std::ops::Range<usize>> {
-    match block {
+    match crate::api::hosts::base_of(block) {
         "ae2:terminal" => Some(1..1 + VIEW_CELLS),
         "ae2:crafting_terminal" => Some(11..11 + VIEW_CELLS),
         "ae2:pattern_encoding_terminal" => Some(3..3 + VIEW_CELLS),
@@ -1786,7 +1788,7 @@ pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: 
             *max_stack = 1;
         }
         "ae2:terminal" | "ae2:crafting_terminal" | "ae2:pattern_encoding_terminal" => {
-            if view_cell_range(menu).is_some_and(|r| r.contains(&slot)) {
+            if view_cell_range(crate::api::hosts::base_menu(menu)).is_some_and(|r| r.contains(&slot)) {
                 *may_place = id == "ae2:view_cell";
                 *max_stack = 1;
             }

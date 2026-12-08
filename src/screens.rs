@@ -235,7 +235,7 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
             slots.extend(view_cells(195.0));
             Some(base(195.0, foot + 178.0, slots, foot + 96.0))
         }
-        "ae2:crafting_terminal" => {
+        b if crate::api::hosts::base_of(b) == "ae2:crafting_terminal" => {
             let rows = layout_rows(on_server_thread(), 170.0);
             let h = 17.0 + 18.0 * rows as f32 + 170.0;
             // crafting_terminal.json: the grid from 37 at 154 above the foot, the result (no slot) at 131, 136 above.
@@ -260,7 +260,16 @@ fn is_term_screen(block: &str) -> bool {
 
 /// Whether this terminal screen has the crafting grid (the crafting terminal, the wireless crafting terminal).
 fn has_crafting(block: &str) -> bool {
-    block == "ae2:crafting_terminal" || block == crate::wireless::WCT
+    crate::api::hosts::base_of(block) == "ae2:crafting_terminal" || block == crate::wireless::WCT
+}
+
+// An extended terminal's streamed state (`api::menu`); stubs until eae3d-core-terminal.
+pub(crate) fn client_terminal_mode() -> u8 {
+    0
+}
+
+pub(crate) fn client_terminal_choices() -> Vec<(String, AeKey, i64)> {
+    Vec::new()
 }
 
 /// Whether this terminal screen has the crafting status tab (a network's terminals; not the ME chest's own, nor a
@@ -1028,7 +1037,7 @@ pub(crate) fn screen_tooltip(host: &dyn ClientHost, block: &str, at: [f32; 2], l
 // ---- Input through the global screen hooks
 
 pub(crate) fn our_menu(screen: &ScreenView<'_>) -> bool {
-    matches!(crate::bus::menu(screen.menu), Some("ae2:terminal" | "ae2:crafting_terminal" | "ae2:pattern_encoding_terminal"))
+    matches!(crate::bus::menu(screen.menu).map(crate::api::hosts::base_menu), Some("ae2:terminal" | "ae2:crafting_terminal" | "ae2:pattern_encoding_terminal"))
         || screen.menu.is_some_and(crate::wireless::is_item_term)
         || (screen.menu == Some("ae2:chest") && with_client(|c| c.chest_term))
 }
