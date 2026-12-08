@@ -134,7 +134,7 @@ fn validate_host_spec(spec: &HostSpec) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn record_host(spec: HostSpec) -> Result<bool, ApiError> {
+pub(crate) fn record_host(spec: HostSpec) -> Result<bool, ApiError> {
     validate_host_spec(&spec)?;
     if CPU_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _)| *id == spec.id) {
         return Err(ApiError::AlreadyRegistered(spec.id.to_owned()));
