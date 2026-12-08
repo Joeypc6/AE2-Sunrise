@@ -83,7 +83,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 
 /// The stack's component patch, damage included (so a fresh tool and one repaired to 0 stay two keys, as two
 /// ItemStacks are), as network NBT in hex; "" for a plain stack.
-fn components_hex(stack: &ItemStack) -> String {
+pub(crate) fn components_hex(stack: &ItemStack) -> String {
     let mut patch = stack.components().map(|c| c.as_nbt().clone()).unwrap_or_default();
     if let Some(d) = stack.damage_component() {
         patch.insert(java("minecraft:damage"), Tag::Int(d as i32));

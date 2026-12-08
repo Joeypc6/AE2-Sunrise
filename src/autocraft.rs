@@ -71,6 +71,8 @@ pub(crate) const ENC_GHOST: i32 = ENC | (1 << 12);
 pub(crate) const ENC_CELLS: usize = 108;
 /// enc: the provider's "show in pattern access terminal" (Settings.PATTERN_ACCESS_TERMINAL).
 pub(crate) const PP_PAT_SHOW: i32 = ENC | 34;
+/// An advanced provider's Filtered Import (35 and 36 are `access_term`'s).
+pub(crate) const PP_FILTERED_IMPORT: i32 = ENC | 37;
 
 const PATTERN_KEY: &str = "ae2:pattern";
 /// MolecularAssemblerBlockEntity: ten ticks a craft without acceleration cards, 10 AE a tick.
@@ -80,6 +82,11 @@ const ASSEMBLER_AE: f64 = 100.0;
 pub(crate) fn is_pattern(id: &str) -> bool {
     matches!(id, "ae2:crafting_pattern" | "ae2:processing_pattern" | "ae2:smithing_table_pattern" | "ae2:stonecutting_pattern")
         || crate::api::hosts::pattern_item(id).is_some()
+}
+
+/// A pattern item pushed to machines: AE2's processing pattern or an extension's processing one.
+pub(crate) fn is_processing_item(id: &str) -> bool {
+    id == "ae2:processing_pattern" || crate::api::hosts::pattern_item(id) == Some(true)
 }
 
 pub(crate) fn is_provider(block: &str) -> bool {
@@ -180,6 +187,20 @@ pub(crate) fn pattern_lists(stack: &ItemStack) -> Option<(Vec<(AeKey, i64)>, Vec
     Some((read_entries(p.get(&java("in"))), read_entries(p.get(&java("out"))), left))
 }
 
+/// A processing pattern's encoded data on another processing pattern item `to`, and nothing else of its custom data.
+pub(crate) fn retag_pattern(host: &dyn Host, stack: &ItemStack, to: &str) -> Option<ItemStack> {
+    ids(host);
+    if !is_processing_item(sid(stack)) || !is_processing_item(to) {
+        return None;
+    }
+    let data = custom_data(stack)?.get(&java(PATTERN_KEY))?.clone();
+    let mut out = new_stack(host, to, 1)?;
+    edit_custom_data(&mut out, |d| {
+        d.insert(java(PATTERN_KEY), data);
+    });
+    Some(out)
+}
+
 /// Where each input of a pattern sits in the crafting grid (`grid`, written by the encoder; in order without it).
 fn grid_cells(host: &dyn Host, pattern: &Pattern) -> Vec<usize> {
     let Some(st) = stack_of(host, &pattern.definition, 1) else { return Vec::new() };
@@ -205,7 +226,7 @@ pub(crate) fn decode(host: &dyn Host, stack: &ItemStack) -> Option<Pattern> {
         return None;
     }
     let id = sid(stack);
-    let processing = id == "ae2:processing_pattern" || crate::api::hosts::pattern_item(id) == Some(true);
+    let processing = is_processing_item(id);
     let subs = string_list(stack, "subs");
     let fluids = string_list(stack, "fluids");
     let inputs = inputs
@@ -312,6 +333,9 @@ pub(crate) struct PlanReq {
 /// fixD: each pattern with its provider's level and position (a grid over several levels has providers in each).
 pub(crate) type PatternList = Arc<Vec<(Loc, Arc<Pattern>)>>;
 
+/// An input on its way into a machine: what, how much, and the face it goes into.
+pub(crate) type Pending = (AeKey, i64, Direction);
+
 /// fixD: a place in a level: a provider, an assembler, a machine, a CPU.
 pub(crate) type Loc = (&'static str, Pos);
 
@@ -336,7 +360,7 @@ pub(crate) struct State {
     /// Saved CPU states read from the clusters' block entities, waiting for their CPU to form.
     pending: HashMap<(&'static str, Pos), String>,
     /// Providers' send lists (PatternProviderLogic.sendList): the target and what it didn't take yet.
-    pub(crate) send: HashMap<(&'static str, Pos), (Pos, Vec<(AeKey, i64)>)>,
+    pub(crate) send: HashMap<(&'static str, Pos), (Pos, Vec<Pending>)>,
     send_seen: HashSet<(&'static str, Pos)>,
     /// Providers locked until a pulse (1) or until a result comes back (2).
     locks: HashMap<(&'static str, Pos), u8>,
@@ -635,7 +659,7 @@ fn free_assembler(host: &dyn Host, level: LevelRef, at: Pos, block: &str, busy: 
 }
 
 fn is_processing(p: &Pattern) -> bool {
-    p.definition.id() == "ae2:processing_pattern"
+    is_processing_item(p.definition.id())
 }
 
 /// A provider as a CPU's push sees it this tick.
@@ -767,21 +791,132 @@ fn insert_into(host: &mut dyn ServerHost, level: LevelRef, tx: &TransactionConte
     }
 }
 
+/// A machine's handlers as a push offers into them.
+trait Machine {
+    /// What each entry's face took, in one transaction; a simulation is undone and stops at the first refusal.
+    fn offer(&mut self, entries: &[Pending], mode: Actionable) -> Vec<i64>;
+    /// Whether `face` has an item or fluid handler.
+    fn has_handler(&mut self, face: Direction) -> bool;
+}
+
+/// The machine at `q`.
+struct WorldMachine<'a> {
+    host: &'a mut dyn ServerHost,
+    level: LevelRef,
+    q: Pos,
+}
+
+impl Machine for WorldMachine<'_> {
+    fn offer(&mut self, entries: &[Pending], mode: Actionable) -> Vec<i64> {
+        let (level, q) = (self.level, self.q);
+        if mode == Actionable::Simulate {
+            let trial = self.host.transaction(|host, tx| -> Result<(), Vec<i64>> {
+                let mut went = Vec::new();
+                for (k, n, f) in entries {
+                    went.push(insert_into(host, level, tx, q, *f, k, *n, mode));
+                    if went.last() == Some(&0) {
+                        break;
+                    }
+                }
+                Err(went)
+            });
+            return match trial {
+                Err(TransactionError::Aborted(went)) => went,
+                _ => vec![0; entries.len()],
+            };
+        }
+        self.host
+            .transaction(|host, tx| Ok::<_, ()>(entries.iter().map(|(k, n, f)| insert_into(host, level, tx, q, *f, k, *n, mode)).collect()))
+            .unwrap_or_else(|_| vec![0; entries.len()])
+    }
+
+    fn has_handler(&mut self, face: Direction) -> bool {
+        self.level.capability(self.host, &ITEMS, self.q, Some(face)).is_some() || self.level.capability(self.host, &FLUIDS, self.q, Some(face)).is_some()
+    }
+}
+
+/// What of `entries` is left after each took `went`.
+fn left_of(entries: &[Pending], went: &[i64]) -> Vec<Pending> {
+    entries.iter().zip(went).filter(|((_, n, _), took)| *n > **took).map(|((k, n, f), took)| (k.clone(), n - took, *f)).collect()
+}
+
+/// adapterAcceptsAll, then the push: None when an entry is refused outright (nothing moved), else what is left to send.
+fn push_all(machine: &mut dyn Machine, entries: &[Pending]) -> Option<Vec<Pending>> {
+    let trial = machine.offer(entries, Actionable::Simulate);
+    if trial.len() != entries.len() || trial.contains(&0) {
+        return None;
+    }
+    let went = machine.offer(entries, Actionable::Modulate);
+    Some(left_of(entries, &went))
+}
+
+/// pushInputsDirectionally for an advanced provider with an extension's pattern, else or refused: all into `f`.
+fn push_to_machine(machine: &mut dyn Machine, provider: &str, definition: &AeKey, inputs: &[KeyCounter], f: Direction) -> Option<Vec<Pending>> {
+    let aim = |face: &dyn Fn(usize, &AeKey) -> Direction| -> Vec<Pending> {
+        inputs.iter().enumerate().flat_map(|(j, list)| list.iter().map(move |(k, n)| (k.clone(), n, face(j, k)))).collect()
+    };
+    if crate::api::hosts::is_advanced(provider)
+        && crate::api::hosts::pattern_item(definition.id()).is_some()
+        && let Some(left) = push_all(machine, &aim(&|j, k| crate::api::hosts::input_face(provider, definition, j, k, f)))
+    {
+        return Some(left);
+    }
+    push_all(machine, &aim(&|_, _| f))
+}
+
+/// sendStacksOut: each leftover to its own face, or to `f` when an item or fluid's face has no handler.
+fn send_out(machine: &mut dyn Machine, list: &[Pending], f: Direction) -> Vec<Pending> {
+    let aimed: Vec<Pending> = list
+        .iter()
+        .map(|(k, n, face)| {
+            let keep = *face == f || k.key_type().index() >= 2 || machine.has_handler(*face);
+            (k.clone(), *n, if keep { *face } else { f })
+        })
+        .collect();
+    let went = machine.offer(&aimed, Actionable::Modulate);
+    left_of(list, &went)
+}
+
+/// The face of the machine at `q` that the provider at `at` touches.
+fn touching_face(at: Pos, q: Pos) -> Direction {
+    let p = real(at);
+    crate::parts::dir_of(crate::parts::neg([q[0] - p[0], q[1] - p[1], q[2] - p[2]]))
+}
+
+/// The saved send list: the target, then `<n> <key>` lines, each with its face's name unless it is the touching one.
+fn send_text(at: Pos, q: Pos, list: &[Pending]) -> String {
+    let mut t = format!("{} {} {}", q[0], q[1], q[2]);
+    for (k, n, face) in list {
+        t.push_str(&format!("\n{n} {}", key_to_string(k)));
+        if *face != touching_face(at, q) {
+            t.push_str(&format!(" {}", SIDE_NAMES[*face as usize]));
+        }
+    }
+    t
+}
+
+fn parse_send(at: Pos, text: &str) -> Option<(Pos, Vec<Pending>)> {
+    let mut lines = text.lines();
+    let q: Vec<i32> = lines.next()?.split(' ').filter_map(|x| x.parse().ok()).collect();
+    let [x, y, z] = q[..] else { return None };
+    let default = touching_face(at, [x, y, z]);
+    let list: Vec<Pending> = lines
+        .filter_map(|l| {
+            let (n, rest) = l.split_once(' ')?;
+            let named = rest.rsplit_once(' ').and_then(|(key, name)| Some((key, Direction::ALL[SIDE_NAMES.iter().position(|s| *s == name)?])));
+            let (key, face) = named.unwrap_or((rest, default));
+            Some((key_from_string(key)?, n.parse().ok()?, face))
+        })
+        .collect();
+    (!list.is_empty()).then_some(([x, y, z], list))
+}
+
 /// PatternProviderLogic.sendStacksOut: what a machine didn't take yet, offered again each tick.
 fn flush_sends(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
-    let sends: Vec<(Pos, Pos, Vec<(AeKey, i64)>)> =
+    let sends: Vec<(Pos, Pos, Vec<Pending>)> =
         with_state(|s| s.send.iter().filter(|((d, _), _)| *d == dim).map(|((_, p), (q, l))| (*p, *q, l.clone())).collect());
     for (at, q, list) in sends {
-        let d = [q[0] - at[0], q[1] - at[1], q[2] - at[2]];
-        let f = crate::parts::dir_of(crate::parts::neg(d));
-        let left: Vec<(AeKey, i64)> = host
-            .transaction(|host, tx| {
-                Ok::<_, ()>(list.iter().filter_map(|(k, n)| {
-                    let rest = n - insert_into(host, level, tx, q, f, k, *n, Actionable::Modulate);
-                    (rest > 0).then(|| (k.clone(), rest))
-                }).collect())
-            })
-            .unwrap_or(list);
+        let left = send_out(&mut WorldMachine { host: &mut *host, level, q }, &list, touching_face(at, q));
         with_state(|s| {
             if left.is_empty() {
                 s.send.remove(&(dim, at));
@@ -866,37 +1001,9 @@ impl CpuNetwork for CpuNet<'_> {
             if prov.blocking && holds_input(host, level, q, f, &prov.inputs) {
                 continue;
             }
-            // adapterAcceptsAll: every input is taken at least in part (tried, then undone).
-            let accepts = host.transaction(|host, tx| -> Result<(), bool> {
-                for (j, list) in inputs.iter().enumerate() {
-                    for (k, n) in list.iter() {
-                        let face = crate::api::hosts::input_face(&pattern.definition, j, k, f);
-                        if insert_into(host, level, tx, q, face, k, n, Actionable::Simulate) == 0 {
-                            return Err(false);
-                        }
-                    }
-                }
-                Err(true)
-            });
-            if !matches!(accepts, Err(TransactionError::Aborted(true))) {
-                continue;
-            }
             // What doesn't fit now goes on the send list, and the provider is busy until it is gone.
-            let left: Vec<(AeKey, i64)> = host
-                .transaction(|host, tx| {
-                    let mut left = Vec::new();
-                    for (j, list) in inputs.iter().enumerate() {
-                        for (k, n) in list.iter() {
-                            let face = crate::api::hosts::input_face(&pattern.definition, j, k, f);
-                            let went = insert_into(host, level, tx, q, face, k, n, Actionable::Modulate);
-                            if went < n {
-                                left.push((k.clone(), n - went));
-                            }
-                        }
-                    }
-                    Ok::<_, ()>(left)
-                })
-                .unwrap_or_default();
+            let mut machine = WorldMachine { host: &mut *host, level, q };
+            let Some(left) = push_to_machine(&mut machine, &prov.block, &pattern.definition, inputs, f) else { continue };
             debug(&format!("push {} to the machine at {pd} {q:?} from {at:?}, {} left to send", pattern.primary_output().what.id(), left.len()));
             if !left.is_empty() {
                 // fixD: on the provider's level's send list (that level's tick offers it again).
@@ -2128,6 +2235,10 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
             let hide = nbt_i64(&fields.nbt, "pat_hide") == 0;
             set_nbt_i64(&mut fields.nbt, "pat_hide", i64::from(hide));
         }
+        PP_FILTERED_IMPORT if crate::api::hosts::is_advanced(block) => {
+            let on = nbt_i64(&fields.nbt, "filtered") == 0;
+            set_nbt_i64(&mut fields.nbt, "filtered", i64::from(on));
+        }
         _ if is_access_terminal(block) => crate::access_term::button(host, player, id, fields, carried),
         CPU_CANCEL if crate::net::is_crafting(block) => {
             let Some(key) = cpu_at(dim, pos) else { return true };
@@ -2153,8 +2264,13 @@ pub(crate) fn menu_button(host: &mut dyn ServerHost, player: u128, pos: Pos, blo
 /// A pattern provider's tick: what machines put in its return slots goes into the network (PatternProviderReturnInventory);
 /// its blocking mode for the screen.
 pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mut Fields) {
-    if fields.data.is_empty() {
-        fields.data.resize(4, 0);
+    let advanced = crate::api::hosts::is_advanced(block);
+    let size = if advanced { 5 } else { 4 };
+    if fields.data.len() < size {
+        fields.data.resize(size, 0);
+    }
+    if advanced {
+        fields.data[4] = nbt_i64(&fields.nbt, "filtered").clamp(0, 1) as i32;
     }
     fields.data[0] = nbt_i64(&fields.nbt, "blocking") as i32;
     fields.data[1] = nbt_i64(&fields.nbt, "lock") as i32;
@@ -2224,25 +2340,10 @@ pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fi
         _ => String::new(),
     };
     let first = with_state(|s| s.send_seen.insert((dim, pos)));
-    if first && !saved.is_empty() {
-        let mut lines = saved.lines();
-        let q: Vec<i32> = lines.next().unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect();
-        let list: Vec<(AeKey, i64)> = lines.filter_map(|l| l.split_once(' ').and_then(|(n, k)| Some((key_from_string(k)?, n.parse().ok()?)))).collect();
-        if let [x, y, z] = q[..]
-            && !list.is_empty()
-        {
-            with_state(|s| s.send.insert((dim, pos), ([x, y, z], list)));
-        }
+    if first && let Some(send) = parse_send(pos, &saved) {
+        with_state(|s| s.send.insert((dim, pos), send));
     }
-    let now = with_state(|s| {
-        s.send.get(&(dim, pos)).map_or(String::new(), |(q, l)| {
-            let mut t = format!("{} {} {}", q[0], q[1], q[2]);
-            for (k, n) in l {
-                t.push_str(&format!("\n{n} {}", key_to_string(k)));
-            }
-            t
-        })
-    });
+    let now = with_state(|s| s.send.get(&(dim, pos)).map_or(String::new(), |(q, l)| send_text(pos, *q, l)));
     if now != saved {
         if now.is_empty() {
             fields.nbt.remove(&java("send"));
@@ -2250,6 +2351,24 @@ pub(crate) fn provider_tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fi
             fields.nbt.insert(java("send"), Tag::String(java(&now)));
         }
     }
+}
+
+/// AdvPatternProviderReturnInventory's filter; None unless `slot` is a filtered advanced provider's return slot.
+pub(crate) fn return_admits(block: &str, nbt: &Compound, items: &[Option<ItemStack>], slot: usize, offered: &ItemStack) -> Option<bool> {
+    let outputs = || {
+        let patterns = items.iter().take(crate::api::hosts::provider_slots(block)).flatten();
+        patterns.filter_map(pattern_lists).flat_map(|(_, outputs, _)| outputs).map(|(k, _)| k).collect()
+    };
+    filtered_answer(block, nbt, slot, (sid(offered), &components_hex(offered)), outputs)
+}
+
+/// `return_admits` for an offered item id and components against the patterns' `outputs`.
+fn filtered_answer(block: &str, nbt: &Compound, slot: usize, offered: (&str, &str), outputs: impl FnOnce() -> Vec<AeKey>) -> Option<bool> {
+    let n = crate::api::hosts::provider_slots(block);
+    if !crate::api::hosts::is_advanced(block) || !(n..n + 9).contains(&slot) || nbt_i64(nbt, "filtered") == 0 {
+        return None;
+    }
+    Some(outputs().iter().any(|k| k.key_type() == KeyType::Items && (k.id(), k.components()) == offered))
 }
 
 // polish: a provider waiting to unlock (Jade): 1 for a redstone pulse, 2 for a result back.
@@ -2446,6 +2565,167 @@ pub(crate) fn slot_rules(menu: &str, slot: usize, stack: &ItemStack, may_place: 
             *max_stack = 1;
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod advanced_push_tests {
+    use super::*;
+    use crate::api::hosts::{HostKind, HostSpec, PatternExtension, record_host, register_pattern_extension};
+
+    const ADVANCED: &str = "tpush:advanced_provider";
+    const PATTERN: &str = "tpush:pattern";
+    /// The provider's position, the machine's north of it, and the face it touches.
+    const AT: Pos = [0, 64, 0];
+    const Q: Pos = [0, 64, -1];
+    const F: Direction = Direction::South;
+
+    fn a() -> AeKey {
+        AeKey::item("tpush:a", "", 0, 0)
+    }
+
+    fn b() -> AeKey {
+        AeKey::item("tpush:b", "", 0, 0)
+    }
+
+    struct Faces;
+    impl PatternExtension for Faces {
+        fn item(&self) -> &'static str {
+            PATTERN
+        }
+        fn processing(&self) -> bool {
+            true
+        }
+        fn input_face(&self, _: &AeKey, _: usize, key: &AeKey, _: Direction) -> Direction {
+            if *key == a() { Direction::Up } else { Direction::North }
+        }
+    }
+
+    fn setup() -> AeKey {
+        static FACES: Faces = Faces;
+        register_pattern_extension(&FACES).expect("registers");
+        record_host(HostSpec::new(ADVANCED, HostKind::PatternProvider { slots: 9 }).with_advanced_logic()).expect("registers");
+        AeKey::item(PATTERN, "", 0, 0)
+    }
+
+    /// A machine with room for a number of each key on each face; a face with an entry has a handler.
+    #[derive(Default)]
+    struct FakeMachine {
+        room: HashMap<(Direction, AeKey), i64>,
+        got: Vec<(AeKey, i64, Direction)>,
+    }
+
+    impl FakeMachine {
+        fn taking(room: &[(Direction, AeKey, i64)]) -> Self {
+            Self { room: room.iter().map(|(f, k, n)| ((*f, k.clone()), *n)).collect(), got: Vec::new() }
+        }
+    }
+
+    impl Machine for FakeMachine {
+        fn offer(&mut self, entries: &[Pending], mode: Actionable) -> Vec<i64> {
+            let mut went = Vec::new();
+            for (k, n, f) in entries {
+                let took = self.room.get(&(*f, k.clone())).copied().unwrap_or(0).min(*n);
+                if mode == Actionable::Modulate && took > 0 {
+                    *self.room.get_mut(&(*f, k.clone())).expect("room") -= took;
+                    self.got.push((k.clone(), took, *f));
+                }
+                went.push(took);
+            }
+            went
+        }
+        fn has_handler(&mut self, face: Direction) -> bool {
+            self.room.keys().any(|(f, _)| *f == face)
+        }
+    }
+
+    fn inputs(n: i64) -> Vec<KeyCounter> {
+        [a(), b()]
+            .into_iter()
+            .map(|k| {
+                let mut list = KeyCounter::new();
+                list.add(&k, n);
+                list
+            })
+            .collect()
+    }
+
+    fn sided() -> FakeMachine {
+        FakeMachine::taking(&[(Direction::Up, a(), 64), (Direction::North, b(), 64)])
+    }
+
+    #[test]
+    fn an_advanced_provider_pushes_each_input_into_its_face() {
+        let def = setup();
+        let mut machine = sided();
+        assert_eq!(push_to_machine(&mut machine, ADVANCED, &def, &inputs(1), F), Some(Vec::new()));
+        assert_eq!(machine.got, vec![(a(), 1, Direction::Up), (b(), 1, Direction::North)]);
+    }
+
+    #[test]
+    fn an_ae2_provider_pushes_the_same_pattern_into_the_touching_face() {
+        let def = setup();
+        let mut machine = sided();
+        assert_eq!(push_to_machine(&mut machine, "ae2:pattern_provider", &def, &inputs(1), F), None);
+        assert!(machine.got.is_empty());
+        let mut machine = FakeMachine::taking(&[(F, a(), 64), (F, b(), 64), (Direction::Up, a(), 64)]);
+        assert_eq!(push_to_machine(&mut machine, "ae2:pattern_provider", &def, &inputs(1), F), Some(Vec::new()));
+        assert_eq!(machine.got, vec![(a(), 1, F), (b(), 1, F)]);
+    }
+
+    #[test]
+    fn a_refused_face_falls_back_to_the_touching_face() {
+        let def = setup();
+        let mut machine = FakeMachine::taking(&[(Direction::Up, a(), 64), (F, a(), 64), (F, b(), 64)]);
+        assert_eq!(push_to_machine(&mut machine, ADVANCED, &def, &inputs(1), F), Some(Vec::new()));
+        assert_eq!(machine.got, vec![(a(), 1, F), (b(), 1, F)]);
+    }
+
+    #[test]
+    fn leftovers_keep_their_face_and_use_the_touching_one_without_a_handler() {
+        let def = setup();
+        let mut machine = FakeMachine::taking(&[(Direction::Up, a(), 3), (Direction::North, b(), 2)]);
+        let left = push_to_machine(&mut machine, ADVANCED, &def, &inputs(5), F).expect("pushed");
+        assert_eq!(left, vec![(a(), 2, Direction::Up), (b(), 3, Direction::North)]);
+        let mut machine = FakeMachine::taking(&[(Direction::Up, a(), 1), (F, a(), 64), (F, b(), 1)]);
+        assert_eq!(send_out(&mut machine, &left, F), vec![(a(), 1, Direction::Up), (b(), 2, Direction::North)]);
+        assert_eq!(machine.got, vec![(a(), 1, Direction::Up), (b(), 1, F)]);
+    }
+
+    #[test]
+    fn the_saved_send_list_keeps_faces_and_reads_old_lines() {
+        let list = vec![(a(), 2, Direction::Up), (b(), 3, F), (AeKey::fluid("minecraft:water", ""), 500, Direction::Down)];
+        let text = send_text(AT, Q, &list);
+        assert_eq!(text, "0 64 -1\n2 tpush:a|0|0| up\n3 tpush:b|0|0|\n500 ~minecraft:water|0|0| down");
+        assert_eq!(parse_send(AT, &text), Some((Q, list)));
+        assert_eq!(parse_send(AT, "0 64 -1\n7 tpush:a|0|0|"), Some((Q, vec![(a(), 7, F)])));
+        assert_eq!(parse_send(AT, ""), None);
+        let part = hosted(AT, 2);
+        assert_eq!(touching_face(part, Q), F);
+        assert_eq!(parse_send(part, "0 64 -1\n1 tpush:a|0|0|"), Some((Q, vec![(a(), 1, F)])));
+    }
+
+    #[test]
+    fn an_extension_processing_pattern_goes_to_machines() {
+        let def = setup();
+        let pattern = Pattern { definition: def, inputs: Vec::new(), outputs: Vec::new() };
+        assert!(is_processing(&pattern));
+        assert!(!is_processing_item("ae2:crafting_pattern"));
+    }
+
+    #[test]
+    fn filtered_import_admits_only_pattern_outputs_into_return_slots() {
+        setup();
+        let mut on = Compound::new();
+        set_nbt_i64(&mut on, "filtered", 1);
+        let answer = |block: &str, nbt: &Compound, slot, id| filtered_answer(block, nbt, slot, (id, ""), || vec![a()]);
+        assert_eq!(answer(ADVANCED, &on, 9, "tpush:a"), Some(true));
+        assert_eq!(answer(ADVANCED, &on, 17, "tpush:b"), Some(false));
+        assert_eq!(answer(ADVANCED, &on, 0, "tpush:b"), None);
+        assert_eq!(answer(ADVANCED, &on, 18, "tpush:b"), None);
+        assert_eq!(answer(ADVANCED, &Compound::new(), 9, "tpush:b"), None);
+        assert_eq!(answer("ae2:pattern_provider", &on, 9, "tpush:b"), None);
+        assert_eq!(filtered_answer(ADVANCED, &on, 9, ("tpush:a", "0a00"), || vec![a()]), Some(false));
     }
 }
 
