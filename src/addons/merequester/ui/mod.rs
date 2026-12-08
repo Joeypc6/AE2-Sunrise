@@ -895,6 +895,13 @@ mod tests {
         assert!(ui.draft_batch.is_empty());
     }
 
+    // A blockless menu type without `owned_slots` ignores every click, so no item can reach the cursor.
+    #[test]
+    fn menu_type_takes_inventory_clicks() {
+        let menu = include_str!("../../../../data/merequester/sunrise/menu/requester.json");
+        assert!(menu.contains("\"owned_slots\": []"));
+    }
+
     #[test]
     fn layout_rows_fit_above_inventory_label() {
         let last_row_bottom = ROW_START_Y + VISIBLE_ROWS as f32 * ROW_HEIGHT;
