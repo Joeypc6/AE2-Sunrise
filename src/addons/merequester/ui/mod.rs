@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "../../../mp_tests/merequester.rs"]
+mod mp_tests;
 pub(crate) mod terminal;
 
 use crate::addons::merequester::block::{self, REQUESTER_MENU};

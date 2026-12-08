@@ -12,6 +12,10 @@ use crate::api::wireless::{link_of, linked_is_craftable, linked_node};
 use mod_api::*;
 use std::sync::{Arc, LazyLock, Mutex};
 
+#[cfg(test)]
+#[path = "../../../mp_tests/armor_hotkeys.rs"]
+mod mp_tests;
+
 const CATEGORY: &str = "key.advanced_ae.category";
 /// The mod the key mappings are registered under.
 const KEY_MOD: &str = "ae2";
