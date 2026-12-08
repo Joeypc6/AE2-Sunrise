@@ -1390,6 +1390,11 @@ static CLIENT_LOCK: Mutex<Option<(String, usize)>> = Mutex::new(None);
 /// Messages for the server from a screen hook (the toolbelt's clicks, the hotkeys), sent at the next client tick.
 static QUEUED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+pub(crate) fn client_forget() {
+    *CLIENT_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    QUEUED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub(crate) fn queue(msg: String) {
     let mut q = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
     if q.len() < 32 {

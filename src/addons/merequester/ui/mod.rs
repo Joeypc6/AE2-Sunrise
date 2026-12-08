@@ -1,6 +1,6 @@
 use crate::addons::merequester::block::{self, REQUESTER_MENU};
 use crate::addons::merequester::logic::{RequestStatus, RequesterState};
-use crate::api::menu::{draw_key, fit_text, key_name, register_screen_input, translate};
+use crate::api::menu::{PROTOCOL, draw_key, fit_text, key_name, rate_ok, register_screen_input, translate};
 use crate::api::storage::{key_from_string, key_of_stack, key_to_string};
 use crate::api::{AeKey, Pos};
 use mod_api::*;
@@ -148,6 +148,8 @@ struct Session {
     dimension: String,
     pos: Pos,
     window: Option<i32>,
+    /// The requester window this open replaces: its removal is not this session's.
+    prev_window: Option<i32>,
 }
 
 static SESSIONS: Mutex<Option<HashMap<u128, Session>>> = Mutex::new(None);
@@ -186,6 +188,30 @@ pub(crate) fn sync_viewers(host: &mut dyn ServerHost, dimension: &str, pos: Pos)
     }
 }
 
+pub(crate) fn forget_all() {
+    *SESSIONS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub(crate) fn client_forget() {
+    *CLIENT_UI.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn removes_session(sess: &Session, closed: i32) -> bool {
+    match sess.window {
+        Some(window) => window == closed,
+        None => sess.prev_window.is_none(),
+    }
+}
+
+/// AE2's menus close beyond 8 blocks of the block's centre.
+fn in_reach(eye: [f64; 3], pos: Pos) -> bool {
+    (0..3).map(|i| (eye[i] - f64::from(pos[i]) - 0.5).powi(2)).sum::<f64>() <= 64.0
+}
+
+fn accepts_payload(player: u128, data: &[u8]) -> bool {
+    data.len() <= 64 && rate_ok(player)
+}
+
 pub(crate) fn evict_viewers(dimension: &str, pos: Pos) {
     with_sessions(|s| {
         s.retain(|_, sess| !(sess.dimension == dimension && sess.pos == pos));
@@ -214,8 +240,10 @@ pub(crate) fn open_menu(host: &mut dyn ServerHost, player: u128, pos: Pos) -> bo
     };
     let mut request = ModMenuOpen::new(key, Text::translate("block.merequester.requester", Vec::new()));
     request.extra = encode_sync(&state).into_bytes();
+    request.pos = Some(pos);
     with_sessions(|s| {
-        s.insert(player, Session { dimension: dimension.clone(), pos, window: None });
+        let prev_window = s.get(&player).and_then(|sess| sess.window.or(sess.prev_window));
+        s.insert(player, Session { dimension: dimension.clone(), pos, window: None, prev_window });
     });
     let Some(p) = host.player(player) else {
         with_sessions(|s| s.remove(&player));
@@ -275,6 +303,9 @@ pub(crate) fn apply_submit(state: &mut RequesterState, slot: usize, amount: i64,
 }
 
 fn handle_client_payload(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
+    if !accepts_payload(player, data) {
+        return;
+    }
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
@@ -316,7 +347,7 @@ impl MenuPart for RequesterMenu {
 
     fn menu_removed(&self, _host: &mut dyn ServerHost, event: &mut MenuRemovedEvent<'_>) {
         with_sessions(|s| {
-            if s.get(&event.uuid).is_some_and(|sess| sess.window.is_none_or(|w| w == event.window)) {
+            if s.get(&event.uuid).is_some_and(|sess| removes_session(sess, event.window)) {
                 s.remove(&event.uuid);
             }
         });
@@ -325,7 +356,7 @@ impl MenuPart for RequesterMenu {
     fn menu_still_valid(&self, _cx: &dyn LoopContext, event: &mut MenuStillValidEvent<'_>) {
         event.valid = with_sessions(|s| {
             s.get(&event.player)
-                .is_some_and(|sess| block::snapshot(&sess.dimension, sess.pos).is_some())
+                .is_some_and(|sess| in_reach(event.eye, sess.pos) && block::snapshot(&sess.dimension, sess.pos).is_some())
         });
     }
 }
@@ -782,7 +813,7 @@ pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
     let _ = r.register_menu_screen(REQUESTER_MENU, Arc::new(menu_screen));
     register_screen_input(REQUESTER_MENU, on_screen_key, on_screen_char, Some(on_screen_tick));
     let mut payloads = r.payload_handlers();
-    let mut reg = payloads.registrar("1");
+    let mut reg = payloads.registrar(PROTOCOL);
     reg.play_bidirectional(PayloadId(NET_UI.into()), Arc::new(FromClient), Some(Arc::new(FromServer)));
 }
 
@@ -802,6 +833,36 @@ mod tests {
         assert_eq!(state.slots[0].key, None);
         assert_eq!(state.slots[0].amount, 0);
         assert_eq!(state.slots[0].batch, 1);
+    }
+
+    #[test]
+    fn reach_is_eight_blocks_from_the_centre() {
+        assert!(in_reach([8.5, 0.5, 0.5], [0, 0, 0]));
+        assert!(!in_reach([8.6, 0.5, 0.5], [0, 0, 0]));
+        assert!(!in_reach([20.0, 0.5, 0.5], [0, 0, 0]));
+    }
+
+    #[test]
+    fn payloads_are_size_capped_and_rate_limited() {
+        let player = 0x5603;
+        assert!(!accepts_payload(player, &[b'x'; 65]));
+        let accepted = (0..200).filter(|_| accepts_payload(player, b"toggle 0")).count();
+        assert!((1..200).contains(&accepted), "{accepted}");
+    }
+
+    #[test]
+    fn replaced_window_keeps_the_new_session_and_stop_forgets() {
+        let session = |window, prev_window| Session { dimension: "minecraft:overworld".into(), pos: [0, 0, 0], window, prev_window };
+        assert!(!removes_session(&session(None, Some(3)), 3));
+        assert!(removes_session(&session(None, None), 3));
+        assert!(removes_session(&session(Some(4), Some(3)), 4));
+        assert!(!removes_session(&session(Some(4), Some(3)), 3));
+        with_sessions(|s| s.insert(0x5604, session(Some(1), None)));
+        with_client(|ui| ui.scroll = 2);
+        forget_all();
+        client_forget();
+        assert!(with_sessions(|s| s.is_empty()));
+        assert_eq!(with_client(|ui| ui.scroll), 0);
     }
 
     #[test]

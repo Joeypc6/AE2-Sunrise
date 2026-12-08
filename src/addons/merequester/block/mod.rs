@@ -89,6 +89,10 @@ pub(crate) fn parse_config_entries<'a>(
     sanitize_config(cfg)
 }
 
+pub(crate) fn forget_all() {
+    STATES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub(crate) fn snapshot(dimension: &str, pos: Pos) -> Option<RequesterState> {
     let map = STATES.lock().unwrap_or_else(|e| e.into_inner());
     map.get(&(dimension.to_owned(), pos)).map(|e| e.state.clone())

@@ -219,6 +219,8 @@ pub enum ApiError {
     MissingIngredients,
     /// The grid already crafts the key as a job's final output (one request a key a grid, as AE2's machines).
     AlreadyCrafting,
+    /// The grid is still working the request out (AE2's crafting calculation future not done): ask again later.
+    Calculating,
     /// An id, block or item was registered already, by another call with different values.
     AlreadyRegistered(String),
     /// Registration came too late (after the registry was sealed at the first world load) or with bad values.
@@ -234,6 +236,7 @@ impl std::fmt::Display for ApiError {
             Self::NoCpu => write!(f, "no CPU is free and big enough"),
             Self::MissingIngredients => write!(f, "missing ingredients"),
             Self::AlreadyCrafting => write!(f, "already crafting"),
+            Self::Calculating => write!(f, "crafting calculation in progress"),
             Self::AlreadyRegistered(what) => write!(f, "already registered: {what}"),
             Self::Invalid(why) => write!(f, "invalid: {why}"),
         }

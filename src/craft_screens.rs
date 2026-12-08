@@ -147,6 +147,10 @@ pub(crate) struct CraftClient {
 
 static CLIENT: Mutex<Option<CraftClient>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn with<R>(f: impl FnOnce(&mut CraftClient) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(CraftClient::default))
@@ -188,7 +192,7 @@ pub(crate) fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeK
         return;
     }
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), at, 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), at, 16.0);
     } else if let Some(stack) = stack_of(host, key, 1) {
         d.gui_draw_item_with(&stack, at, None);
     }
@@ -1299,7 +1303,7 @@ fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenVi
                 icon(d, &mut bx, by, [48.0, 144.0]);
                 text(d, &mut bx, by, &k.format_amount(cpu.amount, AmountFormat::Slot));
                 if k.key_type() == KeyType::Fluids {
-                    d.fluid(k.id(), [bx, by], 9.6);
+                    crate::screens::draw_fluid(host, d, k.id(), [bx, by], 9.6);
                 } else if let Some(st) = stack_of(host, k, 1) {
                     d.item_stack(&st, [bx, by], 9.6);
                 }
@@ -1394,6 +1398,15 @@ pub(crate) fn client_tick(host: &mut dyn ClientHost) {
 
 // ---- From the server
 
+/// The overlay a `#plan` line and its rows make (the plan replaces Waiting); any other line leaves the overlay as it is.
+fn plan_overlay(head: &str, rows: std::str::Lines<'_>) -> Option<Overlay> {
+    let rest = head.strip_prefix("#plan ")?;
+    let mut w = rest.splitn(4, ' ');
+    let mut p = PlanView { bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0), simulation: w.next() == Some("1"), ..PlanView::default() };
+    p.rows.extend(rows.filter_map(parse_row));
+    Some(Overlay::Plan(p))
+}
+
 fn parse_row(line: &str) -> Option<(AeKey, i64, i64, i64)> {
     let mut f = line.splitn(4, '\t');
     let a = f.next()?.parse().ok()?;
@@ -1446,16 +1459,9 @@ pub(crate) fn from_server(host: &mut dyn ClientHost, channel: &str, data: &[u8])
                 with(|c| c.confirm_cpu = ConfirmCpu { no_cpu, bytes, co, name });
                 return true;
             }
-            let overlay = if let Some(rest) = head.strip_prefix("#plan ") {
-                let mut w = rest.splitn(4, ' ');
-                let mut p = PlanView { bytes: w.next().and_then(|x| x.parse().ok()).unwrap_or(0), simulation: w.next() == Some("1"), ..PlanView::default() };
-                p.rows.extend(lines.filter_map(parse_row));
-                Some(Overlay::Plan(p))
-            } else {
-                return true;
-            };
+            let Some(overlay) = plan_overlay(head, lines) else { return true };
             with(|c| {
-                c.overlay = overlay;
+                c.overlay = Some(overlay);
                 c.plan_kept = None;
             });
             if host.mod_screen() == Some(ERROR_SCREEN) {
@@ -1611,5 +1617,17 @@ mod tests {
         assert_eq!(entry_step(1000, "1.5", 1, 1, i64::from(i32::MAX)), "2.5");
         assert_eq!(entry_step(1000, "1", -1, 1, i64::from(i32::MAX)), "1", "at least a bucket (the minimum rounded up)");
         assert_eq!(entry_step(1000, "2147483", 1000, 1, i64::from(i32::MAX)), "2147483");
+    }
+
+    #[test]
+    fn plan_overlay_replaces_waiting() {
+        let planks = key_to_string(&AeKey::item("minecraft:oak_planks", "", 0, 0));
+        let rows = format!("0\t4\t0\t{planks}\n");
+        let Some(Overlay::Plan(p)) = plan_overlay(&format!("#plan 128 0 8 {planks}"), rows.lines()) else { panic!("not a plan") };
+        assert_eq!(p.bytes, 128);
+        assert!(!p.simulation);
+        assert_eq!(p.rows.len(), 1);
+        assert!(plan_overlay("#cpusel 1 64 0 ", "".lines()).is_none());
+        assert!(plan_overlay("#started 1", "".lines()).is_none());
     }
 }

@@ -287,6 +287,43 @@ pub(crate) fn format_power_rate(ae: f64) -> String {
     format!("{s} {level}AE/t")
 }
 
+/// A lang line with its arguments: `%s`/`%d` in order, `%1$s` by number, `%%` (the game loads `%d` as `%s`).
+fn fill(template: &str, args: &[String]) -> String {
+    let (mut out, mut rest, mut next) = (String::new(), template, 0);
+    while let Some((head, tail)) = rest.split_once('%') {
+        out.push_str(head);
+        if let Some(after) = tail.strip_prefix('%') {
+            out.push('%');
+            rest = after;
+            continue;
+        }
+        let unnumbered = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+        let (number, conversion) = match unnumbered.strip_prefix('$') {
+            Some(c) => (tail[..tail.len() - unnumbered.len()].parse::<usize>().ok(), c),
+            None => (None, tail),
+        };
+        let Some(after) = conversion.strip_prefix(['s', 'd']) else {
+            out.push('%');
+            rest = tail;
+            continue;
+        };
+        let index = match number {
+            Some(n) => n.checked_sub(1),
+            None => {
+                next += 1;
+                Some(next - 1)
+            }
+        };
+        match index.and_then(|i| args.get(i)) {
+            Some(arg) => out.push_str(arg),
+            None => out.push_str(&rest[head.len()..rest.len() - after.len()]),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The overlay button on the left toolbar (AE2's states.png: YesNo icons).
 const BUTTON: [f32; 4] = [-20.0, 8.0, 16.0, 16.0];
 
@@ -314,20 +351,15 @@ pub(crate) fn screen_draw(
         TEXT,
         false,
     );
-    let power = format_power_rate(f64::from(get(0)));
+    let line = |key: &str, fallback: &str, args: &[String]| fill(&tr(host, key, fallback), args);
     d.text(
-        &tr(host, "gui.ae2.SpatialAnchorUsedPower", "Energy Usage: %s").replace("%s", &power),
+        &line("gui.ae2.SpatialAnchorUsedPower", "Energy Usage: %s", &[format_power_rate(f64::from(get(0)))]),
         [o[0] + 13.0, o[1] + 21.0],
         TEXT,
         false,
     );
     d.text(
-        &tr(
-            host,
-            "gui.ae2.SpatialAnchorLoadedChunks",
-            "Chunks loaded: %s",
-        )
-        .replace("%s", &get(1).to_string()),
+        &line("gui.ae2.SpatialAnchorLoadedChunks", "Chunks loaded: %s", &[get(1).to_string()]),
         [o[0] + 13.0, o[1] + 31.0],
         TEXT,
         false,
@@ -342,34 +374,14 @@ pub(crate) fn screen_draw(
         TEXT,
         false,
     );
-    let two = |t: String, a: i32, b: i32| {
-        t.replacen("%d", &a.to_string(), 1)
-            .replacen("%d", &b.to_string(), 1)
-    };
     d.text(
-        &two(
-            tr(
-                host,
-                "gui.ae2.SpatialAnchorAllLoaded",
-                "Loading: %d chunks in %d worlds",
-            ),
-            get(3),
-            get(4),
-        ),
+        &line("gui.ae2.SpatialAnchorAllLoaded", "Loading: %d chunks in %d worlds", &[get(3).to_string(), get(4).to_string()]),
         [o[0] + 13.0, o[1] + 71.0],
         TEXT,
         false,
     );
     d.text(
-        &two(
-            tr(
-                host,
-                "gui.ae2.SpatialAnchorAll",
-                "Spanning: %d chunks in %d worlds",
-            ),
-            get(5),
-            get(6),
-        ),
+        &line("gui.ae2.SpatialAnchorAll", "Spanning: %d chunks in %d worlds", &[get(5).to_string(), get(6).to_string()]),
         [o[0] + 13.0, o[1] + 81.0],
         TEXT,
         false,
@@ -450,6 +462,10 @@ pub(crate) fn update_tag(nbt: &Compound) -> Compound {
 
 /// The anchors the client last drew with their overlay on: their chunks, and the frame (game time) seen.
 static SHOWN: Mutex<Option<HashMap<Pos, (Vec<[i32; 2]>, i64)>>> = Mutex::new(None);
+
+pub(crate) fn client_forget() {
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 pub(crate) fn submit(event: &mut BlockEntitySubmitEvent<'_>) {
     let mut g = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -555,6 +571,17 @@ mod tests {
         assert_eq!(format_power_rate(80.0), "80 AE/t");
         assert_eq!(format_power_rate(1500.0), "1.5 kAE/t");
         assert_eq!(format_power_rate(90.25), "90.25 AE/t");
+    }
+
+    #[test]
+    fn lang_lines_take_their_arguments() {
+        let args = ["7".to_owned(), "2".to_owned()];
+        for template in ["Loading: %s chunks in %s worlds", "Loading: %d chunks in %d worlds", "Loading: %1$s chunks in %2$d worlds"] {
+            assert_eq!(fill(template, &args), "Loading: 7 chunks in 2 worlds");
+        }
+        assert_eq!(fill("%2$s worlds, %1$s chunks", &args), "2 worlds, 7 chunks");
+        assert_eq!(fill("%s%% of %s", &args), "7% of 2");
+        assert_eq!(fill("%s %s %s, 50%", &args), "7 2 %s, 50%");
     }
 
     #[test]

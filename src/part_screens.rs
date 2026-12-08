@@ -46,6 +46,10 @@ pub(crate) struct PartClient {
 
 static CLIENT: Mutex<Option<PartClient>> = Mutex::new(None);
 
+pub(crate) fn client_forget() {
+    *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn with_client<R>(f: impl FnOnce(&mut PartClient) -> R) -> R {
     let mut g = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(PartClient::default))
@@ -238,7 +242,7 @@ fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, stack: 
         return;
     }
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), at, 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), at, 16.0);
         if let Some(l) = label {
             let w = d.text_width(&l);
             d.text(&l, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);

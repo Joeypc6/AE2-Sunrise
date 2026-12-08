@@ -14,6 +14,7 @@ use crate::core::{Actionable, AeKey, KeyCounter, KeyType};
 use crate::crafting::{self, CalculationStrategy, CraftingPlan, Pattern, PatternBook, PatternInput};
 use crate::execution::{CpuNetwork, CraftingCpu};
 use crate::grid::CPU_WATCH;
+use crate::planner::{self, Owner, Poll, Request};
 use crate::storage::{self, Scope};
 use crate::util::*;
 use mod_api::*;
@@ -318,6 +319,10 @@ pub(crate) struct State {
     assembling: HashMap<(&'static str, Pos), Asm>,
     awaiting: Vec<Await>,
     plans: HashMap<u128, PlanReq>,
+    /// Players' calculations in flight: where their terminal was when it began (as PlanReq keeps it).
+    planning: HashMap<u128, (&'static str, Pos)>,
+    /// `/ae2debug plan`'s finished plans, by level and position, kept for its `start`.
+    debug_plans: HashMap<Loc, CraftingPlan>,
     /// Each online grid's patterns (by grid index), scanned once a second.
     patterns: HashMap<(&'static str, usize), PatternList>,
     pattern_gen: u64,
@@ -362,6 +367,21 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 pub(crate) fn forget_all() {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// A screen opened: everything is sent to it again, whatever an earlier screen (or client) was sent.
+pub(crate) fn opened(player: u128) {
+    with_state(|s| s.sent.retain(|(p, _), _| *p != player));
+}
+
+/// `requesters` stays: it is keyed by craft id and notifies on finish.
+pub(crate) fn logged_out(player: u128) {
+    drop_plan(player);
+    opened(player);
+    with_state(|s| {
+        s.status_view.remove(&player);
+        s.prefs.remove(&player);
+    });
 }
 
 /// The CPUs' own storage moves: CraftingServiceStorage doesn't hand those back to them.
@@ -1308,10 +1328,9 @@ pub(crate) fn clears_grid(player: u128) -> bool {
     with_state(|s| s.prefs.get(&player).is_some_and(|p| p.1))
 }
 
-/// The plan's text for the client (`#plan` and the rows), kept for `start`: CraftConfirmMenu.planJob with `strategy`
-/// on the terminal the player has open (or a sub-menu of it: its host).
-pub(crate) fn plan_for(host: &mut dyn ServerHost, player: u128, key: &AeKey, amount: i64, strategy: CalculationStrategy) -> Result<String, String> {
-    let key = key.clone();
+/// CraftConfirmMenu.planJob: the snapshot is taken now on the terminal the player has open (or a sub-menu of it: its
+/// host) and the calculation begins; a running one of this player's is cancelled. `poll_plan` answers it.
+pub(crate) fn begin_plan(host: &mut dyn ServerHost, player: u128, key: &AeKey, amount: i64, strategy: CalculationStrategy) -> Result<(), String> {
     let (pos, block, chest) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
     if chest || !storage::is_terminal(&block) {
         return Err("not a terminal".into());
@@ -1323,12 +1342,33 @@ pub(crate) fn plan_for(host: &mut dyn ServerHost, player: u128, key: &AeKey, amo
         return Err("Network offline".into());
     }
     let book = pattern_book(&*host, &parts);
-    let mut stock = KeyCounter::new();
-    for (k, n) in storage::contents(host, Scope::Grid(pos), None) {
-        stock.add(&k, n);
+    let stock = planning_stock(host, pos);
+    planner::begin(Request { owner: Owner::Player(player), dim, book, stock, output: key.clone(), amount, strategy });
+    with_state(|s| s.planning.insert(player, (dim, pos)));
+    Ok(())
+}
+
+/// CraftConfirmMenu.broadcastChanges' `job.isDone()`: None while calculating (or nothing begun, or cancelled);
+/// Some(Ok(text)) with the `#plan` text, the plan kept for `start`; Some(Err(text)) when the calculation failed.
+pub(crate) fn poll_plan(player: u128) -> Option<Result<String, String>> {
+    let outcome = match planner::poll(&Owner::Player(player)) {
+        Poll::Calculating | Poll::Nothing => return None,
+        Poll::Ready(outcome) => outcome,
+    };
+    let (dim, terminal) = with_state(|s| s.planning.remove(&player))?;
+    match outcome {
+        Err(crafting::CraftError::Cancelled) => None,
+        Err(e) => Some(Err(e.to_string())),
+        Ok(plan) => {
+            let reply = plan_reply(&plan);
+            with_state(|s| s.plans.insert(player, PlanReq { dim, terminal, plan }));
+            Some(Ok(reply))
+        }
     }
-    crafting::limit_calculation(1_000_000, None);
-    let plan = crafting::calculate(&book, &stock, &key, amount, strategy).map_err(|e| e.to_string())?;
+}
+
+/// The plan's text for the client: `#plan` and its rows.
+fn plan_reply(plan: &CraftingPlan) -> String {
     let mut crafts = KeyCounter::new();
     for (p, times) in &plan.pattern_times {
         for o in &p.outputs {
@@ -1350,8 +1390,29 @@ pub(crate) fn plan_for(host: &mut dyn ServerHost, player: u128, key: &AeKey, amo
             break;
         }
     }
-    with_state(|s| s.plans.insert(player, PlanReq { dim, terminal: pos, plan }));
-    Ok(out)
+    out
+}
+
+/// NetworkCraftingSimulationState's source: the grid's listed contents, each amount replaced by a simulated extraction
+/// when `craftingSimulatedExtraction` is on; only > 0 kept.
+fn planning_stock(host: &mut dyn ServerHost, pos: Pos) -> KeyCounter {
+    let simulated = crate::config::config().crafting_simulated_extraction;
+    let listed = if simulated { storage::contents_extractable(host, Scope::Grid(pos), None) } else { storage::contents(host, Scope::Grid(pos), None) };
+    // The storage already answered the simulated extraction in one open, so the amounts are taken as they are.
+    stock_from(listed, simulated, |_, listed| listed)
+}
+
+/// The pure half of `planning_stock`: `extract` answers what a simulated extraction of a key gives (called only when
+/// `simulated`); only amounts > 0 are kept.
+pub(crate) fn stock_from(listed: Vec<(AeKey, i64)>, simulated: bool, mut extract: impl FnMut(&AeKey, i64) -> i64) -> KeyCounter {
+    let mut stock = KeyCounter::new();
+    for (key, listed) in listed {
+        let amount = if simulated { extract(&key, listed) } else { listed };
+        if amount > 0 {
+            stock.add(&key, amount);
+        }
+    }
+    stock
 }
 
 /// The player's plan, if one is made: whether it is a simulation (missing ingredients) and the bytes it needs.
@@ -1410,9 +1471,13 @@ pub(crate) fn start(host: &mut dyn ServerHost, player: u128, chosen: usize) -> R
     r
 }
 
-/// A player's plan dropped (its CraftConfirmMenu closed).
+/// A player's plan dropped (its CraftConfirmMenu closed, or they left): a calculation in flight is cancelled too.
 pub(crate) fn drop_plan(player: u128) {
-    with_state(|s| s.plans.remove(&player));
+    planner::cancel(&Owner::Player(player));
+    with_state(|s| {
+        s.plans.remove(&player);
+        s.planning.remove(&player);
+    });
 }
 
 /// ICraftingSubmitResult's error (CraftingSubmitErrorCode with its details), and the port's own refusals as text.
@@ -1573,14 +1638,29 @@ fn pattern_book(host: &dyn Host, parts: &[(&'static str, usize)]) -> PatternBook
     book
 }
 
-/// The most steps a machine's plan may take on the server thread (a player's has a million).
-const MACHINE_PLAN_STEPS: u64 = 200_000;
+/// A machine's request, answered.
+#[derive(Debug, PartialEq)]
+pub(crate) enum MachinePlan {
+    /// The job's id and how many it makes.
+    Started { id: u128, amount: i64 },
+    /// Its calculation is in flight: ask again on a later tick.
+    Calculating,
+}
+
+/// What a machine's finished plan must be to start: complete, and making something.
+fn machine_plan_check(plan: &CraftingPlan) -> Result<(), String> {
+    if plan.simulation || plan.final_output.amount <= 0 {
+        return Err("Missing ingredients".into());
+    }
+    Ok(())
+}
 
 /// A machine's request (MultiCraftingTracker.handleCrafting with CRAFT_LESS, then submitJob from an automation
 /// source): as much of `amount` of `key` as the network can make, on a CPU chosen as for a player's job but for
-/// automation. The final output goes into the network as a player's does (the machine takes it from there). The job's
-/// id and how many it makes.
-pub(crate) fn request_for_machine(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64) -> Result<(u128, i64), String> {
+/// automation. The first call begins the calculation and answers `Calculating`; asking again with the same position
+/// and key polls it, as MultiCraftingTracker polls its future, and starts the job once it is planned. The final
+/// output goes into the network as a player's does (the machine takes it from there).
+pub(crate) fn request_for_machine(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64) -> Result<MachinePlan, String> {
     use crate::crafting::CraftingService;
     let dim = host.dimension();
     // fixD: the grid over every level it reaches.
@@ -1591,6 +1671,27 @@ pub(crate) fn request_for_machine(host: &mut dyn ServerHost, pos: Pos, key: &AeK
     let grid = parts[0].1;
     if amount <= 0 {
         return Err("nothing to craft".into());
+    }
+    let owner = Owner::Machine { dim, pos, key: key.clone() };
+    match planner::poll(&owner) {
+        Poll::Calculating => return Ok(MachinePlan::Calculating),
+        Poll::Ready(outcome) => {
+            let plan = outcome.map_err(|e| e.to_string())?;
+            machine_plan_check(&plan)?;
+            // Another job may have started on the key while it was calculated.
+            if grid_crafting(dim, grid, key) {
+                return Err("already crafting".into());
+            }
+            let cpus = joint_cpus(dim, &parts);
+            let (id, number) = submit_for_automation(host, &cpus, &plan).map_err(|e| match e {
+                StartError::Other(why) => why,
+                other => other.encode(),
+            })?;
+            // fixF: a cable bus part's node position (y past the world's top) as its cell and side.
+            debug(&format!("machine request at {dim} {}: {} x{} on CPU {number}", pos_text(pos), key_to_string(key), plan.final_output.amount));
+            return Ok(MachinePlan::Started { id, amount: plan.final_output.amount });
+        }
+        Poll::Nothing => {}
     }
     if grid_crafting(dim, grid, key) {
         return Err("already crafting".into());
@@ -1604,25 +1705,101 @@ pub(crate) fn request_for_machine(host: &mut dyn ServerHost, pos: Pos, key: &AeK
     if with_state(|s| pick_cpu(s, &cpus, 0, 0, false)).is_none() {
         return Err("No CPU is free".into());
     }
-    let mut stock = KeyCounter::new();
-    for (k, n) in storage::contents(host, Scope::Grid(pos), None) {
-        stock.add(&k, n);
-    }
-    crafting::limit_calculation(MACHINE_PLAN_STEPS, None);
-    let plan = crafting::calculate(&book, &stock, key, amount.min(i64::from(i32::MAX)), CalculationStrategy::CraftLess).map_err(|e| e.to_string())?;
-    if plan.simulation || plan.final_output.amount <= 0 {
-        return Err("Missing ingredients".into());
-    }
-    let (cd, cpu) = with_state(|s| pick_cpu(s, &cpus, plan.bytes, 0, false)).ok_or("No CPU is free and big enough")?;
-    let mut c = with_state(|s| s.cpus.remove(&(cd, cpu))).ok_or("CPU gone")?;
+    let stock = planning_stock(host, pos);
+    planner::begin(Request { owner, dim, book, stock, output: key.clone(), amount: amount.min(i64::from(i32::MAX)), strategy: CalculationStrategy::CraftLess });
+    Ok(MachinePlan::Calculating)
+}
+
+/// A finished plan submitted as a machine's: the CPU chosen for automation. The job's id and its CPU's number.
+fn submit_for_automation(host: &mut dyn ServerHost, cpus: &[(Loc, usize)], plan: &CraftingPlan) -> Result<(u128, usize), StartError> {
+    let (cd, cpu) = with_state(|s| pick_cpu(s, cpus, plan.bytes, 0, false)).ok_or_else(|| StartError::Other("No CPU is free and big enough".into()))?;
+    let number = cpus.iter().find(|(k, _)| *k == (cd, cpu)).map_or(0, |(_, n)| *n);
+    let mut c = with_state(|s| s.cpus.remove(&(cd, cpu))).ok_or_else(|| StartError::Other("CPU gone".into()))?;
     let busy = with_state(|s| s.assembling.keys().copied().collect());
     let mut net = CpuNet::new(host, cd, cpu, tick_of(cd), joint_patterns(&joint_grids(cd, cpu)), busy);
-    let r = c.cpu.submit(&plan, &mut net, false, None);
+    let r = c.cpu.submit(plan, &mut net, false, None);
     with_state(|s| s.cpus.insert((cd, cpu), c));
-    let id = r.map_err(|e| format!("{e:?}"))?;
-    // fixF: a cable bus part's node position (y past the world's top) as its cell and side.
-    debug(&format!("machine request at {dim} {}: {} x{} on CPU {cd} {cpu:?}", pos_text(pos), key_to_string(key), plan.final_output.amount));
-    Ok((id, plan.final_output.amount))
+    r.map(|id| (id, number)).map_err(StartError::from)
+}
+
+fn counts_text(counts: &KeyCounter) -> String {
+    let mut all: Vec<String> = counts.iter().filter(|(_, n)| *n > 0).map(|(k, n)| format!("{}:{n}", key_to_string(k))).collect();
+    all.sort();
+    all.join(",")
+}
+
+fn owner_text(owner: &Owner) -> String {
+    match owner {
+        Owner::Player(id) => format!("player {id}"),
+        Owner::Machine { pos, key, .. } => format!("machine {} {}", pos_text(*pos), key_to_string(key)),
+        Owner::Debug { pos, .. } => format!("debug {}", pos_text(*pos)),
+    }
+}
+
+/// `/ae2debug plan <x> <y> <z> <key> <amount> [less]` begins a calculation at the grid of that position;
+/// `/ae2debug plan <x> <y> <z>` polls it: `calculating phase=<Waiting|Running> steps=<n>`, `ready amount=<n> bytes=<n>
+/// simulation=<0|1> used=<k>:<n>,… missing=<k>:<n>,…` (the plan is kept as the position's debug plan), `error <text>`
+/// or `none`; `… cancel` answers `cancelled` or `none`; `… start` submits the kept plan as a machine's:
+/// `started <cpu number>` or `error <StartError::encode()>`.
+pub(crate) fn debug_plan(host: &mut dyn ServerHost, _at: [f64; 3], words: &[&str]) -> Vec<String> {
+    let [x, y, z, rest @ ..] = words else { return vec!["usage: plan <x> <y> <z> [<key> <amount> [less] | cancel | start]".to_owned()] };
+    let (Ok(x), Ok(y), Ok(z)) = (x.parse::<i32>(), y.parse::<i32>(), z.parse::<i32>()) else { return vec!["error bad position".to_owned()] };
+    let pos = [x, y, z];
+    let dim = host.dimension();
+    let owner = Owner::Debug { dim, pos };
+    let line = match rest {
+        [] => match planner::poll(&owner) {
+            Poll::Calculating => match planner::progress().into_iter().find(|p| p.owner == owner) {
+                Some(p) => format!("calculating phase={:?} steps={}", p.phase, p.steps),
+                None => "calculating".to_owned(),
+            },
+            Poll::Ready(Ok(plan)) => {
+                let line = format!(
+                    "ready amount={} bytes={} simulation={} used={} missing={}",
+                    plan.final_output.amount,
+                    plan.bytes,
+                    u8::from(plan.simulation),
+                    counts_text(&plan.used_items),
+                    counts_text(&plan.missing_items)
+                );
+                with_state(|s| s.debug_plans.insert((dim, pos), plan));
+                line
+            }
+            Poll::Ready(Err(e)) => format!("error {e}"),
+            Poll::Nothing => "none".to_owned(),
+        },
+        ["cancel"] => if planner::cancel(&owner) { "cancelled" } else { "none" }.to_owned(),
+        ["start"] => {
+            let Some(plan) = with_state(|s| s.debug_plans.remove(&(dim, pos))) else { return vec!["none".to_owned()] };
+            let cpus = joint_cpus(dim, &joint_grids(dim, pos));
+            match submit_for_automation(host, &cpus, &plan) {
+                Ok((_, number)) => format!("started {number}"),
+                Err(e) => {
+                    with_state(|s| s.debug_plans.insert((dim, pos), plan));
+                    format!("error {}", e.encode())
+                }
+            }
+        }
+        [key, amount, mode @ ..] => {
+            let (Some(key), Ok(amount)) = (key_from_string(key), amount.parse::<i64>()) else { return vec!["error bad key or amount".to_owned()] };
+            let parts = joint_grids(dim, pos);
+            if parts.is_empty() {
+                return vec!["error Network offline".to_owned()];
+            }
+            let strategy = if mode.first() == Some(&"less") { CalculationStrategy::CraftLess } else { CalculationStrategy::ReportMissingItems };
+            let book = pattern_book(&*host, &parts);
+            let stock = planning_stock(host, pos);
+            planner::begin(Request { owner, dim, book, stock, output: key, amount, strategy });
+            "calculating".to_owned()
+        }
+        _ => "error usage: plan <x> <y> <z> [<key> <amount> [less] | cancel | start]".to_owned(),
+    };
+    vec![line]
+}
+
+/// `/ae2debug plans`: one line for each calculation in flight.
+pub(crate) fn debug_plans(_host: &mut dyn ServerHost, _at: [f64; 3], _words: &[&str]) -> Vec<String> {
+    planner::progress().iter().map(|p| format!("{} dim={} phase={:?} steps={} ticks={}", owner_text(&p.owner), p.dim, p.phase, p.steps, p.ticks)).collect()
 }
 
 /// Whether a CPU on the grid already crafts `key` as its job's final output.
@@ -1780,7 +1957,25 @@ fn job_stall(dim: &'static str, key: Pos, left: f64, tick: u64) -> u8 {
 pub(crate) fn cpu_name(host: &dyn Host, loc: Loc) -> Option<String> {
     let blocks = with_state(|s| s.cpus.get(&loc).map(|c| c.blocks.clone()))?;
     let level = host.level(loc.0)?;
-    blocks.iter().find_map(|p| host.block_entity(level, *p).and_then(|b| b.name(host)))
+    blocks.iter().find_map(|p| {
+        let be = host.block_entity(level, *p)?;
+        be.name(host).or_else(|| be.data(host).as_ref().and_then(custom_name_in))
+    })
+}
+
+/// The anvil name a placed block's entity keeps in its `components` (Sunrise fills them from the placed item, as
+/// BlockItem.applyComponentsFromItemStack), as plain text.
+fn custom_name_in(nbt: &Compound) -> Option<String> {
+    let Some(Tag::Compound(components)) = nbt.get(&java("components")) else { return None };
+    let name = match components.get(&java("minecraft:custom_name"))? {
+        Tag::String(s) => crate::inscriber::text_of(&s.to_string_lossy()),
+        Tag::Compound(c) => match c.get(&java("text")) {
+            Some(Tag::String(t)) => t.to_string_lossy(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (!name.is_empty()).then_some(name)
 }
 
 /// `#name <number> <name>` for each named CPU of `cpus` (CraftingCPURecord's name).
@@ -2580,5 +2775,130 @@ mod start_error_tests {
             assert_eq!(StartError::decode(&e.encode()), e);
         }
         assert_eq!(StartError::decode("something else"), StartError::Other("something else".into()));
+    }
+}
+
+#[cfg(test)]
+mod planning_tests {
+    use super::*;
+    use crate::core::GenericStack;
+    use crate::crafting::{PatternBook, PatternInput, calculate};
+
+    fn item(id: &str) -> AeKey {
+        AeKey::item(id, "", 0, 0)
+    }
+
+    fn book() -> PatternBook {
+        let mut book = PatternBook::new();
+        book.add(
+            Pattern {
+                definition: AeKey::item("ae2:processing_pattern", "planks", 0, 0),
+                inputs: vec![PatternInput::of(item("minecraft:oak_log"), 1)],
+                outputs: vec![GenericStack { what: item("minecraft:oak_planks"), amount: 4 }],
+            },
+            0,
+        );
+        book
+    }
+
+    fn amounts(stock: &KeyCounter, key: &str) -> i64 {
+        stock.get(&item(key))
+    }
+
+    #[test]
+    fn stock_cached_when_not_simulated() {
+        let listed = vec![(item("minecraft:oak_log"), 4), (item("minecraft:dirt"), 0), (item("minecraft:stone"), 7)];
+        let stock = stock_from(listed, false, |_, _| panic!("no extraction when not simulated"));
+        assert_eq!(amounts(&stock, "minecraft:oak_log"), 4);
+        assert_eq!(amounts(&stock, "minecraft:stone"), 7);
+        assert_eq!(stock.iter().count(), 2);
+    }
+
+    #[test]
+    fn stock_simulated_extraction() {
+        let listed = vec![(item("minecraft:oak_log"), 4), (item("minecraft:dirt"), 10)];
+        let stock = stock_from(listed, true, |key, _| if *key == item("minecraft:oak_log") { 0 } else { 6 });
+        assert_eq!(amounts(&stock, "minecraft:oak_log"), 0);
+        assert_eq!(amounts(&stock, "minecraft:dirt"), 6);
+        assert_eq!(stock.iter().count(), 1);
+    }
+
+    #[test]
+    fn simulated_extraction_changes_the_plan() {
+        let listed = vec![(item("minecraft:oak_log"), 4)];
+        let planks = item("minecraft:oak_planks");
+        let cached = stock_from(listed.clone(), false, |_, _| 0);
+        let plan = calculate(&book(), &cached, &planks, 16, CalculationStrategy::ReportMissingItems).unwrap();
+        assert!(!plan.simulation);
+        assert_eq!(plan.used_items.get(&item("minecraft:oak_log")), 4);
+        let simulated = stock_from(listed, true, |_, _| 0);
+        let plan = calculate(&book(), &simulated, &planks, 16, CalculationStrategy::ReportMissingItems).unwrap();
+        assert!(plan.simulation);
+        assert_eq!(plan.missing_items.get(&item("minecraft:oak_log")), 4);
+    }
+
+    #[test]
+    fn plan_reply_format() {
+        let mut stock = KeyCounter::new();
+        stock.add(&item("minecraft:oak_log"), 5);
+        let plan = calculate(&book(), &stock, &item("minecraft:oak_planks"), 8, CalculationStrategy::ReportMissingItems).unwrap();
+        let (planks, log) = (key_to_string(&item("minecraft:oak_planks")), key_to_string(&item("minecraft:oak_log")));
+        let expected = format!("#plan {} 0 8 {planks}\n2\t0\t0\t{log}\n0\t8\t0\t{planks}\n", plan.bytes);
+        assert_eq!(plan_reply(&plan), expected);
+    }
+
+    #[test]
+    fn machine_outcome() {
+        let mut stock = KeyCounter::new();
+        stock.add(&item("minecraft:oak_log"), 5);
+        let planks = item("minecraft:oak_planks");
+        let mut plan = calculate(&book(), &stock, &planks, 8, CalculationStrategy::ReportMissingItems).unwrap();
+        assert_eq!(machine_plan_check(&plan), Ok(()));
+        let missing = calculate(&book(), &KeyCounter::new(), &planks, 8, CalculationStrategy::ReportMissingItems).unwrap();
+        assert!(missing.simulation);
+        assert_eq!(machine_plan_check(&missing), Err("Missing ingredients".to_owned()));
+        plan.final_output.amount = 0;
+        assert_eq!(machine_plan_check(&plan), Err("Missing ingredients".to_owned()));
+    }
+}
+
+#[cfg(test)]
+mod s6_tests {
+    use super::*;
+
+    #[test]
+    fn reopen_resends_and_logout_forgets_only_that_player() {
+        let (gone, stays) = (0x5601, 0x5602);
+        with_state(|s| {
+            for p in [gone, stays] {
+                s.sent.insert((p, NET_CPU), 7);
+                s.status_view.insert(p, None);
+                s.prefs.insert(p, (true, true));
+                s.planning.insert(p, ("minecraft:overworld", [0, 0, 0]));
+            }
+        });
+        opened(gone);
+        assert!(with_state(|s| !s.sent.contains_key(&(gone, NET_CPU)) && s.sent.contains_key(&(stays, NET_CPU))));
+        with_state(|s| s.sent.insert((gone, NET_CPU), 7));
+        logged_out(gone);
+        assert!(!clears_grid(gone) && clears_grid(stays));
+        assert!(with_state(|s| !s.sent.contains_key(&(gone, NET_CPU)) && !s.status_view.contains_key(&gone) && !s.planning.contains_key(&gone)));
+        assert!(with_state(|s| s.status_view.contains_key(&stays) && s.planning.contains_key(&stays)));
+        logged_out(stays);
+    }
+
+    #[test]
+    fn anvil_name_is_read_from_the_block_entity_components() {
+        let named = |v: Tag| {
+            let mut components = Compound::new();
+            components.insert(java("minecraft:custom_name"), v);
+            let mut nbt = Compound::new();
+            nbt.insert(java("components"), Tag::Compound(components));
+            nbt
+        };
+        assert_eq!(custom_name_in(&named(Tag::String(java("Big Brain")))).as_deref(), Some("Big Brain"));
+        assert_eq!(custom_name_in(&named(Tag::String(java(r#"{"text":"Big Brain"}"#)))).as_deref(), Some("Big Brain"));
+        assert_eq!(custom_name_in(&named(Tag::String(java("")))), None);
+        assert_eq!(custom_name_in(&Compound::new()), None);
     }
 }

@@ -1,7 +1,7 @@
 //! AE2's hand tools beside the cannon and the applicator: the charged staff (ChargedStaffItem), the entropy manipulator
 //! (EntropyManipulatorItem), the meteorite compass (MeteoriteCompassItem, CompassService, MeteoriteCompassBakedModel),
 //! the energy cells as items (EnergyCellBlockItem, the cell's DISMANTLE_ITEM settings) and the name press's tooltip
-//! (NamePressItem); the tools' channel (`ae2:tools`: the applicator's wheel, the compass's needle, the knife's screen).
+//! (NamePressItem); the tools' channel (`ae2:tools`: the applicator's wheel, the compass's needle).
 //! Upstream's `attack_entity`, `incoming_damage`, `use_item_on`, `compass_tick` and `charged_cell`
 //! (`../ae2-horizon/mixins/ae2/me.rs`).
 //!
@@ -888,7 +888,7 @@ fn take_inbox(player: u128) -> Vec<Vec<u8>> {
     mine
 }
 
-/// The player's tick: their messages (the wheel, the knife), the compass, the knife's checks.
+/// The player's tick: their messages (the wheel), the compass, the knife's checks.
 pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128, tick: u64) {
     for msg in take_inbox(player) {
         let text = String::from_utf8_lossy(&msg).to_string();
@@ -898,8 +898,6 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128, tick: u64) {
         }
         if let Some(rest) = text.strip_prefix("wheel ") {
             crate::applicator::wheel(host, player, rest.trim() == "1");
-        } else if text.starts_with('k') {
-            crate::knife::message(host, player, &text);
         }
     }
     crate::knife::tick(host, player);
@@ -965,26 +963,9 @@ pub(crate) fn from_server(_host: &mut dyn ClientHost, channel: &str, data: &[u8]
     true
 }
 
-/// Messages for the server from the client's hooks (sent at the next client tick; screen hooks have no mutable host).
-static OUTBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-pub(crate) fn queue(msg: String) {
-    let mut g = OUTBOX.lock().unwrap_or_else(|e| e.into_inner());
-    if g.len() < 32 {
-        g.push(msg);
-    }
-}
-
 /// A message to the server now (a hook with a mutable host).
 pub(crate) fn send(host: &mut dyn ClientHost, msg: &str) {
     let _ = send_to_server(host, NET_TOOLS, msg.as_bytes());
-}
-
-pub(crate) fn client_tick(host: &mut dyn ClientHost) {
-    let out = std::mem::take(&mut *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()));
-    for m in out {
-        send(host, &m);
-    }
 }
 
 // ---- Registration

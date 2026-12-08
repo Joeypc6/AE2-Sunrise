@@ -13,6 +13,7 @@ use crate::cells::*;
 use crate::core::{AeKey, AmountFormat, KeyType};
 use crate::storage::*;
 use crate::util::*;
+use mod_api::client::hud_layout::PoseOp;
 use mod_api::*;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -141,7 +142,7 @@ pub(crate) fn server_thread_here() {
     *SERVER_THREAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id());
 }
 
-fn on_server_thread() -> bool {
+pub(crate) fn on_server_thread() -> bool {
     *SERVER_THREAD.lock().unwrap_or_else(|e| e.into_inner()) == Some(std::thread::current().id())
 }
 
@@ -157,6 +158,23 @@ fn term_rows(c: &Client, bottom: f32) -> usize {
     let margin = crate::config::config().terminal_margin as f32;
     let fit = ((c.gui[1].max(240.0) - 17.0 - bottom - 2.0 * margin) / 18.0).floor().max(3.0) as usize;
     (fit * (usize::from(c.style) + 1) / 4).clamp(3, 18)
+}
+
+/// The rows a layout shows; the server's is the 240 px default, never the host client's window.
+fn layout_rows(server: bool, bottom: f32) -> usize {
+    if server {
+        return term_rows(&Client::default(), bottom);
+    }
+    with_client(|c| {
+        c.rows = term_rows(c, bottom);
+        c.rows
+    })
+}
+
+/// The window's size is not the server's state: it stays.
+pub(crate) fn client_forget() {
+    with_client(|c| *c = Client { gui: c.gui, ..Client::default() });
+    *RETURNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The view cell slots, in the panel beside the terminal (base_terminal.json `viewCells`, right -2).
@@ -195,10 +213,7 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
                 })
             };
             if term {
-                let rows = with_client(|c| {
-                    c.rows = term_rows(c, 97.0);
-                    c.rows
-                });
+                let rows = layout_rows(on_server_thread(), 97.0);
                 let h = 17.0 + 18.0 * rows as f32 + 97.0;
                 Some(base(195.0, h, vec![None], h - 82.0))
             } else {
@@ -207,30 +222,21 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
             }
         }
         "ae2:terminal" => {
-            let rows = with_client(|c| {
-                c.rows = term_rows(c, 97.0);
-                c.rows
-            });
+            let rows = layout_rows(on_server_thread(), 97.0);
             let h = 17.0 + 18.0 * rows as f32 + 97.0;
             Some(base(195.0, h, std::iter::once(Some(HIDDEN_SLOT)).chain(view_cells(195.0)).collect(), h - 82.0))
         }
         "ae2:pattern_encoding_terminal" => {
             // pattern_encoding_terminal.json over pattern.png: the rows, then 178 pixels: the blank pattern at 147, 17
             // below the rows' foot, the encoded one at 147, 60 below it, the inventory 96 below it.
-            let rows = with_client(|c| {
-                c.rows = term_rows(c, 178.0);
-                c.rows
-            });
+            let rows = layout_rows(on_server_thread(), 178.0);
             let foot = 17.0 + 18.0 * rows as f32;
             let mut slots = vec![Some(HIDDEN_SLOT), Some([147.0, foot + 17.0]), Some([147.0, foot + 60.0])];
             slots.extend(view_cells(195.0));
             Some(base(195.0, foot + 178.0, slots, foot + 96.0))
         }
         "ae2:crafting_terminal" => {
-            let rows = with_client(|c| {
-                c.rows = term_rows(c, 170.0);
-                c.rows
-            });
+            let rows = layout_rows(on_server_thread(), 170.0);
             let h = 17.0 + 18.0 * rows as f32 + 170.0;
             // crafting_terminal.json: the grid from 37 at 154 above the foot, the result (no slot) at 131, 136 above.
             let mut slots = vec![Some(HIDDEN_SLOT)];
@@ -536,7 +542,7 @@ fn draw_terminal(host: &dyn ClientHost, block: &str, d: &mut dyn DrawContext, o:
         // AE2's small amounts (StackSizeRenderer at half size).
         if crate::api::keys::draw(host, d, &e.key, at) {
         } else if e.key.key_type() == KeyType::Fluids {
-            d.fluid(e.key.id(), at, 16.0);
+            draw_fluid(host, d, e.key.id(), at, 16.0);
         } else if let Some(stack) = &e.stack {
             d.gui_draw_item_with(stack, at, None);
         }
@@ -696,6 +702,15 @@ fn search_matches(query: &str, name: &str, id: &str, tips: Option<&str>, tagged:
             }
         })
     })
+}
+
+/// A fluid's textured sprite (its still sprite, tinted, as the world and recipe viewers draw it) in a `size` square at `at`.
+pub(crate) fn draw_fluid(host: &dyn ClientHost, d: &mut dyn DrawContext, id: &str, at: [f32; 2], size: f32) {
+    let Some(key) = host.fluid_key(id) else { return };
+    let stack = FluidStack::new(key, 1);
+    let scale = size / 16.0;
+    let ops = [PoseOp::Translate(at[0], at[1]), PoseOp::Scale(scale, scale)];
+    let _ = d.draw_gui(&mut |canvas: &mut dyn GuiCanvas| canvas.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.fluid(&stack, [0.0, 0.0, 16.0, 16.0])));
 }
 
 /// An item's or fluid's name as the lang has it.
@@ -1240,6 +1255,22 @@ mod tests {
     fn hit(query: &str, name: &str, id: &str, tips: Option<&str>) -> bool {
         let tagged = |t: &str| t == "ingot" && id == "minecraft:iron_ingot";
         search_matches(&query.to_lowercase(), name, id, tips, &tagged)
+    }
+
+    #[test]
+    fn server_layouts_ignore_the_client_and_disconnect_forgets_it() {
+        with_client(|c| {
+            c.gui = [1920.0, 1080.0];
+            c.style = 3;
+            c.search = "iron".into();
+            c.chest_term = true;
+        });
+        returning();
+        assert_eq!(layout_rows(true, 97.0), term_rows(&Client::default(), 97.0));
+        assert!(layout_rows(false, 97.0) > layout_rows(true, 97.0));
+        client_forget();
+        assert!(!chest_term_open() && !take_returning());
+        assert!(with_client(|c| c.search.is_empty() && c.gui == [1920.0, 1080.0]));
     }
 
     #[test]

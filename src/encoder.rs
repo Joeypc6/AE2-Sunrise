@@ -318,6 +318,10 @@ pub(crate) fn view(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str
 /// The amount dialog's values waiting for the encoder's tick: (player, cell, amount) by encoder.
 static AMOUNTS: Mutex<Vec<(u128, Pos, usize, i64)>> = Mutex::new(Vec::new());
 
+pub(crate) fn logged_out(player: u128) {
+    AMOUNTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _, _, _)| *p != player);
+}
+
 /// `encamt <cell> <amount>` from the amount dialog (SET_FILTER on a processing slot): kept for the encoder's tick.
 pub(crate) fn amount_message(host: &dyn Host, player: u128, cell: Option<usize>, amount: Option<i64>) {
     let (Some(cell), Some(amount)) = (cell, amount) else { return };
@@ -744,6 +748,10 @@ struct View {
 }
 
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
+
+pub(crate) fn client_forget() {
+    *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 fn with<R>(f: impl FnOnce(&mut View) -> R) -> R {
     let mut g = VIEW.lock().unwrap_or_else(|e| e.into_inner());

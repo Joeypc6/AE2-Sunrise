@@ -285,7 +285,7 @@ impl MenuPart for Menus {
             let (stack, mut may, mut max) = (event.stack, event.may_place, event.max_stack);
             let mut hidden = false;
             let player = event.context.player;
-            let ok = crate::bus::slot_rules(host, event.context.pos, event.slot, |menu, slot| {
+            let ok = crate::bus::slot_rules(host, player, event.context.pos, event.slot, |menu, slot| {
                 hidden = hidden_slot(menu, slot, player);
                 crate::storage::slot_rules(menu, slot, stack, &mut may, &mut max);
                 crate::parts::slot_rules(menu, slot, stack, &mut may, &mut max);
@@ -565,8 +565,8 @@ impl BlockPart for Device {
     }
 
     /// [blocks] A cell with a cable anchor on a side climbs as a ladder (CableBusBlock.isLadder).
-    fn is_ladder(&self, _context: &dyn LoopContext, event: &mut IsLadderEvent) {
-        if crate::misc_blocks::is_ladder([event.pos.x, event.pos.y, event.pos.z]) {
+    fn is_ladder(&self, context: &dyn LoopContext, event: &mut IsLadderEvent) {
+        if crate::misc_blocks::is_ladder(context.side() == LoopSide::Client, [event.pos.x, event.pos.y, event.pos.z]) {
             event.ladder = true;
         }
     }
@@ -1184,7 +1184,8 @@ fn screen_click(host: &dyn ClientHost, opened: &str, data: &[i32], at: [f32; 2],
 fn hidden_slot(menu: &str, slot: usize, player: Option<u128>) -> bool {
     match (menu, slot) {
         ("ae2:level_emitter" | "ae2:energy_level_emitter", 0) | ("ae2:crafting_terminal", 10) => true,
-        ("ae2:chest", 0) => player.is_some_and(crate::storage::chest_term_open),
+        ("ae2:chest", 0) if crate::screens::on_server_thread() => player.is_some_and(crate::storage::chest_term_open),
+        ("ae2:chest", 0) => crate::screens::chest_term_open(),
         _ => false,
     }
 }
