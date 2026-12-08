@@ -45,6 +45,11 @@ pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
     crate::part_screens::client_ghost(cell)
 }
 
+/// The open part screen's menu data slots as last drawn (a storage or I/O bus's nine, an emitter's five). Client side.
+pub fn client_screen_data() -> Vec<i32> {
+    crate::craft_screens::screen_data()
+}
+
 /// Asks the server to open the priority screen for the open host's screen (the priority tab). Client side.
 pub fn open_priority() {
     crate::craft_screens::send("subopen priority".to_owned());
