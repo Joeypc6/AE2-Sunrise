@@ -126,7 +126,7 @@ impl MeStorage for Cell {
             Cell::External(e) => e.is_preferred_for(what),
             Cell::Formation(f) => f.is_preferred_for(what),
             Cell::Net(n) => n.is_preferred_for(what),
-            Cell::Addon(_) => false,
+            Cell::Addon(c) => c.is_preferred_for(what),
         }
     }
     fn as_any(&mut self) -> &mut dyn std::any::Any {
@@ -2193,6 +2193,69 @@ mod fixf_tests {
         w.flush();
         assert_eq!((w.on_disk(&planks()), w.on_disk(&log())), (8, 0));
         assert_eq!(w.stored(A, &planks()), 8);
+    }
+}
+
+#[cfg(test)]
+mod addon_cell_tests {
+    use super::*;
+    use crate::api::hosts::{CellInventory, CellStatus};
+
+    struct Plain;
+    impl CellInventory for Plain {
+        fn insert(&mut self, _: &AeKey, _: i64, _: Actionable) -> i64 {
+            0
+        }
+        fn extract(&mut self, _: &AeKey, _: i64, _: Actionable) -> i64 {
+            0
+        }
+        fn list(&self) -> Vec<(AeKey, i64)> {
+            Vec::new()
+        }
+        fn status(&self) -> CellStatus {
+            CellStatus::Empty
+        }
+        fn idle_drain(&self) -> f64 {
+            0.0
+        }
+        fn persist(&mut self, _: &mut ItemStack) -> bool {
+            false
+        }
+    }
+
+    struct OnlyWater;
+    impl CellInventory for OnlyWater {
+        fn is_preferred_for(&self, key: &AeKey) -> bool {
+            key.id() == "minecraft:water"
+        }
+        fn insert(&mut self, _: &AeKey, _: i64, _: Actionable) -> i64 {
+            0
+        }
+        fn extract(&mut self, _: &AeKey, _: i64, _: Actionable) -> i64 {
+            0
+        }
+        fn list(&self) -> Vec<(AeKey, i64)> {
+            Vec::new()
+        }
+        fn status(&self) -> CellStatus {
+            CellStatus::NotEmpty
+        }
+        fn idle_drain(&self) -> f64 {
+            8.0
+        }
+        fn persist(&mut self, _: &mut ItemStack) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_addon_cell_is_preferred_only_as_it_says() {
+        let water = AeKey::fluid("minecraft:water", "");
+        let stone = AeKey::item("minecraft:cobblestone", "", 0, 0);
+        assert!(!Cell::Addon(Box::new(Plain)).is_preferred_for(&water));
+        let infinity = Cell::Addon(Box::new(OnlyWater));
+        assert!(infinity.is_preferred_for(&water));
+        assert!(!infinity.is_preferred_for(&stone));
     }
 }
 
