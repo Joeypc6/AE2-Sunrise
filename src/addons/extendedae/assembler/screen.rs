@@ -22,6 +22,10 @@ const SLOT_BACKGROUND: [f32; 4] = [192.0, 192.0, 18.0, 18.0];
 
 static PAGE: AtomicUsize = AtomicUsize::new(0);
 
+pub(super) fn client_forget() {
+    PAGE.store(0, Ordering::Relaxed);
+}
+
 fn turned(page: usize, forward: bool) -> usize {
     (page + if forward { 1 } else { THREADS - 1 }) % THREADS
 }
@@ -160,6 +164,13 @@ pub(super) fn menu_screen(_host: &dyn ClientHost, _open: MenuScreenOpen<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_forget_returns_to_the_first_job() {
+        PAGE.store(5, Ordering::Relaxed);
+        client_forget();
+        assert_eq!(PAGE.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn pages_wrap_over_the_eight_jobs() {
