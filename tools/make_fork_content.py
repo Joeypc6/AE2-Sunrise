@@ -168,6 +168,36 @@ ENERGY_BLOCKS = {
 ENERGY_TEMPLATE = "minecraft:iron_block"
 
 
+# Crafting CPU blocks: moved off minecraft:barrel (unused facing/open) onto minecraft:beacon; monitor keeps facing.
+CRAFTING_BLOCKS = (
+    "crafting_unit", "crafting_accelerator", "crafting_monitor",
+    "1k_crafting_storage", "4k_crafting_storage", "16k_crafting_storage", "64k_crafting_storage", "256k_crafting_storage",
+)
+FACING_VALUES = ["north", "south", "west", "east", "up", "down"]
+
+
+def apply_block_state_cuts(name, decl):
+    """Steps 1-2 of BLOCK-STATES.md: legacy hz_* twins and crafting blocks onto single-state beacon template."""
+    if name.startswith(("hz_fcb", "hz_fcl")):
+        decl["template"] = "minecraft:beacon"
+        decl.setdefault("properties", {}).setdefault("light", 0)
+    elif name.startswith("hz_fcable_"):
+        decl["template"] = "minecraft:beacon"
+        decl.setdefault("properties", {}).setdefault("light", 0)
+        decl.pop("state_properties", None)
+        decl.pop("default_state", None)
+    elif name in CRAFTING_BLOCKS and decl.get("template") == "minecraft:barrel":
+        decl["template"] = "minecraft:beacon"
+        decl.setdefault("properties", {})["light"] = 0
+        if isinstance(decl.get("components"), dict):
+            decl["components"].pop("!minecraft:cooking_fuel", None)
+            if not decl["components"]:
+                decl.pop("components", None)
+        if name == "crafting_monitor":
+            decl.setdefault("state_properties", {})["facing"] = {"type": "enum", "values": list(FACING_VALUES)}
+            decl.setdefault("default_state", {})["facing"] = "north"
+
+
 def energy_block(name, decl):
     """`name`'s declaration and blockstate as Java's (the content's are barrel-templated, with `stage`)."""
     sounds, fullness = ENERGY_BLOCKS[name]
@@ -272,6 +302,7 @@ def main(source):
             # converted (bus.rs `migrate`): no shapes of their own (they stand for a tick at most), no item.
             if name.startswith(("hz_fcb", "hz_fcl")):
                 decl.pop("shapes", None)
+            apply_block_state_cuts(name, decl)
             # W2: paint's light is its state, as PaintSplotchesBlock.LIGHT_LEVEL (0, 12 for one lumen splotch, 15 for
             # two or more), not the `hz_paint_lit*` twins (converted by bus.rs `migrate`).
             if name == "paint":

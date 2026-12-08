@@ -1,5 +1,5 @@
 {
-  "template": "minecraft:skeleton_skull",
+  "template": "minecraft:beacon",
   "item": false,
   "properties": {
     "hardness": 2.2,
