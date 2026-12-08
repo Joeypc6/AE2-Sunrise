@@ -2970,6 +2970,89 @@ mod w1_tests {
             assert_eq!(b["item"], false, "{c}");
         }
     }
+
+    #[test]
+    fn block_state_cuts_steps_1_and_2_are_valid_and_keep_migration() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/ae2/sunrise/block");
+        let template_props = |t: &str| -> &'static [(&'static str, usize)] {
+            match t {
+                "minecraft:barrel" => &[("facing", 6), ("open", 2)],
+                "minecraft:skeleton_skull" => &[("rotation", 16), ("powered", 2)],
+                "minecraft:shulker_box" => &[("facing", 6)],
+                "minecraft:chorus_plant" => &[("north", 2), ("south", 2), ("east", 2), ("west", 2), ("up", 2), ("down", 2)],
+                "minecraft:cobblestone_wall" => &[("north", 3), ("south", 3), ("east", 3), ("west", 3), ("up", 2), ("waterlogged", 2)],
+                "minecraft:quartz_stairs" | "minecraft:stone_stairs" => &[("facing", 4), ("half", 2), ("shape", 5), ("waterlogged", 2)],
+                "minecraft:smooth_quartz_slab" | "minecraft:stone_slab" => &[("type", 3), ("waterlogged", 2)],
+                "minecraft:quartz_pillar" => &[("axis", 3)],
+                "minecraft:amethyst_cluster" | "minecraft:large_amethyst_bud" | "minecraft:medium_amethyst_bud" | "minecraft:small_amethyst_bud" => &[("facing", 6), ("waterlogged", 2)],
+                "minecraft:end_rod" => &[("facing", 6)],
+                "minecraft:beacon" | "minecraft:iron_block" | "minecraft:glass" | "minecraft:quartz_block" | "minecraft:amethyst_block" | "minecraft:budding_amethyst" => &[],
+                other => panic!("unrecognized template {other}"),
+            }
+        };
+        let crafting = [
+            "crafting_unit", "crafting_accelerator", "crafting_monitor",
+            "1k_crafting_storage", "4k_crafting_storage", "16k_crafting_storage", "64k_crafting_storage", "256k_crafting_storage",
+        ];
+        let mut total_blocks = 0usize;
+        let mut total_states = 0usize;
+        let mut legacy_count = 0usize;
+        let mut legacy_states = 0usize;
+        let mut crafting_states = 0usize;
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let v: mod_api::serde_json::Value = mod_api::serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let tmpl = v["template"].as_str().unwrap_or_else(|| panic!("{name}: missing template"));
+            let mut props: std::collections::BTreeMap<String, usize> = template_props(tmpl).iter().map(|(k, n)| ((*k).to_owned(), *n)).collect();
+            if let Some(sp) = v.get("state_properties").and_then(|x| x.as_object()) {
+                for (k, spec) in sp {
+                    let n = match spec["type"].as_str().unwrap() {
+                        "boolean" => 2,
+                        "enum" => spec["values"].as_array().unwrap().len(),
+                        "int" => (spec["max"].as_i64().unwrap() - spec["min"].as_i64().unwrap() + 1) as usize,
+                        other => panic!("{name}.{k}: unknown type {other}"),
+                    };
+                    props.insert(k.clone(), n);
+                }
+            }
+            if let Some(ds) = v.get("default_state").and_then(|x| x.as_object()) {
+                for k in ds.keys() {
+                    assert!(props.contains_key(k), "{name}: default_state key {k} not declared");
+                }
+            }
+            let states: usize = props.values().product();
+            total_blocks += 1;
+            total_states += states;
+            if name.starts_with("hz_fcb") || name.starts_with("hz_fcl") || name.starts_with("hz_fcable_") {
+                assert_eq!(tmpl, "minecraft:beacon", "{name}: expected single-state beacon template");
+                assert_eq!(states, 1, "{name}: legacy twin must have 1 state");
+                assert!(v["properties"]["light"].is_i64(), "{name}: explicit light required on beacon template");
+                assert!(legacy_of(&format!("ae2:{name}")).is_some(), "{name}: still recognized for migration");
+                legacy_count += 1;
+                legacy_states += states;
+            }
+            if crafting.contains(&name.as_str()) {
+                assert_eq!(tmpl, "minecraft:beacon", "{name}: should be off barrel template");
+                assert_eq!(v["properties"]["light"].as_i64(), Some(0), "{name}: beacon light must be cleared");
+                assert!(!props.contains_key("open"), "{name}: must not keep barrel open property");
+                assert_eq!(props.contains_key("facing"), name == "crafting_monitor", "{name}: facing mismatch");
+                crafting_states += states;
+            }
+        }
+        assert_eq!(total_blocks, 1142);
+        assert_eq!(legacy_count, 917);
+        assert_eq!(legacy_states, 917);
+        assert_eq!(crafting_states, 7_808);
+        assert_eq!(total_states, 40_084);
+        // Saved legacy fcable states with stripped x_* properties still migrate to the real cable bus.
+        let (to, out) = migrate_target(&legacy_of("ae2:hz_fcable_fluix_smart_cable").unwrap(), "ae2:hz_fcable_fluix_smart_cable[x_north=true,x_lights=4]", &Compound::new());
+        assert_eq!(to, "ae2:cable_bus[light_level=0,waterlogged=false]");
+        assert_eq!(read_cell(&out), cell_of("ae2:fluix_smart_cable", &[], &[]));
+    }
 }
 
 #[cfg(test)]
