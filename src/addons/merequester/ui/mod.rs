@@ -32,75 +32,56 @@ const TEXT_COLOR: u32 = 0xFF40_4040;
 const TEXT_WHITE: u32 = 0xFFFF_FFFF;
 const TEXT_MUTED: u32 = 0xFFA0_A0A0;
 
-const BTN_STRIDE: i32 = 1000;
-const BTN_TOGGLE_BASE: i32 = 1000;
-const BTN_KEY_SET_BASE: i32 = 2000;
-const BTN_KEY_CLEAR_BASE: i32 = 3000;
-const BTN_AMOUNT_STEP_BASE: i32 = 4000;
-const BTN_BATCH_STEP_BASE: i32 = 5000;
-const BTN_SUBMIT_BASE: i32 = 6000;
+// Minecraft's ServerboundContainerButtonClickPacket encodes buttonId as a signed byte (i8),
+// so menu_button ids MUST stay in 0..=127. We use 0..=63 for SetKey (which needs event.carried)
+// and 64..=127 for ClearKey; Toggle and Submit travel over the NET_UI custom payload.
+const BTN_SLOT_LIMIT: usize = 64;
+const BTN_KEY_SET_BASE: i32 = 0;
+const BTN_KEY_CLEAR_BASE: i32 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonAction {
-    Toggle(usize),
     SetKey(usize),
     ClearKey(usize),
-    StepAmount { slot: usize, delta: i64 },
-    StepBatch { slot: usize, delta: i64 },
-    Submit(usize),
 }
 
 pub(crate) fn encode_button(action: ButtonAction) -> Option<i32> {
-    let max_slot = (BTN_STRIDE as usize / 2) - 1;
     match action {
-        ButtonAction::Toggle(s) if s <= max_slot => Some(BTN_TOGGLE_BASE + s as i32),
-        ButtonAction::SetKey(s) if s <= max_slot => Some(BTN_KEY_SET_BASE + s as i32),
-        ButtonAction::ClearKey(s) if s <= max_slot => Some(BTN_KEY_CLEAR_BASE + s as i32),
-        ButtonAction::StepAmount { slot, delta } if slot <= max_slot => {
-            let offset = if delta >= 0 { 0 } else { BTN_STRIDE / 2 };
-            Some(BTN_AMOUNT_STEP_BASE + offset + slot as i32)
-        }
-        ButtonAction::StepBatch { slot, delta } if slot <= max_slot => {
-            let offset = if delta >= 0 { 0 } else { BTN_STRIDE / 2 };
-            Some(BTN_BATCH_STEP_BASE + offset + slot as i32)
-        }
-        ButtonAction::Submit(s) if s <= max_slot => Some(BTN_SUBMIT_BASE + s as i32),
+        ButtonAction::SetKey(s) if s < BTN_SLOT_LIMIT => Some(BTN_KEY_SET_BASE + s as i32),
+        ButtonAction::ClearKey(s) if s < BTN_SLOT_LIMIT => Some(BTN_KEY_CLEAR_BASE + s as i32),
         _ => None,
     }
 }
 
 pub(crate) fn decode_button(id: i32) -> Option<ButtonAction> {
-    if id < BTN_TOGGLE_BASE {
+    if !(0..128).contains(&id) {
         return None;
     }
-    let group = (id / BTN_STRIDE) * BTN_STRIDE;
-    let rem = id - group;
-    let half = BTN_STRIDE / 2;
-    match group {
-        BTN_TOGGLE_BASE if rem < half => Some(ButtonAction::Toggle(rem as usize)),
-        BTN_KEY_SET_BASE if rem < half => Some(ButtonAction::SetKey(rem as usize)),
-        BTN_KEY_CLEAR_BASE if rem < half => Some(ButtonAction::ClearKey(rem as usize)),
-        BTN_AMOUNT_STEP_BASE => {
-            if rem < half {
-                Some(ButtonAction::StepAmount { slot: rem as usize, delta: 1 })
-            } else {
-                Some(ButtonAction::StepAmount { slot: (rem - half) as usize, delta: -1 })
-            }
-        }
-        BTN_BATCH_STEP_BASE => {
-            if rem < half {
-                Some(ButtonAction::StepBatch { slot: rem as usize, delta: 1 })
-            } else {
-                Some(ButtonAction::StepBatch { slot: (rem - half) as usize, delta: -1 })
-            }
-        }
-        BTN_SUBMIT_BASE if rem < half => Some(ButtonAction::Submit(rem as usize)),
-        _ => None,
+    if id < BTN_KEY_CLEAR_BASE {
+        Some(ButtonAction::SetKey(id as usize))
+    } else {
+        Some(ButtonAction::ClearKey((id - BTN_KEY_CLEAR_BASE) as usize))
     }
 }
 
 pub(crate) fn can_edit_slot(state: &RequesterState, index: usize) -> bool {
     state.slots.get(index).is_some_and(|slot| !slot.status.locks_request())
+}
+
+pub(crate) fn encode_toggle(slot: usize) -> String {
+    format!("toggle {slot}")
+}
+
+pub(crate) fn decode_toggle(msg: &str) -> Option<usize> {
+    let mut parts = msg.split_whitespace();
+    if parts.next()? != "toggle" {
+        return None;
+    }
+    let slot = parts.next()?.parse::<usize>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(slot)
 }
 
 pub(crate) fn encode_submit(slot: usize, amount: i64, batch: i64) -> String {
@@ -261,40 +242,12 @@ fn apply_button(host: &mut dyn ServerHost, player: u128, id: i32, carried: Optio
     };
     let carried_key = carried.filter(|s| s.count() > 0).map(|s| key_of_stack(&*host, s));
     let changed = block::mutate_state(&sess.dimension, sess.pos, |state| match action {
-        ButtonAction::Toggle(idx) => {
-            if can_edit_slot(state, idx) {
-                let next = !state.slots[idx].enabled;
-                state.set_slot_enabled(idx, next);
-            }
-        }
         ButtonAction::SetKey(idx) => {
             apply_slot_key(state, idx, carried_key.clone());
         }
         ButtonAction::ClearKey(idx) => {
             if can_edit_slot(state, idx) {
                 state.reset_slot(idx);
-            }
-        }
-        ButtonAction::StepAmount { slot, delta } => {
-            if can_edit_slot(state, slot) {
-                let unit = state.slots[slot].key.as_ref().map_or(1, |k| k.key_type().amount_per_unit());
-                let next = state.slots[slot].amount.saturating_add(delta.saturating_mul(unit)).max(0);
-                state.set_slot_amount(slot, next);
-            }
-        }
-        ButtonAction::StepBatch { slot, delta } => {
-            if can_edit_slot(state, slot) {
-                let unit = state.slots[slot].key.as_ref().map_or(1, |k| k.key_type().amount_per_unit());
-                let next = state.slots[slot].batch.saturating_add(delta.saturating_mul(unit)).max(1);
-                state.set_slot_batch(slot, next);
-            }
-        }
-        ButtonAction::Submit(slot) => {
-            if can_edit_slot(state, slot) {
-                let amount = state.slots[slot].amount;
-                let batch = state.slots[slot].batch.max(1);
-                state.set_slot_amount(slot, amount);
-                state.set_slot_batch(slot, batch);
             }
         }
     });
@@ -307,18 +260,26 @@ fn handle_client_payload(host: &mut dyn ServerHost, player: u128, data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
-    let Some((slot, amount, batch)) = decode_submit(text) else {
-        return;
-    };
     let Some(sess) = with_sessions(|s| s.get(&player).cloned()) else {
         return;
     };
-    let changed = block::mutate_state(&sess.dimension, sess.pos, |state| {
-        if can_edit_slot(state, slot) {
-            state.set_slot_amount(slot, amount);
-            state.set_slot_batch(slot, batch);
-        }
-    });
+    let changed = if let Some((slot, amount, batch)) = decode_submit(text) {
+        block::mutate_state(&sess.dimension, sess.pos, |state| {
+            if can_edit_slot(state, slot) {
+                state.set_slot_amount(slot, amount);
+                state.set_slot_batch(slot, batch);
+            }
+        })
+    } else if let Some(slot) = decode_toggle(text) {
+        block::mutate_state(&sess.dimension, sess.pos, |state| {
+            if can_edit_slot(state, slot) {
+                let next = !state.slots[slot].enabled;
+                state.set_slot_enabled(slot, next);
+            }
+        })
+    } else {
+        false
+    };
     if changed {
         sync_viewers(host, &sess.dimension, sess.pos);
     }
@@ -457,7 +418,7 @@ impl ClientUi {
                 self.focus = None;
                 (false, None)
             }
-            "key.keyboard.backspace" => {
+            "key.keyboard.backspace" | "key.keyboard.delete" | "backspace" | "Backspace" | "delete" | "Delete" => {
                 let buf = match field {
                     FocusField::Amount => self.draft_amount.entry(idx).or_default(),
                     FocusField::Batch => self.draft_batch.entry(idx).or_default(),
@@ -663,7 +624,8 @@ fn click_screen(_host: &dyn ClientHost, at: [f32; 2], right: bool) -> Option<i32
             if locked {
                 return Some(CLIENT_ONLY);
             }
-            return encode_button(ButtonAction::Toggle(idx));
+            with_client(|ui| ui.pending_submits.push(encode_toggle(idx)));
+            return Some(CLIENT_ONLY);
         }
 
         if inside(at, row_rect(row, SLOT_RECT)) {
@@ -808,24 +770,24 @@ mod tests {
     #[test]
     fn button_encoding_round_trip() {
         let cases = [
-            ButtonAction::Toggle(0),
-            ButtonAction::Toggle(63),
+            ButtonAction::SetKey(0),
             ButtonAction::SetKey(4),
+            ButtonAction::SetKey(63),
+            ButtonAction::ClearKey(0),
             ButtonAction::ClearKey(12),
-            ButtonAction::StepAmount { slot: 3, delta: 1 },
-            ButtonAction::StepAmount { slot: 3, delta: -1 },
-            ButtonAction::StepBatch { slot: 7, delta: 1 },
-            ButtonAction::StepBatch { slot: 7, delta: -1 },
-            ButtonAction::Submit(5),
+            ButtonAction::ClearKey(63),
         ];
         for action in cases {
             let encoded = encode_button(action).expect("valid action");
+            assert!((0..=127).contains(&encoded), "button id must fit in signed i8: {encoded}");
             assert_eq!(decode_button(encoded), Some(action));
         }
-        assert_eq!(encode_button(ButtonAction::Toggle(500)), None);
-        assert_eq!(decode_button(0), None);
-        assert_eq!(decode_button(999), None);
-        assert_eq!(decode_button(9999), None);
+        assert_eq!(encode_button(ButtonAction::SetKey(64)), None);
+        assert_eq!(encode_button(ButtonAction::ClearKey(64)), None);
+        assert_eq!(decode_button(-1), None);
+        assert_eq!(decode_button(128), None);
+        assert_eq!(decode_toggle(&encode_toggle(7)), Some(7));
+        assert_eq!(decode_toggle("toggle bad"), None);
     }
 
     #[test]
