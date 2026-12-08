@@ -1675,6 +1675,12 @@ pub(crate) fn use_cell(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         debug(&format!("bus: use_cell {pos:?} monitor {id} on {side} -> {r:?}"));
         return r;
     }
+    if let Some(f) = crate::api::hosts::part_use(&id) {
+        if sneaking(&*host, click.player) {
+            return None;
+        }
+        return Some(if f(host, click.player, hosted(pos, side), pos) { InteractionResult::SuccessServer } else { InteractionResult::Pass });
+    }
     let screen = crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id);
     if !screen {
         return Some(InteractionResult::Pass);
@@ -1779,6 +1785,9 @@ pub(crate) fn predict_claims(host: &dyn Host, level: LevelRef, click: &BlockClic
         });
         let active = looks.is_some_and(|l| crate::monitors::nbt_str(&l, &format!("l{side}")) == "11");
         return active && click.hand == Hand::Main;
+    }
+    if crate::api::hosts::part_use(&id).is_some() {
+        return !sneaking(host, click.player);
     }
     let screen = crate::devices::MENU_BLOCKS.contains(&id.as_str()) || crate::parts::has_screen(&id) || crate::autocraft::has_screen(&id);
     screen && !sneaking(host, click.player)

@@ -1965,7 +1965,7 @@ pub(crate) fn cpu_name(host: &dyn Host, loc: Loc) -> Option<String> {
 
 /// The anvil name a placed block's entity keeps in its `components` (Sunrise fills them from the placed item, as
 /// BlockItem.applyComponentsFromItemStack), as plain text.
-fn custom_name_in(nbt: &Compound) -> Option<String> {
+pub(crate) fn custom_name_in(nbt: &Compound) -> Option<String> {
     let Some(Tag::Compound(components)) = nbt.get(&java("components")) else { return None };
     let name = match components.get(&java("minecraft:custom_name"))? {
         Tag::String(s) => crate::inscriber::text_of(&s.to_string_lossy()),

@@ -3,7 +3,9 @@
 use mod_api::{Registrar, RegistrationContext};
 
 pub(crate) mod block;
+pub(crate) mod compat;
 pub(crate) mod logic;
+pub(crate) mod terminal;
 pub(crate) mod ui;
 
 /// Manifest namespace for ME Requester blocks, items, menus, and assets.
@@ -40,7 +42,10 @@ fn register_requester(r: &mut dyn Registrar, cx: &RegistrationContext) {
     ui::register(r, cx);
 }
 
-fn register_terminal(_r: &mut dyn Registrar, _cx: &RegistrationContext) {}
+fn register_terminal(r: &mut dyn Registrar, cx: &RegistrationContext) {
+    terminal::register(r, cx);
+    ui::terminal::register(r, cx);
+}
 
 #[cfg(test)]
 mod tests {

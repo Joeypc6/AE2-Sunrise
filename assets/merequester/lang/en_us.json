@@ -3,6 +3,7 @@
 
   "item.merequester.requester_terminal": "ME Requester Terminal",
   "block.merequester.requester": "ME Requester",
+  "block.merequester.requester_terminal": "ME Requester Terminal",
 
   "gui.merequester.requester_terminal": "ME Requ. Terminal",
   "gui.merequester.no_requesters": "No ME Requesters found!",

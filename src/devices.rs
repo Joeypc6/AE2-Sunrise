@@ -378,6 +378,7 @@ fn predict_claims(host: &dyn Host, click: &BlockClick<'_>) -> bool {
         crate::tiny_tnt::TINY_TNT => held.is_some_and(|s| crate::cells::sid(s) == "minecraft:flint_and_steel"),
         // CrankBlock.onActivated: always turns.
         crate::misc_blocks::CRANK => true,
+        b if crate::api::hosts::part_use(b).is_some() => !sneak,
         b if has_screen(b) => !sneak && (!crate::net::is_crafting(b) || formed(host, level, pos)),
         _ => false,
     }
@@ -403,6 +404,12 @@ fn use_block(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Option<Intera
     // ControllerBlock.onActivated: its network's status (`tool::controller_use`).
     if block == "ae2:controller" {
         return crate::tool::controller_use(host, click);
+    }
+    if let Some(f) = crate::api::hosts::part_use(&block) {
+        if sneaking(&*host, click.player) {
+            return None;
+        }
+        return Some(if f(host, click.player, pos, pos) { InteractionResult::SuccessServer } else { InteractionResult::Pass });
     }
     if !has_screen(&block) {
         return None;

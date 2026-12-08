@@ -7,6 +7,7 @@ use crate::addons::merequester::ui;
 use crate::api::Pos;
 use crate::api::crafting::CraftingLink;
 use crate::api::device::{DeviceNode, device_status, remove_device_node, report_device_node};
+pub(crate) use crate::api::device::custom_name_of;
 use crate::api::storage::{key_from_string, key_to_string};
 use mod_api::*;
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ const ALL_SIDES: u8 = 0b0011_1111;
 struct Entry {
     state: RequesterState,
     dirty: bool,
+    name: Option<String>,
 }
 
 static STATES: LazyLock<Mutex<HashMap<(String, Pos), Entry>>> = LazyLock::new(Mutex::default);
@@ -96,6 +98,20 @@ pub(crate) fn forget_all() {
 pub(crate) fn snapshot(dimension: &str, pos: Pos) -> Option<RequesterState> {
     let map = STATES.lock().unwrap_or_else(|e| e.into_inner());
     map.get(&(dimension.to_owned(), pos)).map(|e| e.state.clone())
+}
+
+/// Every requester this module holds state for in `dimension` (loaded or not yet unloaded), any order.
+#[allow(dead_code)] // Called by mr2-terminal.
+pub(crate) fn requesters_in(dimension: &str) -> Vec<Pos> {
+    let map = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    map.keys().filter(|(d, _)| d == dimension).map(|(_, pos)| *pos).collect()
+}
+
+/// The requester's anvil name (RequesterBlockEntity.hasCustomName), None for the default name.
+#[allow(dead_code)] // Called by mr2-terminal.
+pub(crate) fn display_name(dimension: &str, pos: Pos) -> Option<String> {
+    let map = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    map.get(&(dimension.to_owned(), pos)).and_then(|e| e.name.clone())
 }
 
 pub(crate) fn mutate_state<F>(dimension: &str, pos: Pos, f: F) -> bool
@@ -230,7 +246,7 @@ fn load_from_nbt(dim: &str, pos: Pos, nbt: &Compound) -> RequesterState {
         state.slots = decode_slots(tag, count, true);
     }
     let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
-    map.insert((dim.to_owned(), pos), Entry { state: state.clone(), dirty: false });
+    map.insert((dim.to_owned(), pos), Entry { state: state.clone(), dirty: false, name: custom_name_of(nbt) });
     state
 }
 
@@ -245,7 +261,7 @@ fn ensure_loaded(dim: &str, pos: Pos, nbt: &Compound) -> RequesterState {
     if let Some(tag) = nbt.get(&js(NBT_SLOTS)) {
         state.slots = decode_slots(tag, count, true);
     }
-    map.insert(key, Entry { state: state.clone(), dirty: false });
+    map.insert(key, Entry { state: state.clone(), dirty: false, name: custom_name_of(nbt) });
     state
 }
 
@@ -380,7 +396,7 @@ impl BlockEntityPart for RequesterBlock {
             let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
             let entry = map
                 .entry((dim.clone(), pos))
-                .or_insert_with(|| Entry { state: state.clone(), dirty: false });
+                .or_insert_with(|| Entry { state: state.clone(), dirty: false, name: custom_name_of(&nbt) });
             let was_dirty = entry.dirty;
             entry.state = state.clone();
             entry.dirty = false;
@@ -554,5 +570,54 @@ mod tests {
         assert_eq!(snap.slots[0].batch, 32);
         STATES.lock().unwrap().remove(&(dim.to_owned(), pos));
         assert!(snapshot(dim, pos).is_none());
+    }
+
+    fn named(name: Tag) -> Compound {
+        let mut components = Compound::new();
+        components.insert(js("minecraft:custom_name"), name);
+        let mut nbt = Compound::new();
+        nbt.insert(js("components"), Tag::Compound(components));
+        nbt
+    }
+
+    #[test]
+    fn custom_name_reads_every_saved_form() {
+        let mut compound = Compound::new();
+        compound.insert(js("text"), Tag::String(js("Beta Stock")));
+        for tag in [
+            Tag::String(js("Beta Stock")),
+            Tag::String(js(r#""Beta Stock""#)),
+            Tag::String(js(r#"{"text":"Beta Stock"}"#)),
+            Tag::Compound(compound),
+        ] {
+            assert_eq!(custom_name_of(&named(tag)).as_deref(), Some("Beta Stock"));
+        }
+        assert_eq!(custom_name_of(&named(Tag::String(js("")))), None);
+        assert_eq!(custom_name_of(&named(Tag::Compound(Compound::new()))), None);
+        assert_eq!(custom_name_of(&Compound::new()), None);
+    }
+
+    #[test]
+    fn requesters_are_listed_by_dimension_with_their_names() {
+        let (here, there) = ("minecraft:test_mr2_here", "minecraft:test_mr2_there");
+        let (a, b, c) = ([1, 64, 1], [2, 64, 1], [3, 64, 1]);
+        let _ = ensure_loaded(here, a, &named(Tag::String(js("Alpha"))));
+        let _ = load_from_nbt(here, b, &Compound::new());
+        let _ = load_from_nbt(there, c, &named(Tag::String(js("Gamma"))));
+
+        let mut listed = requesters_in(here);
+        listed.sort_unstable();
+        assert_eq!(listed, [a, b]);
+        assert_eq!(requesters_in(there), [c]);
+        assert!(requesters_in("minecraft:test_mr2_empty").is_empty());
+        assert_eq!(display_name(here, a).as_deref(), Some("Alpha"));
+        assert_eq!(display_name(here, b), None);
+        assert_eq!(display_name(there, c).as_deref(), Some("Gamma"));
+        assert_eq!(display_name(there, a), None);
+
+        let mut map = STATES.lock().unwrap();
+        for key in [(here, a), (here, b), (there, c)] {
+            map.remove(&(key.0.to_owned(), key.1));
+        }
     }
 }
