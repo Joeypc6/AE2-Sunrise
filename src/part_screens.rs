@@ -55,6 +55,10 @@ fn with_client<R>(f: impl FnOnce(&mut PartClient) -> R) -> R {
     f(g.get_or_insert_with(PartClient::default))
 }
 
+pub(crate) fn client_ghost(i: usize) -> Option<(AeKey, i64)> {
+    with_client(|c| c.ghosts.get(i).cloned().flatten().map(|(k, n, _)| (k, n)))
+}
+
 // ---- Layouts
 
 pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
@@ -612,4 +616,22 @@ pub(crate) fn from_server(channel: &str, data: &[u8]) -> bool {
         }
     });
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_ghost_reads_streamed_cells() {
+        client_forget();
+        assert_eq!(client_ghost(0), None);
+        let key = AeKey::item("minecraft:stick", "", 0, 0);
+        let msg = format!("#part extendedae:ex_interface\ng 20 64 {}", crate::cells::key_to_string(&key));
+        assert!(from_server(NET_PART, msg.as_bytes()));
+        assert_eq!(client_ghost(20), Some((key, 64)));
+        assert_eq!(client_ghost(19), None);
+        assert_eq!(client_ghost(99), None);
+        client_forget();
+    }
 }

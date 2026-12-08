@@ -30,6 +30,29 @@ pub const PROVIDER_SHOW_IN_ACCESS_TERMINAL: i32 = crate::autocraft::PP_PAT_SHOW;
 /// The priority buttons: `PROVIDER_PRIORITY + i` for the i-th of AE2's eight.
 pub const PROVIDER_PRIORITY: i32 = crate::autocraft::PP_PRIORITY;
 
+/// A config cell's click on an interface (or bus) screen, as AE2's own screen sends it:
+/// `CONFIG_CELL | cell << 3 | action` (action 0 left, 1 right, 2 wheel up, 3 wheel down).
+pub const CONFIG_CELL: i32 = crate::parts::GHOST;
+/// An interface's fuzzy-mode toggle (the left toolbar's button with a Fuzzy Card installed).
+pub const INTERFACE_FUZZY: i32 = crate::parts::BTN_FUZZY;
+
+/// The open host screen's config cell `cell` as the server last streamed it (`ae2:part`): its key and amount.
+/// None when it is empty or no host screen is open. Client side.
+pub fn client_config(cell: usize) -> Option<(AeKey, i64)> {
+    crate::part_screens::client_ghost(cell)
+}
+
+/// Asks the server to open the priority screen for the open host's screen (the priority tab). Client side.
+pub fn open_priority() {
+    crate::craft_screens::send("subopen priority".to_owned());
+}
+
+/// Asks the server to open the set-stock-amount screen for config cell `cell` of the open interface's screen
+/// (InterfaceMenu.openSetAmountMenu). Client side.
+pub fn open_set_amount(cell: usize) {
+    crate::craft_screens::send(format!("subopen stock {cell}"));
+}
+
 /// `key`'s name as the lang has it (items, fluids, a registered type's).
 pub fn key_name(host: &dyn ClientHost, key: &AeKey) -> String {
     crate::screens::key_name(host, key)
@@ -160,6 +183,12 @@ mod tests {
         assert_eq!(PROVIDER_LOCK, crate::autocraft::PP_LOCK);
         assert_eq!(PROVIDER_SHOW_IN_ACCESS_TERMINAL, crate::autocraft::PP_PAT_SHOW);
         assert_eq!(PROVIDER_PRIORITY, crate::autocraft::PP_PRIORITY);
+    }
+
+    #[test]
+    fn interface_button_golden_values() {
+        assert_eq!(CONFIG_CELL, 1 << 20);
+        assert_eq!(INTERFACE_FUZZY, 4);
     }
 
     #[test]
