@@ -130,6 +130,63 @@ pub(crate) fn register_device_blocks(r: &mut dyn Registrar, kind: &str, blocks: 
     }
 }
 
+/// The block-state properties written in `state` (`ns:id[k=v,k=v]`).
+fn state_props(state: &str) -> Vec<(&str, &str)> {
+    let Some((_, props)) = state.split_once('[') else { return Vec::new() };
+    props.trim_end_matches(']').split(',').filter_map(|p| p.split_once('=')).collect()
+}
+
+/// The `k=v` properties of `from` that `default` (the other block's default state) has too.
+fn shared_props(from: &str, default: &str) -> Vec<String> {
+    let names: Vec<&str> = state_props(default).into_iter().map(|(k, _)| k).collect();
+    state_props(from).into_iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| format!("{k}={v}")).collect()
+}
+
+/// `to`'s state with the properties `from` has that `to`'s default state has too (None when `to` is unknown).
+fn swapped_state(host: &dyn Host, from: &str, to: &str) -> Option<BlockState> {
+    let default = host.block_state_id(to)?;
+    let shared = shared_props(from, &host.block_state_string(default)?);
+    if shared.is_empty() {
+        return Some(default);
+    }
+    Some(host.block_state_id(&format!("{to}[{}]", shared.join(","))).unwrap_or(default))
+}
+
+/// `api::hosts::upgrade_host` on a block: `to` replaces the block at `pos` with its shared block-state properties,
+/// block entity data and item slots kept, and the network works the node out again. False (world untouched) when
+/// there is no block entity or `to` has no state.
+pub(crate) fn swap_block(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str) -> bool {
+    let Some(from) = level.block_state(&*host, pos).and_then(|s| host.block_state_string(s)) else { return false };
+    let Some(state) = swapped_state(&*host, &from, to) else { return false };
+    let Some(be) = host.block_entity(level, pos) else { return false };
+    let Some(data) = be.data(&*host) else { return false };
+    // The container's declared size comes back with an out-of-range read.
+    let slots = match be.item_slot(&*host, u32::MAX) {
+        Err(BlockEntityItemError::SlotOutOfBounds { slots, .. }) => slots,
+        _ => 0,
+    };
+    let items: Vec<Option<ItemStack>> = (0..slots).map(|i| be.item_slot(&*host, i).ok().flatten()).collect();
+    // Without drops, neighbour updates or the old block entity's side effects: only the swap.
+    let flags = BlockUpdateFlags::CLIENTS | BlockUpdateFlags::SUPPRESS_DROPS | BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+    if !matches!(level.set_block(host, pos, state, flags), Ok(true)) {
+        return false;
+    }
+    let Some(be) = host.block_entity(level, pos) else { return false };
+    let _ = be.replace_data(host, data);
+    let _ = host.transaction(|host, tx| {
+        for (i, stack) in items.into_iter().enumerate() {
+            if stack.is_some() {
+                be.set_item_slot(host, tx, i as u32, stack).map_err(|_| ())?;
+            }
+        }
+        Ok::<(), ()>(())
+    });
+    let dim = host.dimension();
+    crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
+    crate::net::mark_dirty(dim);
+    true
+}
+
 pub(crate) fn register_part_items(r: &mut dyn Registrar, ids: &[&str]) {
     for id in ids {
         let k = r.item_key(id);
@@ -727,13 +784,12 @@ fn drive_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
     for (slot, look) in cells.iter().enumerate().take(10) {
         let Tag::String(look) = look else { continue };
         let look = look.to_string_lossy();
-        let Some((model, state)) = look.split_once(':') else { continue };
+        let Some((sprite, state)) = crate::cells::look_sprite(&look) else { continue };
         // Two columns of five from the top; x is mirrored seen from the north. A plate a fifth of a texel in front
         // of the face (geometry inside an opaque block is culled whole).
         let (col, row) = (slot % 2, slot / 2);
         let x0 = if col == 0 { 9.0 } else { 2.0 };
         let y1 = 16.0 - (1.0 + 3.0 * row as f32);
-        let sprite = format!("ae2:block/drive/cells/{model}");
         let face = |uv: [f32; 4]| Some(CubeFace::new(sprite.as_str()).with_uv(uv));
         draw.cube(
             [x0, y1 - 2.0, -0.2],
@@ -741,7 +797,7 @@ fn drive_submit(host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
             [face([0.0, 4.0, 5.0, 6.0]), face([0.0, 0.0, 5.0, 2.0]), face([0.0, 2.0, 5.0, 4.0]), None, None, None],
             0xFFFF_FFFF,
         );
-        let light = crate::cells::STATUS_COLORS[state.parse::<usize>().unwrap_or(0).min(4)];
+        let light = crate::cells::STATUS_COLORS[state.min(4)];
         if light != 0 {
             let lx = if col == 0 { x0 } else { x0 + 4.0 };
             draw.cube([lx, y1 - 1.5, -0.3], [lx + 1.0, y1 - 0.5, -0.2], [None, None, face([5.0, 2.0, 6.0, 3.0]), None, None, None], 0xFF00_0000 | light);
@@ -1232,7 +1288,17 @@ fn screen_tooltip_lines(host: &dyn ClientHost, block: &str, data: &[i32], at: [f
 
 #[cfg(test)]
 mod tests {
-    use super::has_screen;
+    use super::{has_screen, shared_props, state_props};
+
+    #[test]
+    fn a_swap_keeps_only_the_properties_both_blocks_have() {
+        assert_eq!(state_props("ae2:interface"), Vec::<(&str, &str)>::new());
+        assert_eq!(state_props("ae2:pattern_provider[facing=north,powered=true]"), vec![("facing", "north"), ("powered", "true")]);
+        assert_eq!(shared_props("ae2:pattern_provider[facing=north,powered=true]", "x:ex[facing=south,powered=false]"), ["facing=north", "powered=true"]);
+        assert_eq!(shared_props("ae2:pattern_provider[facing=north,powered=true]", "x:ex[facing=south]"), ["facing=north"]);
+        assert_eq!(shared_props("ae2:interface", "x:ex[facing=south]"), Vec::<String>::new());
+        assert_eq!(shared_props("ae2:pattern_provider[facing=up]", "x:ex"), Vec::<String>::new());
+    }
 
     /// Every AE2 15.4 block and part whose use opens a menu (InitMenuTypes and each block's onActivated or use, each
     /// part's onPartActivate); the controller's status goes through `tool::controller_use`.

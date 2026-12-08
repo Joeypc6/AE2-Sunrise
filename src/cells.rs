@@ -478,7 +478,14 @@ pub(crate) const STATUS_COLORS: [u32; 5] = [0x000000, 0x00FF00, 0x00AAFF, 0xFFAA
 /// The drive's look of a slot: `<model>:<status>` (the cell textures under `block/drive/cells/`), "" empty.
 pub(crate) fn cell_look(stack: Option<&ItemStack>) -> String {
     let Some(stack) = stack else { return String::new() };
-    let id = sid(stack);
+    look_of(sid(stack), crate::api::hosts::drive_sprite_of(stack), cell_status(stack))
+}
+
+/// `cell_look` for the item `id` with its status: an addon's `sprite` as is, else AE2's cell model.
+fn look_of(id: &str, sprite: Option<&str>, status: i64) -> String {
+    if let Some(s) = sprite {
+        return format!("{s}:{status}");
+    }
     let name = id.strip_prefix("ae2:").unwrap_or("");
     let model = if let Some(t) = name.strip_prefix("item_storage_cell_") {
         format!("{t}_item_cell")
@@ -489,7 +496,15 @@ pub(crate) fn cell_look(stack: Option<&ItemStack>) -> String {
     } else {
         "default_cell".to_owned()
     };
-    format!("{model}:{}", cell_status(stack))
+    format!("{model}:{status}")
+}
+
+/// A drive look's block-atlas sprite and status: `<model>:<status>` is AE2's cell texture, a model with a namespace
+/// (an addon cell's drive sprite) is the sprite itself. The status is split off the last `:`.
+pub(crate) fn look_sprite(look: &str) -> Option<(String, usize)> {
+    let (model, state) = look.rsplit_once(':')?;
+    let sprite = if model.contains(':') { model.to_owned() } else { format!("ae2:block/drive/cells/{model}") };
+    Some((sprite, state.parse().unwrap_or(0)))
 }
 
 /// `BasicStorageCell.getIdleDrain` of what sits in a drive or chest (a creative cell draws none).
@@ -516,7 +531,26 @@ pub(crate) fn cell_tooltip(stack: &ItemStack) -> Vec<String> {
 
 #[cfg(test)]
 mod card_slot_tests {
-    use super::cards_to_save;
+    use super::{cards_to_save, look_of, look_sprite};
+
+    #[test]
+    fn an_addon_sprite_is_the_look_and_ae2_looks_are_unchanged() {
+        assert_eq!(look_of("ae2:item_storage_cell_1k", None, 1), "1k_item_cell:1");
+        assert_eq!(look_of("ae2:fluid_storage_cell_64k", None, 3), "64k_fluid_cell:3");
+        assert_eq!(look_of("ae2:creative_item_cell", None, 1), "creative_cell:1");
+        assert_eq!(look_of("thost:other_cell", None, 0), "default_cell:0");
+        assert_eq!(look_of("thost:infinity_cell", Some("extendedae:block/drive/infinity_cell"), 2), "extendedae:block/drive/infinity_cell:2");
+    }
+
+    #[test]
+    fn the_draw_path_parses_both_kinds_of_look() {
+        assert_eq!(look_sprite("1k_item_cell:1"), Some(("ae2:block/drive/cells/1k_item_cell".to_owned(), 1)));
+        assert_eq!(look_sprite("default_cell:0"), Some(("ae2:block/drive/cells/default_cell".to_owned(), 0)));
+        assert_eq!(look_sprite("extendedae:block/drive/infinity_cell:2"), Some(("extendedae:block/drive/infinity_cell".to_owned(), 2)));
+        assert_eq!(look_sprite("1k_item_cell:x"), Some(("ae2:block/drive/cells/1k_item_cell".to_owned(), 0)));
+        assert_eq!(look_sprite(""), None);
+        assert_eq!(look_sprite("no_status"), None);
+    }
 
     #[test]
     fn a_gap_between_cards_is_kept_and_trailing_slots_dropped() {

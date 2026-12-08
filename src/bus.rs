@@ -1427,6 +1427,35 @@ pub(crate) fn retype(host: &mut dyn ServerHost, level: LevelRef, vpos: Pos, to: 
     with_cells(|t| t.insert((dim, pos), c));
 }
 
+/// `cell` with its part on `side` turned into `to`: None with no part there, or already `to`.
+fn swapped_part(cell: &Cell, side: usize, to: &str) -> Option<Cell> {
+    let part = cell.parts.get(side)?.as_deref()?;
+    if part == to {
+        return None;
+    }
+    let mut c = cell.clone();
+    c.parts[side] = Some(to.to_owned());
+    Some(c)
+}
+
+/// `api::hosts::upgrade_host` on a part: the part on `side` of the cell at `pos` becomes `to`, its nbt (settings,
+/// owner), slots and node staying as they are. False (world untouched) with no part on that side.
+pub(crate) fn swap_part(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, side: usize, to: &str) -> bool {
+    let Some(c) = cell(&*host, level, pos).and_then(|c| swapped_part(&c, side, to)) else { return false };
+    let Some(be) = host.block_entity(level, pos) else { return false };
+    let mut nbt = be.data(&*host).unwrap_or_default();
+    write_cell(&mut nbt, &c);
+    if be.replace_data(host, nbt).is_err() {
+        return false;
+    }
+    let dim = host.dimension();
+    with_cells(|t| t.insert((dim, pos), c));
+    crate::storage::with_store(|s| s.syncs.insert((dim, pos)));
+    crate::net::mark_dirty(dim);
+    note_neighbours(dim, pos);
+    true
+}
+
 /// [tools] The colour applicator on a cell (CableBusBlock.recolorBlock): its cable becomes `to` (another colour of the
 /// same kind). True when it changed.
 pub(crate) fn recolor_cable(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, to: &str) -> bool {
@@ -3177,5 +3206,43 @@ mod s6_tests {
         assert_eq!(told_aim(other, "minecraft:overworld"), Some(([1, 2, 3], 4)));
         logged_out(player);
         logged_out(other);
+    }
+}
+
+#[cfg(test)]
+mod swap_part_tests {
+    use super::*;
+
+    #[test]
+    fn a_swapped_part_keeps_its_nbt_and_every_other_side() {
+        let mut own = Compound::new();
+        own.insert(java("hz_owner"), Tag::Long(7));
+        let mut nbt = Compound::new();
+        let before = Cell {
+            cable: "ae2:fluix_glass_cable".to_owned(),
+            parts: [None, None, Some("ae2:import_bus".to_owned()), None, Some("ae2:export_bus".to_owned()), None],
+            facades: Default::default(),
+        };
+        write_cell(&mut nbt, &before);
+        let Some(Tag::Compound(mut p)) = nbt.get(&java("p2")).cloned() else { panic!("side 2 has a part") };
+        p.insert(java("nbt"), Tag::Compound(own.clone()));
+        nbt.insert(java("p2"), Tag::Compound(p));
+
+        let after = swapped_part(&read_cell(&nbt), 2, "ae2:io_bus_upgraded").expect("a part is on side 2");
+        write_cell(&mut nbt, &after);
+        let c = read_cell(&nbt);
+        assert_eq!(c.parts[2].as_deref(), Some("ae2:io_bus_upgraded"));
+        assert_eq!(c.parts[4].as_deref(), Some("ae2:export_bus"));
+        assert_eq!(c.cable, before.cable);
+        let Some(Tag::Compound(p)) = nbt.get(&java("p2")) else { panic!("side 2 keeps its compound") };
+        assert_eq!(p.get(&java("nbt")), Some(&Tag::Compound(own)));
+    }
+
+    #[test]
+    fn nothing_is_swapped_without_a_part_or_onto_itself() {
+        let c = Cell { parts: [None, None, Some("ae2:import_bus".to_owned()), None, None, None], ..Cell::default() };
+        assert_eq!(swapped_part(&c, 3, "ae2:export_bus"), None);
+        assert_eq!(swapped_part(&c, 6, "ae2:export_bus"), None);
+        assert_eq!(swapped_part(&c, 2, "ae2:import_bus"), None);
     }
 }
