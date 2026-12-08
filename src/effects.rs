@@ -1,7 +1,8 @@
 //! AE2's looks and sounds that are more than a block model (gap list section 7): the molecular assembler's power light,
 //! its sparks while crafting and the item in its glass (MolecularAssemblerRenderer, CraftingFx), the item on the
-//! charger (ChargerBlockEntityRenderer), the ambient particles of the vibration chamber, the charger and the growth
-//! accelerator (their blocks' `animateTick`), and the sounds of placing a part and of the entropy manipulator.
+//! charger (ChargerBlockEntityRenderer), the ambient particles of the vibration chamber, the charger, the growth
+//! accelerator and the quartz fixture (their blocks' `animateTick`), and the sounds of placing a part and of the
+//! entropy manipulator.
 //!
 //! Upstream's `assembler_effects`, `me_animate.rs` and `spend_placed` (`ae2-horizon/mixins/ae2/me.rs`). The server writes
 //! what a client draws into the block entity's update tag (`device_looks`, `update_tag`); the client draws it in
@@ -34,6 +35,27 @@ pub(crate) fn register(r: &mut dyn Registrar) {
         crafting: r.particle_key("ae2:crafting_fx"),
     };
     let _ = KEYS.set(keys);
+    let fixture = r.block_key("ae2:quartz_fixture");
+    r.block_part(fixture, QuartzFixture);
+}
+
+/// The quartz fixture's sparks; it has no block entity, so they come from the random display tick.
+struct QuartzFixture;
+
+#[mod_api::sunrise_part]
+impl BlockPart for QuartzFixture {
+    /// QuartzFixtureBlock.animateTick: one pick in fifty, three bolts 0.3 under the middle whatever it hangs from.
+    fn animate_tick(&self, host: &mut dyn ClientHost, event: &mut AnimateTickEvent<'_>) {
+        if !crate::config::config().enable_effects || event.random.next_float() < 0.98 {
+            return;
+        }
+        let Some(k) = KEYS.get() else { return };
+        let mid = centre([event.pos.x, event.pos.y, event.pos.z]);
+        let opts = ParticleOptions::simple(k.lightning);
+        for _ in 0..3 {
+            let _ = host.add_particle(&opts, [mid[0], mid[1] - 0.3, mid[2]], [0.0; 3]);
+        }
+    }
 }
 
 const ASSEMBLER: &str = "ae2:molecular_assembler";

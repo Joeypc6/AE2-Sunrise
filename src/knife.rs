@@ -7,7 +7,7 @@
 //! The menu is a blockless mod menu (`ae2:quartzknife`, `PlayerRef::open_mod_menu` as Java's item locator) with two
 //! owned slots: the input (the game's own slot clicks, the rules taking one metal ingot) and the output, which holds
 //! nothing: as QuartzKniveSlot.getItem works the press out when asked, the screen draws it and a click on it is taken
-//! here (`menu_clicked`). The name comes from the screen's box on the tools channel (`kname`, at the player's tick).
+//! here (`menu_clicked`). Each edit of the screen's box is a menu button (`NameEdit`), in order with that click.
 //! The knife's slot is locked while the menu is open (ItemMenuHost); moved or broken, the menu closes.
 
 use crate::cells::*;
@@ -42,12 +42,45 @@ const PICKUP: i32 = 0;
 const QUICK_MOVE: i32 = 1;
 const OFF_HAND_SLOT: i32 = -106;
 
-/// The name as the menu keeps it (pure: unit tested): control characters out, 32 characters at most.
-pub(crate) fn clean_name(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(NAME_MAX)
-        .collect()
+/// One edit of the name box. A mod payload can be overtaken by the output's click; a menu button cannot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NameEdit {
+    Clear,
+    Pop,
+    Push(char),
+}
+
+impl NameEdit {
+    /// The button id: a character is its code point, so 0 and 1 (control characters) are free.
+    fn id(self) -> i32 {
+        match self {
+            NameEdit::Clear => 0,
+            NameEdit::Pop => 1,
+            NameEdit::Push(c) => u32::from(c) as i32,
+        }
+    }
+
+    fn from_id(id: i32) -> Option<Self> {
+        match id {
+            0 => Some(NameEdit::Clear),
+            1 => Some(NameEdit::Pop),
+            _ => u32::try_from(id).ok().and_then(char::from_u32).filter(|c| !c.is_control()).map(NameEdit::Push),
+        }
+    }
+
+    fn apply(self, name: &mut String) {
+        match self {
+            NameEdit::Clear => name.clear(),
+            NameEdit::Pop => {
+                name.pop();
+            }
+            NameEdit::Push(c) => {
+                if name.chars().count() < NAME_MAX {
+                    name.push(c);
+                }
+            }
+        }
+    }
 }
 
 /// QuartzKniveSlot.getItem's rule (pure): a press only with an ingot in and a name typed.
@@ -197,21 +230,12 @@ fn close(host: &mut dyn ServerHost, player: u128, s: &Session) {
     with_sessions(|m| m.remove(&player));
 }
 
-/// A message from the knife's screen (the player's tick): the name typed.
-pub(crate) fn message(host: &mut dyn ServerHost, player: u128, text: &str) {
-    let Some(s) = session(player) else { return };
-    if !knife_there(host, player, s.slot, s.item) {
-        close(host, player, &s);
-        return;
-    }
-    if let Some(rest) = text.strip_prefix("kname") {
-        let name = clean_name(rest.strip_prefix(' ').unwrap_or(""));
-        with_sessions(|m| {
-            if let Some(x) = m.get_mut(&player) {
-                x.name = name;
-            }
-        });
-    }
+fn edit_name(player: u128, edit: NameEdit) {
+    with_sessions(|m| {
+        if let Some(s) = m.get_mut(&player) {
+            edit.apply(&mut s.name);
+        }
+    });
 }
 
 /// QuartzKniveSlot's take: the press onto the cursor (or with shift into the inventory); the ingot goes and the knife
@@ -312,6 +336,16 @@ pub(crate) struct KnifeMenu;
 
 #[mod_api::sunrise_part]
 impl MenuPart for KnifeMenu {
+    fn menu_button_valid(&self, _host: &dyn Host, event: &mut MenuButtonValidEvent<'_>) -> Flow {
+        if NameEdit::from_id(event.id).is_some() { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn menu_button(&self, event: &mut MenuButtonEvent<'_>) {
+        if let Some(edit) = NameEdit::from_id(event.context.id) {
+            edit_name(event.context.player, edit);
+        }
+    }
+
     fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent<'_>) -> Flow {
         clicked(host, event)
     }
@@ -443,45 +477,40 @@ fn pressed(at: [f32; 2], right: bool) -> Option<i32> {
         return None;
     }
     if right {
-        with_ui(|u| u.name.clear());
-        crate::handtools::queue("kname ".to_owned());
+        with_ui(|u| NameEdit::Clear.apply(&mut u.name));
+        return Some(NameEdit::Clear.id());
     }
     Some(crate::screens::CLIENT_ONLY)
 }
 
+/// The edit to the server now, ahead of any later click, and into the box.
+fn send_edit(host: &mut dyn ClientHost, edit: NameEdit) {
+    let Some(menu) = host.local_player().and_then(|p| p.container_menu(&*host)) else { return };
+    if menu.click_button(host, edit.id()) {
+        with_ui(|u| edit.apply(&mut u.name));
+    }
+}
+
 /// Keys while the name box has the focus (Escape still closes).
-pub(crate) fn key(key: &str) -> bool {
+pub(crate) fn key(host: &mut dyn ClientHost, key: &str) -> bool {
     if !with_ui(|u| u.focus) || key == "key.keyboard.escape" {
         return false;
     }
     match key {
-        "key.keyboard.backspace" => {
-            let name = with_ui(|u| {
-                u.name.pop();
-                u.name.clone()
-            });
-            crate::handtools::queue(format!("kname {name}"));
-        }
+        "key.keyboard.backspace" => send_edit(host, NameEdit::Pop),
         "key.keyboard.enter" | "key.keyboard.tab" => with_ui(|u| u.focus = false),
         _ => {}
     }
     true
 }
 
-pub(crate) fn typed(c: char) -> bool {
+pub(crate) fn typed(host: &mut dyn ClientHost, c: char) -> bool {
     if !with_ui(|u| u.focus) {
         return false;
     }
-    if c.is_control() {
-        return true;
+    if !c.is_control() {
+        send_edit(host, NameEdit::Push(c));
     }
-    let name = with_ui(|u| {
-        if u.name.chars().count() < NAME_MAX {
-            u.name.push(c);
-        }
-        u.name.clone()
-    });
-    crate::handtools::queue(format!("kname {name}"));
     true
 }
 
@@ -491,9 +520,52 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(clean_name("Fluix\n Press"), "Fluix Press");
-        assert_eq!(clean_name(&"a".repeat(40)).len(), 32);
         assert!(makes_press(true, "x") && !makes_press(true, "") && !makes_press(false, "x"));
+    }
+
+    #[test]
+    fn name_edits_round_trip_as_button_ids() {
+        for edit in [NameEdit::Clear, NameEdit::Pop, NameEdit::Push(' '), NameEdit::Push('é'), NameEdit::Push('\u{10FFFD}')] {
+            assert_eq!(NameEdit::from_id(edit.id()), Some(edit));
+        }
+        for id in [crate::screens::CLIENT_ONLY, i32::from(b'\n'), 0xD800, 0x11_0000] {
+            assert_eq!(NameEdit::from_id(id), None);
+        }
+    }
+
+    #[test]
+    fn the_session_has_every_typed_character_as_soon_as_its_button_arrives() {
+        let player = 0x6B6E_6966_65;
+        let name = || session(player).map(|s| s.name).unwrap_or_default();
+        with_sessions(|m| m.insert(player, Session { hand: Hand::Main, slot: 0, item: KNIVES[0], name: String::new(), window: None }));
+        let mut typed = String::new();
+        for c in "Sparky".chars() {
+            edit_name(player, NameEdit::Push(c));
+            typed.push(c);
+            assert_eq!(name(), typed);
+        }
+        edit_name(player, NameEdit::Pop);
+        assert_eq!(name(), "Spark");
+        edit_name(player, NameEdit::Clear);
+        assert_eq!(name(), "");
+        for _ in 0..40 {
+            edit_name(player, NameEdit::Push('a'));
+        }
+        assert_eq!(name().len(), NAME_MAX);
+        logged_out(player);
+    }
+
+    #[test]
+    fn knives_wear_fifty_times() {
+        for json in [
+            include_str!("../data/ae2/sunrise/item/certus_quartz_cutting_knife.json"),
+            include_str!("../data/ae2/sunrise/item/nether_quartz_cutting_knife.json"),
+        ] {
+            let item: mod_api::serde_json::Value = mod_api::serde_json::from_str(json).unwrap();
+            assert_eq!(item["max_stack_size"], 1);
+            assert_eq!(item["components"]["minecraft:max_damage"], 50);
+            assert_eq!(item["components"]["minecraft:damage"], 0);
+        }
     }
 
     #[test]

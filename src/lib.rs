@@ -820,7 +820,6 @@ impl Hooks for Mod {
         bus::client_tick(host);
         craft_screens::client_tick(host);
         ct_transfer::client_tick(host);
-        handtools::client_tick(host);
         api::menu::dispatch_screen_tick(host);
         // JEI's search text, for the terminal's "Use JEI", "Sync with JEI search" and "Clear JEI search on open".
         mod_api::if_installed!(host, jei, {
@@ -1001,7 +1000,7 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) && knife::key(event.key) {
+        if knife::is_open(host) && knife::key(host, event.key) {
             event.cancelled = true;
             return Flow::Cancel;
         }
@@ -1032,7 +1031,7 @@ impl Hooks for Mod {
         if overlay_screen(event.screen.id) {
             return Flow::Continue;
         }
-        if knife::is_open(host) && knife::typed(event.c) {
+        if knife::is_open(host) && knife::typed(host, event.c) {
             event.cancelled = true;
             return Flow::Cancel;
         }
