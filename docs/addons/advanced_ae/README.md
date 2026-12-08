@@ -15,9 +15,9 @@ Ids are upstream's own; every one below is a constant in `src/addons/advanced_ae
 
 1. **Slice 1 — Reaction Chamber:** `advanced_ae:reaction_chamber`.
 2. **Slice 2 — Quantum materials and Quantum Infusion:** the Quantum Infusion fluid (`advanced_ae:quantum_infusion_source`, `_flowing`, `_block`, `_bucket`), Quantum Infused Dust, Quantum Alloy and its plate, block, stairs, wall and slab, Shattered Singularity, the quantum press, printed circuit and processor, and the Quantum Storage Component, plus the 5 Slice 2 reaction recipes (including fluid output for Quantum Infusion), 5 inscriber recipes, and 9 crafting/stonecutting recipes.
-3. **Slice 3 — Advanced Pattern Provider and Encoder (wired; in-game run pending):** the Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider` and `_part`), the Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider` and `_part`), both provider upgrades, `advanced_ae:adv_processing_pattern` and `advanced_ae:adv_pattern_encoder`.
+3. **Slice 3 — Advanced Pattern Provider and Encoder:** the Advanced Pattern Provider (`advanced_ae:small_adv_pattern_provider` and `_part`), the Advanced Extended Pattern Provider (`advanced_ae:adv_pattern_provider` and `_part`), both provider upgrades, `advanced_ae:adv_processing_pattern` and `advanced_ae:adv_pattern_encoder`.
 4. **Slice 4 — Quantum Computer multiblock:** `advanced_ae:quantum_unit`, `quantum_core`, `quantum_storage_128`, `quantum_storage_256`, `data_entangler`, `quantum_accelerator`, `quantum_multi_threader` and `quantum_structure`, plus their 8 crafting recipes (see [Quantum Computer](#quantum-computer)).
-5. **Slice 5 — Quantum Armor and upgrades:** the four armor pieces (`advanced_ae:quantum_helmet`, `quantum_chestplate`, `quantum_leggings`, `quantum_boots`), `advanced_ae:quantum_upgrade_base` and the 23 upgrade cards upstream registers.
+5. **Slice 5 — Quantum Armor and upgrades:** the four armor pieces (`advanced_ae:quantum_helmet`, `quantum_chestplate`, `quantum_leggings`, `quantum_boots`), `advanced_ae:quantum_upgrade_base` and the 23 upgrade cards upstream registers, plus their 32 crafting and reset recipes (see [Quantum Armor](#quantum-armor)).
 
 ### Upstream content in no slice yet
 
@@ -47,9 +47,15 @@ The numbers are upstream's config defaults and can't be changed. **One computer 
 
 The formed connected textures, models and blockstates are generated; after changing their inputs run `python3 tools/advanced_ae/make_quantum_looks.py` (`--check` verifies the committed output).
 
+## Quantum Armor
+
+The four pieces hold AE, charge in AE2's charger and link to a network at a Wireless Access Point. Press **N** while wearing one to install, switch, configure and remove upgrade cards. The other keys are **G** (magnet), **J** (auto stock), **C** (Portable Workbench), **V** (Pick-Craft) and an unbound night vision toggle. The 3D worn model needs GeckoLib, which is optional. The full spec is [`slices/aae5.md`](slices/aae5.md).
+
+Per-tick effects and their costs are in `armor/power.rs` (the grid cards in `armor/grid.rs`); `armor/effects.rs` handles movement, attributes, hits and breathing.
+
 ## Release Gating
 
-`src/addons/advanced_ae/mod.rs` is compiled as part of the crate, but `src/addons/mod.rs` only invokes `advanced_ae::register` once `"advanced_ae"` is listed in `RELEASED`. While the port is in progress, `"advanced_ae"` stays out of `RELEASED` so nothing is registered in game until the addon is ready to ship. Each slice has its own `register_slice*` hook in the module.
+`src/addons/mod.rs` invokes `advanced_ae::register` because `"advanced_ae"` is listed in `RELEASED`. Each slice has its own `register_slice*` hook in `src/addons/advanced_ae/mod.rs`.
 
 ## In-Game Tests
 

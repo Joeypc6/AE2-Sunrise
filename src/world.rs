@@ -181,8 +181,12 @@ pub(crate) fn charger_result(host: &dyn Host, item: &str) -> Option<String> {
     None
 }
 
-/// AE2's powered items: (capacity in AE, charge rate a charger tick).
+/// A powered item's (capacity in AE, charge rate a charger tick): AE2's own, else an addon's.
 pub(crate) fn item_battery(item: &str) -> Option<(f64, f64)> {
+    ae2_battery(item).or_else(|| crate::api::storage::registered_battery(item))
+}
+
+fn ae2_battery(item: &str) -> Option<(f64, f64)> {
     let c = crate::config::config();
     if item.starts_with("ae2:portable_item_cell_") || item.starts_with("ae2:portable_fluid_cell_") {
         return Some((f64::from(c.portable_cell_battery), 80.0));

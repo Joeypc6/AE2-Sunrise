@@ -8,7 +8,7 @@ use mod_ae2::api::{
         PatternExtension,
     },
     keys::{self, KeyBridge, KeyTypeSpec},
-    menu, storage,
+    menu, player, storage, wireless,
 };
 use mod_api::{ClientHost, Direction, DrawContext, Host, ItemStack, LevelRef, Registrar, ServerHost};
 
@@ -161,7 +161,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 5));
+    assert_eq!(api::API_VERSION, (1, 6));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -340,4 +340,26 @@ fn probe_seam_menu_consts_and_signatures() {
     let _sb: fn(&mut dyn DrawContext, [f32; 2], [f32; 2], [f32; 2]) = menu::state_button;
     let _sl: fn(&str, usize, &ItemStack) -> (bool, u32) = menu::slot_accepts;
     let _oh: fn(&mut dyn ServerHost, u128, Pos) -> bool = menu::open_host_screen;
+}
+
+#[test]
+fn probe_armor_seams() {
+    struct Listener;
+    impl player::PlayerHooks for Listener {}
+    player::register_player_hooks(&Listener);
+    wireless::register_linkable("probe:linked_armor");
+
+    let _lk: fn(&ItemStack) -> Option<(String, Pos)> = wireless::link_of;
+    let _ln: fn(&dyn Host, &(String, Pos)) -> Option<wireless::LinkedNode> = wireless::linked_node;
+    let _ll: fn(&mut dyn ServerHost, wireless::LinkedNode) -> Vec<(AeKey, i64)> = wireless::linked_list;
+    let _li: fn(&mut dyn ServerHost, wireless::LinkedNode, &AeKey, i64, Actionable) -> i64 = wireless::linked_insert;
+    let _le: fn(&mut dyn ServerHost, wireless::LinkedNode, &AeKey, i64, Actionable) -> i64 = wireless::linked_extract;
+    let _ie: fn(&dyn Host, wireless::LinkedNode, f64, Actionable) -> f64 = wireless::linked_inject_energy;
+    let _ee: fn(&dyn Host, wireless::LinkedNode, f64, Actionable) -> f64 = wireless::linked_extract_energy;
+    let _ic: fn(&dyn Host, wireless::LinkedNode, &AeKey) -> bool = wireless::linked_is_craftable;
+    let _wb: fn(&mut dyn ServerHost, u128, i32) -> bool = menu::open_item_cell_workbench;
+    let _ca: fn(&mut dyn ServerHost, u128, i32, wireless::LinkedNode, &AeKey) -> bool = menu::open_craft_amount;
+    let _pi: fn(&mut dyn Registrar, &'static str, f64, f64) = storage::register_powered_item;
+    let _ip: fn(&ItemStack) -> f64 = storage::item_power;
+    let _sp: fn(&mut ItemStack, f64) = storage::set_item_power;
 }

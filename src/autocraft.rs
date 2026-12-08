@@ -1531,21 +1531,30 @@ pub(crate) fn clears_grid(player: u128) -> bool {
 /// CraftConfirmMenu.planJob: the snapshot is taken now on the terminal the player has open (or a sub-menu of it: its
 /// host) and the calculation begins; a running one of this player's is cancelled. `poll_plan` answers it.
 pub(crate) fn begin_plan(host: &mut dyn ServerHost, player: u128, key: &AeKey, amount: i64, strategy: CalculationStrategy) -> Result<(), String> {
-    let (pos, block, chest) = storage::viewer_for_button(&*host, player).ok_or("no terminal")?;
-    if chest || !storage::is_terminal(&block) {
+    let (dim, pos, terminal) = crafting_grid(&*host, player).ok_or("no terminal")?;
+    if !terminal {
         return Err("not a terminal".into());
     }
-    let dim = host.dimension();
     // fixD: the grid over every level it reaches.
     let parts = joint_grids(dim, pos);
     if parts.is_empty() {
         return Err("Network offline".into());
     }
     let book = pattern_book(&*host, &parts);
-    let stock = planning_stock(host, pos);
+    let stock = planning_stock(host, dim, pos);
     planner::begin(Request { owner: Owner::Player(player), dim, book, stock, output: key.clone(), amount, strategy });
     with_state(|s| s.planning.insert(player, (dim, pos)));
     Ok(())
+}
+
+/// The grid the player's crafting menus work on (level, node, whether a terminal's): an item's linked grid
+/// (`submenu::linked_grid`), else the viewed terminal's.
+fn crafting_grid(host: &dyn Host, player: u128) -> Option<(&'static str, Pos, bool)> {
+    if let Some((dim, pos)) = crate::submenu::linked_grid(player) {
+        return Some((dim, pos, true));
+    }
+    let (pos, block, chest) = storage::viewer_for_button(host, player)?;
+    Some((host.dimension(), pos, !chest && storage::is_terminal(&block)))
 }
 
 /// CraftConfirmMenu.broadcastChanges' `job.isDone()`: None while calculating (or nothing begun, or cancelled);
@@ -1595,9 +1604,10 @@ fn plan_reply(plan: &CraftingPlan) -> String {
 
 /// NetworkCraftingSimulationState's source: the grid's listed contents, each amount replaced by a simulated extraction
 /// when `craftingSimulatedExtraction` is on; only > 0 kept.
-fn planning_stock(host: &mut dyn ServerHost, pos: Pos) -> KeyCounter {
+fn planning_stock(host: &mut dyn ServerHost, dim: &'static str, pos: Pos) -> KeyCounter {
     let simulated = crate::config::config().crafting_simulated_extraction;
-    let listed = if simulated { storage::contents_extractable(host, Scope::Grid(pos), None) } else { storage::contents(host, Scope::Grid(pos), None) };
+    let scope = Scope::Grid(pos);
+    let listed = if simulated { storage::contents_extractable(host, dim, scope, None) } else { storage::contents_in(host, dim, scope, None) };
     // The storage already answered the simulated extraction in one open, so the amounts are taken as they are.
     stock_from(listed, simulated, |_, listed| listed)
 }
@@ -1623,11 +1633,11 @@ pub(crate) fn plan_state(player: u128) -> Option<(bool, i64)> {
 /// CraftAmountMenu.confirm's craftMissingAmount: how much of `key` the network of the player's terminal holds
 /// (`getCachedInventory().get`); None without one.
 pub(crate) fn stored_amount(host: &mut dyn ServerHost, player: u128, key: &AeKey) -> Option<i64> {
-    let (pos, block, chest) = storage::viewer_for_button(&*host, player)?;
-    if chest || !storage::is_terminal(&block) || joint_grids(host.dimension(), pos).is_empty() {
+    let (dim, pos, terminal) = crafting_grid(&*host, player)?;
+    if !terminal || joint_grids(dim, pos).is_empty() {
         return None;
     }
-    Some(storage::contents(host, Scope::Grid(pos), None).into_iter().find(|(k, _)| k == key).map_or(0, |(_, n)| n))
+    Some(storage::contents_in(host, dim, Scope::Grid(pos), None).into_iter().find(|(k, _)| k == key).map_or(0, |(_, n)| n))
 }
 
 /// A CPU of the terminal's grid as CraftConfirmMenu's cycler sees it (CraftingCPURecord): where it is, the number
@@ -1643,8 +1653,7 @@ pub(crate) struct CpuRow {
 /// CraftConfirmMenu.cpuMatches over the grid's CPUs (`ICraftingService.getCpus`, every level of the grid): with a
 /// plan, the free ones with storage for it; before it, all of them.
 pub(crate) fn confirm_cpus(host: &dyn Host, player: u128, bytes: Option<i64>) -> Vec<CpuRow> {
-    let Some((pos, _, _)) = storage::viewer_for_button(host, player) else { return Vec::new() };
-    let dim = host.dimension();
+    let Some((dim, pos, _)) = crafting_grid(host, player) else { return Vec::new() };
     let cpus = joint_cpus(dim, &joint_grids(dim, pos));
     with_state(|s| {
         cpus.iter()
@@ -1742,8 +1751,7 @@ impl From<crate::execution::SubmitError> for StartError {
 }
 
 fn submit(host: &mut dyn ServerHost, player: u128, req: &PlanReq, chosen: usize) -> Result<usize, StartError> {
-    let (pos, _, _) = storage::viewer_for_button(&*host, player).ok_or_else(|| StartError::Other("no terminal".into()))?;
-    let dim = host.dimension();
+    let (dim, pos, _) = crafting_grid(&*host, player).ok_or_else(|| StartError::Other("no terminal".into()))?;
     if pos != req.terminal || dim != req.dim {
         return Err(StartError::Other("another terminal".into()));
     }
@@ -1905,7 +1913,8 @@ pub(crate) fn request_for_machine(host: &mut dyn ServerHost, pos: Pos, key: &AeK
     if with_state(|s| pick_cpu(s, &cpus, 0, 0, false)).is_none() {
         return Err("No CPU is free".into());
     }
-    let stock = planning_stock(host, pos);
+    let here = host.dimension();
+    let stock = planning_stock(host, here, pos);
     planner::begin(Request { owner, dim, book, stock, output: key.clone(), amount: amount.min(i64::from(i32::MAX)), strategy: CalculationStrategy::CraftLess });
     Ok(MachinePlan::Calculating)
 }
@@ -1988,7 +1997,8 @@ pub(crate) fn debug_plan(host: &mut dyn ServerHost, _at: [f64; 3], words: &[&str
             }
             let strategy = if mode.first() == Some(&"less") { CalculationStrategy::CraftLess } else { CalculationStrategy::ReportMissingItems };
             let book = pattern_book(&*host, &parts);
-            let stock = planning_stock(host, pos);
+            let here = host.dimension();
+            let stock = planning_stock(host, here, pos);
             planner::begin(Request { owner, dim, book, stock, output: key, amount, strategy });
             "calculating".to_owned()
         }

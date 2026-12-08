@@ -167,6 +167,20 @@ pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos
     crate::devices::open_block_menu(host, player, pos, &block, false, false)
 }
 
+/// The Cell Workbench hosted by the item in the player's inventory slot `slot` (ItemPlace::PlayerSlot's numbers, the
+/// armour slots 100..=103 included), as an `ItemMenuHost` opens CellWorkbenchMenu: its cell, cards and config are
+/// kept on that item, and it closes when the item leaves the slot. False when nothing opened.
+/// Call it from a server tick: a payload handler cannot read the player's slots.
+pub fn open_item_cell_workbench(host: &mut dyn ServerHost, player: u128, slot: i32) -> bool {
+    crate::wireless::open_workbench(host, player, slot)
+}
+
+/// CraftAmountMenu.open for the item in `slot`, crafting on its linked grid `node`; it returns to no screen.
+/// False when nothing opened. Call it from a server tick: a payload handler cannot read the player's slots.
+pub fn open_craft_amount(host: &mut dyn ServerHost, player: u128, slot: i32, node: super::wireless::LinkedNode, key: &AeKey) -> bool {
+    crate::submenu::open_linked_amount(host, player, slot, (node.dim, node.pos), key.clone())
+}
+
 // ---- The pattern access terminal (AE2's server side serves an addon's variant)
 
 /// The access terminal's display-mode button (ShowPatternProviders), forward and back.
