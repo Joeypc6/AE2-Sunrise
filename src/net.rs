@@ -1555,6 +1555,16 @@ fn rebuild(host: &mut dyn ServerHost, level: LevelRef, net: &mut LevelNet, tick:
     Looks { blocks, lit }
 }
 
+/// An energy cell's (stored, capacity) for its look: its grid's fill, or its own beside a creative cell.
+fn cell_reading(creative: bool, own: Option<(f64, f64)>, group: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    if creative { own } else { group }
+}
+
+/// EnergyCellBlock.getStorageLevelFromFillFactor.
+fn storage_level(ratio: Option<f64>) -> i32 {
+    (4.0 * (ratio.unwrap_or(0.0) + 0.01).clamp(0.0, 1.0)).floor() as i32
+}
+
 /// After a rebuild: the blocks' looks follow their grids (lit parts, smart cables' channels, controllers, energy
 /// cells' charge, formed crafting CPUs, cable arms on parts' backs).
 fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, looks: Looks) {
@@ -1585,13 +1595,15 @@ fn apply_looks(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str, lo
                     },
                 )),
                 Some("energy_cell" | "dense_energy_cell") => {
-                    let ec = g.and_then(|g| Some((n.energy.get(&g.power_root()?).copied().unwrap_or(0.0), group_capacity_c(&n.grids, g, &n.devices, &n.caps).0)));
+                    let group_fill = g.and_then(|g| Some((n.energy.get(&g.power_root()?).copied().unwrap_or(0.0), group_capacity_c(&n.grids, g, &n.devices, &n.caps).0)));
+                    // A creative cell's infinite pool is no cell's charge: beside one, each cell shows what it stores itself.
+                    let creative = g.and_then(GridInfo::power_root).is_some_and(|root| n.power_pools.iter().any(|(r, _, c)| *c && *r == root));
+                    let own = n.node_power.get(p).zip(n.store_caps.get(p)).map(|(e, cap)| (*e, *cap));
+                    let ec = cell_reading(creative, own, group_fill);
                     // Its comparator reading (EnergyCellBlockEntity.getAnalogOutput's level), set with its look: it doesn't tick.
                     let (e, cap) = ec.unwrap_or((0.0, 1.0));
                     crate::comparator::set(dim, *p, crate::comparator::energy_signal(e, cap));
-                    let ratio = ec.map(|(e, cap)| e / cap.max(1.0));
-                    // EnergyCellBlock.getStorageLevelFromFillFactor.
-                    cells.push((*p, (4.0 * (ratio.unwrap_or(0.0) + 0.01).clamp(0.0, 1.0)).floor() as i32));
+                    cells.push((*p, storage_level(ec.map(|(e, cap)| e / cap.max(1.0)))));
                 }
                 _ => {}
             }
@@ -1898,5 +1910,28 @@ mod external_node_tests {
         assert!(!reported_kind(&Reported::Device(passive)).requires_channel);
         remove_external(DIM, [1, 64, 1]);
         assert!(reported(DIM, [1, 64, 1]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod cell_look_tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_beside_a_creative_cell_shows_its_own_charge() {
+        let grid = Some((1.0e9, 1.0e9));
+        assert_eq!(cell_reading(true, Some((0.0, 200_000.0)), grid), Some((0.0, 200_000.0)));
+        assert_eq!(storage_level(cell_reading(true, Some((0.0, 200_000.0)), grid).map(|(e, c)| e / c)), 0);
+        assert_eq!(crate::comparator::energy_signal(0.0, 200_000.0), 0);
+        let half = cell_reading(true, Some((100_000.0, 200_000.0)), grid).unwrap();
+        assert_eq!(storage_level(Some(half.0 / half.1)), 2);
+        assert_eq!(crate::comparator::energy_signal(half.0, half.1), 8);
+    }
+
+    #[test]
+    fn a_cell_without_a_creative_one_shows_its_grids_fill() {
+        assert_eq!(cell_reading(false, Some((0.0, 200_000.0)), Some((200_000.0, 200_000.0))), Some((200_000.0, 200_000.0)));
+        assert_eq!(storage_level(Some(1.0)), 4);
+        assert_eq!(storage_level(None), 0);
     }
 }

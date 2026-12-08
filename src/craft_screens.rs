@@ -192,7 +192,7 @@ pub(crate) fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeK
         return;
     }
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), at, 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), at, 16.0);
     } else if let Some(stack) = stack_of(host, key, 1) {
         d.gui_draw_item_with(&stack, at, None);
     }
@@ -1303,7 +1303,7 @@ fn draw_status(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenVi
                 icon(d, &mut bx, by, [48.0, 144.0]);
                 text(d, &mut bx, by, &k.format_amount(cpu.amount, AmountFormat::Slot));
                 if k.key_type() == KeyType::Fluids {
-                    d.fluid(k.id(), [bx, by], 9.6);
+                    crate::screens::draw_fluid(host, d, k.id(), [bx, by], 9.6);
                 } else if let Some(st) = stack_of(host, k, 1) {
                     d.item_stack(&st, [bx, by], 9.6);
                 }

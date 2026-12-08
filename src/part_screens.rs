@@ -242,7 +242,7 @@ fn draw_key(host: &dyn ClientHost, d: &mut dyn DrawContext, key: &AeKey, stack: 
         return;
     }
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), at, 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), at, 16.0);
         if let Some(l) = label {
             let w = d.text_width(&l);
             d.text(&l, [at[0] + 17.0 - w, at[1] + 9.0], 0xFFFF_FFFF, true);

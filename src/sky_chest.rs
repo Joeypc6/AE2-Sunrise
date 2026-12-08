@@ -199,7 +199,12 @@ pub(crate) fn tank_use(host: &mut dyn ServerHost, click: &BlockClick<'_>) -> Opt
         [-1, 0, 0] => Direction::West,
         _ => Direction::East,
     };
-    fluid_util::interact_with_fluid_handler(host, player, click.hand, level, click.pos, Some(side)).then_some(InteractionResult::SuccessServer)
+    let moved = fluid_util::interact_with_fluid_handler(host, player, click.hand, level, click.pos, Some(side));
+    // The fill reaches clients only as a new update tag: the block entity's own change sends none.
+    if moved && let Some(be) = host.block_entity(level, click.pos) {
+        let _ = be.sync(host);
+    }
+    moved.then_some(InteractionResult::SuccessServer)
 }
 
 /// The tank's fluid and amount from its saved `fluids` (the game's tank list).

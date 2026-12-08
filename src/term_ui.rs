@@ -299,7 +299,7 @@ pub(crate) fn hud(host: &dyn ClientHost, d: &mut dyn DrawContext) {
         .replacen("%s", &key_name(host, &key), 1);
     d.text(&line, [x + 30.0, 18.0], 0xFF00_0000, false);
     if key.key_type() == KeyType::Fluids {
-        d.fluid(key.id(), [x + 8.0, 8.0], 16.0);
+        crate::screens::draw_fluid(host, d, key.id(), [x + 8.0, 8.0], 16.0);
     } else if let Some(st) = stack_of(host, &key, 1) {
         d.gui_draw_item_with(&st, [x + 8.0, 8.0], None);
     }
