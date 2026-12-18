@@ -320,10 +320,12 @@ fn block_color(host: &dyn Host, level: LevelRef, pos: Pos) -> Option<usize> {
 }
 
 fn sneaking(host: &dyn Host, player: u128) -> bool {
-    host.player(player).is_some_and(|p| {
-        let e = p.entity();
-        e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
-    })
+    host.player(player)
+        .and_then(|p| p.body(host))
+        .is_some_and(|b| {
+            let e = b.entity();
+            e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
+        })
 }
 
 /// ColorApplicatorItem.useOn. Some when it took the click.
@@ -421,7 +423,7 @@ impl ItemPart for Applicator {
         };
         crate::cells::ids(&*host);
         let player = host.players().acting_player()?;
-        let uuid = player.entity().uuid(host)?;
+        let uuid = player.uuid();
         let mut stack = event.stack.clone();
         let paint = get_color(&*host, &mut stack)?;
         let color = paint_color(&paint).filter(|c| *c < TRANSPARENT)?;
@@ -446,14 +448,16 @@ impl ItemPart for Applicator {
 
 /// MouseWheelPacket on the server (IMouseWheelItem.onWheel): the held applicator (main hand, then off hand) cycles.
 pub(crate) fn wheel(host: &mut dyn ServerHost, player: u128, up: bool) {
-    if !sneaking(&*host, player) {
+    let Some(body) = host.player(player).and_then(|p| p.body(&*host)) else {
+        return;
+    };
+    let e = body.entity();
+    if !(e.is_shift_key_down(&*host).unwrap_or(false) || e.is_crouching(&*host).unwrap_or(false)) {
         return;
     }
+    let living = LivingRef::new(e);
     for hand in [Hand::Main, Hand::Off] {
-        let Some(held) = host
-            .player(player)
-            .and_then(|p| LivingRef::new(p.entity()).hand_item_owned(&*host, hand))
-        else {
+        let Some(held) = living.hand_item_owned(&*host, hand) else {
             continue;
         };
         if sid(&held) != APPLICATOR {
@@ -472,10 +476,10 @@ pub(crate) fn pick(host: &mut dyn ServerHost, player: u128, pos: Pos) -> bool {
     let Some(level) = here(&*host) else {
         return false;
     };
-    let Some(p) = host.player(player) else {
+    let Some(body) = host.player(player).and_then(|p| p.body(&*host)) else {
         return false;
     };
-    let living = LivingRef::new(p.entity());
+    let living = LivingRef::new(body.entity());
     let hand = [Hand::Off, Hand::Main].into_iter().find(|h| {
         living
             .hand_item_owned(&*host, *h)
@@ -506,10 +510,10 @@ pub(crate) fn client_wheel(host: &mut dyn ClientHost, scroll: f64) -> bool {
     if scroll == 0.0 || host.mod_screen().is_some() {
         return false;
     }
-    let Some(p) = host.local_player() else {
+    let Some(body) = host.local_player().and_then(|p| p.body(&*host)) else {
         return false;
     };
-    let e = p.entity();
+    let e = body.entity();
     if !e.is_shift_key_down(&*host).unwrap_or(false) {
         return false;
     }
