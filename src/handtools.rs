@@ -46,10 +46,12 @@ pub(crate) fn replace_hand(
 }
 
 fn sneaking(host: &dyn Host, player: u128) -> bool {
-    host.player(player).is_some_and(|p| {
-        let e = p.entity();
-        e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
-    })
+    host.player(player)
+        .and_then(|p| p.body(host))
+        .is_some_and(|b| {
+            let e = b.entity();
+            e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
+        })
 }
 
 fn rand() -> f64 {
@@ -72,9 +74,7 @@ impl ItemPart for Staff {
         let Some(p) = host.players().acting_player() else {
             return;
         };
-        let Some(player) = p.entity().uuid(host) else {
-            return;
-        };
+        let player = p.uuid();
         let Some(old) = event.stack.project() else {
             return;
         };
@@ -244,7 +244,10 @@ fn smelt(
     tool: &ItemStack,
 ) -> bool {
     let block = crate::net::block_id(&*host, level, pos);
-    let breaker = host.player(player).map(|p| p.entity());
+    let breaker = host
+        .player(player)
+        .and_then(|p| p.body(&*host))
+        .map(|b| b.entity());
     let Ok(Some(drops)) = level.block_drops(host, pos, Some(tool), breaker) else {
         return false;
     };
@@ -440,7 +443,7 @@ fn entropy_use(
 /// The first water or lava source the player looks at within reach, before any block (`getPlayerPOVHitResult` with
 /// SOURCE_ONLY fluids: Sunrise's ray passes fluids, so the ray is walked here).
 fn aimed_source(host: &dyn Host, level: LevelRef, player: u128) -> Option<(Pos, Pos)> {
-    let e = host.player(player)?.entity();
+    let e = host.player(player)?.body(host)?.entity();
     let eye = e.eye_position(host)?;
     let look = e.view_vector(host)?;
     let reach = 5.0;
@@ -544,9 +547,7 @@ impl ItemPart for Entropy {
         let Some(p) = host.players().acting_player() else {
             return;
         };
-        let Some(player) = p.entity().uuid(host) else {
-            return;
-        };
+        let player = p.uuid();
         let Some(old) = event.stack.project() else {
             return;
         };
@@ -733,7 +734,7 @@ fn compass_tick(host: &mut dyn ServerHost, player: u128) {
     if !carries {
         return;
     }
-    let Some(at) = p.entity().position(&*host) else {
+    let Some(at) = p.body(&*host).and_then(|b| b.entity().position(&*host)) else {
         return;
     };
     let from = [(at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4];
@@ -777,7 +778,8 @@ pub(crate) fn compass_property(host: &dyn ClientHost) -> f32 {
     let (needle, from) = *NEEDLE.lock().unwrap_or_else(|e| e.into_inner());
     let yaw = host
         .local_player()
-        .and_then(|p| p.entity().rotation(host))
+        .and_then(|p| p.body(host))
+        .and_then(|b| b.entity().rotation(host))
         .map_or(0.0, |r| r[0]);
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

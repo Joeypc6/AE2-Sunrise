@@ -2088,3 +2088,474 @@ skip "slice 5: Swim Speed, Flight Drift and Evasion cards moving or hitting a pl
 skip "slice 5: Auto Feeding, Auto Stock and ME Recharging cards against a linked grid, and the Wireless Access Point link slot linking a piece"
 skip "slice 5: Portable Workbench (hotkey C) and Pick-Craft (hotkey V) opening AE2 screens"
 skip "slice 5: the worn GeckoLib model in third person"
+
+
+# Slice 6: Quantum Crafter, Quantum Crafter Terminal, three buses, Throughput Monitor, polish and the worn model.
+# ---- Slice 6 helpers: the crafter sits at CR on the fixture's ME_PORT; its screen origin is OX OY from pattern slot 0 (8, 42).
+section "advanced_ae: slice 6 fixture"
+me_network 24 100 0
+cmd "setblock 25 100 2 ae2:fluix_glass_cable"; cmd "item replace block $ME_DRIVE container.0 with ae2:item_storage_cell_64k 1"; w 30
+CR="25 100 3"
+CR_STICKS='ae2:crafting_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:oak_planks|0|0|","1*minecraft:oak_planks|0|0|"],out:["4*minecraft:stick|0|0|"],grid:["0","3"]}}]'
+cr_new(){ cmd "setblock $CR minecraft:air"; w 5; cmd "setblock $CR advanced_ae:quantum_crafter[facing=${1:-north}]"; w 20; }
+cr_put(){ cmd "item replace block $CR container.$1 with $2 ${3:-1}"; }
+# N: speed cards in the four card slots.
+cr_cards(){ local i; for i in 0 1 2 3; do cr_put $((27 + i)) $([ $i -lt $1 ] && echo ae2:speed_card || echo minecraft:air); done; }
+cr_open(){
+  local x y
+  face $CR; c interact $CR >/dev/null; w 10
+  read -r x y <<< "$(aae_widget 100000)"
+  [ -n "${x:-}" ] || { aae_close; face $CR; c interact $CR >/dev/null; w 15; read -r x y <<< "$(aae_widget 100000)"; }
+  [ -n "${x:-}" ] || { no "the crafter screen opened" "$(c screen | head -c 300)"; return 1; }
+  OX=$((x - 8)); OY=$((y - 42))
+}
+# KEY: a scalar or array of the crafter's block data.
+cr_get(){ local k=$1; shift; ae2say data get block ${*:-$CR} | python3 -c '
+import re, sys
+text, key = sys.stdin.read(), sys.argv[1]
+m = re.search(r"[{ ]%s: (\[[^\]]*\]|[-0-9.]+[bL]?)" % key, text)
+print(m.group(1) if m else "?")' "$k"; }
+# ITEM [X Y Z]: how many of ITEM a container holds.
+cr_have(){ local item=$1; shift; aae_items ${*:-$CR} | tr ' ' '\n' | awk -F'[=*]' -v i="$item" '$2 == i {s += $3} END {print s + 0}'; }
+cr_sticks(){ cr_have minecraft:stick "$@"; }
+# SLOT: the container slot's tile in a screenshot-free check: "item xcount" or "empty".
+cr_slot(){ aae_slot "$1" $CR; }
+# ITEM N: puts N of ITEM into the network and waits for them to settle.
+cr_insert(){ local n=$2; while [ "$n" -gt 0 ]; do me_insert "$1" $((n > 64 ? 64 : n)) || return 1; n=$((n - 64)); done; w 20; }
+# ITEM...: how many of each the network holds (up to a stack), space separated.
+cr_net(){ local i out=""; for i in "$@"; do out="$out $(me_count $i)"; done; echo ${out# }; }
+# SLOT: the saved keep amounts of one pattern slot, as the list the block stores.
+cr_keep(){ ae2say data get block $CR | python3 -c '
+import re, sys
+m = re.search(r"keep: \[(.*?)\], sigs", sys.stdin.read(), re.S)
+lists = re.findall(r"\[L;[^\]]*\]", m.group(1)) if m else []
+print(lists[int(sys.argv[1])] if int(sys.argv[1]) < len(lists) else "?")' "$1"; }
+# The config screen's top-left from the GUI size (176 x 141, centred); fields are 56 x 16 so a pixel's rounding does not matter.
+cr_cfg_origin(){ local gw gh; read -r gw gh <<< "$(c ui | python3 -c 'import json, sys; g = json.load(sys.stdin)["gui_size"]; print(int(g[0]), int(g[1]))')"; CX=$(((gw - 176) / 2)); CY=$(((gh - 141 + 1) / 2)); }
+cr_cfg_at(){ c click-at $((CX + $1)) $((CY + $2)) >/dev/null; w 8; }
+# The crafter's toolbar and per-slot buttons, in screen pixels from the origin.
+CR_EXPORT="-10 16"; CR_SHOW="-10 36"; CR_SIDES="-10 56"
+cr_toggle(){ aae_at $((17 + 18 * $1)) 68; }
+cr_config(){ aae_at $((17 + 18 * $1)) 32; }
+# N: a fresh crafter with the stick pattern, N speed cards and ME export off, so its crafts stay in the output slots (a frozen game reads them exactly).
+cr_manual(){ cr_new north; cr_put 0 "$CR_STICKS"; cr_cards "${1:-0}"; w 5; cr_open; aae_at $CR_EXPORT; aae_close; }
+# The terminal's screen origin from the first inventory slot (8, 86).
+tm_origin(){ local x y; read -r x y <<< "$(aae_widget 9)"; OX=$((x - 8)); OY=$((y - 86)); }
+tm_open(){ c tp 25.5 100 5.5 >/dev/null; w 5; c look-at 25.5 100.5 2.8 >/dev/null; w 3; c interact 25 100 2 >/dev/null; w 15; tm_origin; }
+# ROW COL: a crafter's pattern enable button on the terminal's list.
+tm_toggle(){ aae_at $((12 + 18 * $2)) $((44 + 54 * $1)); }
+CR_BUTTON='ae2:crafting_pattern[custom_data={"ae2:pattern":{in:["1*minecraft:birch_planks|0|0|"],out:["1*minecraft:birch_button|0|0|"],grid:["0"]}}]'
+
+
+section "advanced_ae: slice 6 fixture"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+c tp 28 101 8 >/dev/null; w 20
+aae_creative
+me_online "the network fixture is online for slice 6" $ME_CONTROLLER
+for p in "24 100 2" "26 100 2" "24 100 3" "26 100 3" "25 100 4" "25 101 3" "$CR"; do cmd "setblock $p minecraft:air"; done
+cmd "setblock 25 100 2 ae2:fluix_glass_cable"
+w 10
+
+section "advanced_ae: slice 6 Quantum Crafter placed by hand joins the grid and opens its screen"
+check "before placing, the cable does not reach south" "$(aae_state 25 100 2)" "south=false"
+c tp 25.5 100 5.5 >/dev/null; w 5; c look-at 25.5 100.0 3.5 >/dev/null; w 3
+hand advanced_ae:quantum_crafter
+c interact 25 99 3 up >/dev/null; w 10
+check "a crafter placed by hand faces back at the player" "$(aae_state $CR)" "advanced_ae:quantum_crafter\[facing=south"
+me_online "the placed crafter is online at ME_PORT" $CR
+check "the crafter takes a channel" "$(me_node $CR)" "channels=1 "
+check "the cable connects to the crafter" "$(aae_state 25 100 2)" "south=true"
+cr_new north
+cr_open
+check "the screen is titled Quantum Crafter" "$(aae_title)" "^Quantum Crafter$"
+same "the menu has 32 container slots" "$(aae_container_slots)" 32
+same "pattern slot 0, output slot 9 and upgrade slot 27 sit at upstream's places" "$(aae_widget 100000) / $(aae_widget 100009) / $(aae_widget 100027)" \
+  "$((OX + 8)) $((OY + 42)) / $((OX + 8)) $((OY + 87)) / $((OX + 186)) $((OY + 8))"
+shot cr-screen
+PNG=$(aae_png cr-screen); K=$(aae_scale "$PNG")
+aae_drawn "the screen background draws" 20000 "$PNG" panel $OX $OY $((OX + 176)) $((OY + 219)) $K
+same "the screen draws no missing-texture pixels" "$(aae_px "$PNG" magenta $((OX - 20)) $OY $((OX + 200)) $((OY + 219)) $K)" 0
+cmd "item replace entity @s hotbar.1 with minecraft:oak_planks 5"; cmd "item replace entity @s hotbar.2 with $CR_STICKS 1"; w 3
+aae_click_slot 1; aae_click_slot 300
+same "oak planks on a pattern slot stay on the cursor" "$(aae_carried) / $(cr_slot 0)" "minecraft:oak_planks x5 / empty"
+aae_click_slot 1
+aae_click_slot 2; aae_click_slot 300
+same "a crafting pattern goes into pattern slot 0" "$(cr_slot 0) / $(aae_carried)" "ae2:crafting_pattern x1 / -"
+cr_toggle 0
+same "the enable button of pattern 0 turns it on" "$(cr_get enabled)" "[B; 1b, 0b, 0b, 0b, 0b, 0b, 0b, 0b, 0b]"
+cr_toggle 0
+same "pressing it again turns it off" "$(cr_get enabled)" "[B; 0b, 0b, 0b, 0b, 0b, 0b, 0b, 0b, 0b]"
+aae_close; cmd "clear @s"
+
+section "advanced_ae: slice 6 the crafter crafts from the grid into the grid"
+cr_insert minecraft:oak_planks 16
+w 40
+same "a disabled pattern idles: the 16 planks stay in the network" "$(cr_net minecraft:oak_planks minecraft:stick)" "16 0"
+cr_open; cr_toggle 0; aae_close
+eventually "the enabled pattern turns 16 planks into 32 sticks in the network" 20 10 "^0 32$" cr_net minecraft:oak_planks minecraft:stick
+check "the crafter is idle again, working=false" "$(aae_state $CR)" "working=false"
+
+
+section "advanced_ae: slice 6 power draw and speed cards"
+cr_manual 0
+same "pressing the ME export button turns it off" "$(cr_get me_export)" 0b
+cr_insert minecraft:oak_planks 512
+aae_cell 1000000
+aae_freeze; A=$(aae_stored); aae_step 100; B=$(aae_stored); aae_unfreeze
+IDLE=$(python3 -c "print(($A - $B) / 100)")
+cr_open; aae_freeze
+A=$(aae_stored); cr_toggle 0; aae_step 100; B=$(aae_stored)
+same "with no speed card the crafter makes one craft a tick: 400 sticks in 100 ticks" "$(cr_sticks)" 400
+DRAW=$(python3 -c "print($A - $B - 100 * $IDLE)")
+echo "  the crafter drew $DRAW AE beyond idle over 100 crafts"
+same "each craft draws about 13 AE from the grid (1000 to 1500 per 100 crafts)" "$(aae_within "$DRAW" 1000 1500)" yes
+aae_unfreeze; aae_close; aae_creative
+cr_manual 0
+cr_open; aae_freeze; cr_toggle 0; aae_step 1
+same "no speed card: 4 sticks after 1 tick" "$(cr_sticks)" 4
+aae_unfreeze; aae_close
+cr_manual 4
+cr_open; aae_freeze; cr_toggle 0; aae_step 1
+same "four speed cards: 64 crafts a tick, 256 sticks after 1 tick" "$(cr_sticks)" 256
+aae_unfreeze; cr_insert minecraft:oak_planks 640
+eventually "the crafter fills its 18 output slots" 30 10 "^1152$" cr_sticks
+aae_freeze; aae_step 5
+same "the 18 output slots stop the crafter at 1152 sticks (18 x 64)" "$(cr_sticks)" 1152
+aae_unfreeze; aae_close
+
+section "advanced_ae: slice 6 keep and limit in the Pattern Config screen, and Back returns to the crafter"
+CR_SPRUCE=${CR_STICKS//oak_planks/spruce_planks}
+cr_new north; cr_put 0 "$CR_SPRUCE"; cr_put 1 "$CR_BUTTON"; w 5
+cr_insert minecraft:spruce_planks 64
+cr_open; cr_config 0; w 5
+same "the config button opens the Pattern Configuration screen" "$(aae_title)" "Pattern Configuration"
+cr_cfg_origin
+cr_cfg_at 136 32; c type 32 >/dev/null; w 3; c key enter tap >/dev/null; w 8
+same "typing 32 and Enter sets the first input's keep amount" "$(cr_keep 0)" "[L; 32L, 0L]"
+shot cr-config
+cr_cfg_at 161 11
+same "the Back button returns to the Quantum Crafter" "$(aae_title)" "Quantum Crafter"
+cr_toggle 0; aae_close
+eventually "keep 32 spruce planks: 16 crafts use 32 of 64 planks and leave 32" 20 10 "^32 64$" cr_net minecraft:spruce_planks minecraft:stick
+w 60
+same "the crafter then stops at the kept 32 planks" "$(me_count minecraft:spruce_planks)" 32
+cr_new north; cr_put 0 "$CR_BUTTON"; cr_cards 4; w 5; cr_open; aae_at $CR_EXPORT; cr_config 0; w 5
+cr_cfg_origin
+cr_cfg_at 136 119; c type 5 >/dev/null; w 3; c key enter tap >/dev/null; w 8
+same "typing 5 and Enter sets the output limit of pattern 0" "$(cr_get limit)" "[L; 5L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]"
+cr_cfg_at 161 11; aae_close
+
+
+section "advanced_ae: slice 6 the side panel sends crafts to the allowed side only"
+cr_manual 0
+cmd "setblock 25 100 4 minecraft:chest"; cmd "setblock 24 100 3 minecraft:chest"; cmd "setblock 26 100 3 minecraft:chest"; w 5
+cr_open
+shot cr-export-off
+aae_at $CR_SIDES
+shot cr-sides
+aae_at 104 111
+same "allowing the BACK side saves its bit" "$(cr_get sides)" 2
+aae_at 64 111
+same "the panel's clear button removes it again" "$(cr_get sides)" 0
+aae_at 104 111; aae_at 115 68
+aae_close
+cr_insert minecraft:oak_planks 64
+cr_open; cr_toggle 0; aae_close
+eventually "the sticks go to the chest behind the crafter" 20 10 "^[1-9][0-9]*$" cr_sticks 25 100 4
+w 40
+same "none go to the chests beside it or stay in its output slots" "$(cr_sticks 24 100 3) $(cr_sticks 26 100 3) $(cr_sticks)" "0 0 0"
+cmd "setblock 25 100 4 minecraft:air"; cmd "setblock 24 100 3 minecraft:air"; cmd "setblock 26 100 3 minecraft:air"
+
+section "advanced_ae: slice 6 the redstone card and its mode button"
+cr_manual 0; cr_put 31 ae2:redstone_card; w 5
+cr_open
+aae_at -10 16
+same "the redstone button turns Ignore into Active without signal" "$(cr_get redstone)" 1
+aae_at -10 16
+same "and then Active with signal" "$(cr_get redstone)" 2
+aae_close
+cr_insert minecraft:oak_planks 64
+cr_open; cr_toggle 0; aae_close
+w 40
+same "Active with signal: no signal, no crafts" "$(cr_sticks)" 0
+cmd "setblock 25 101 3 minecraft:redstone_block"
+eventually "with a redstone block beside it the crafter crafts" 20 10 "^[1-9][0-9]*$" cr_sticks
+cmd "setblock 25 101 3 minecraft:air"
+cr_open; aae_at -10 16
+same "the button wraps back to Ignore" "$(cr_get redstone)" 0
+aae_close
+
+section "advanced_ae: slice 6 the crafter's settings, patterns and cards persist across kit_relaunch"
+cr_manual 0
+cr_put 31 ae2:redstone_card; cr_put 4 "$CR_BUTTON"; w 5
+cmd "setblock 25 100 4 minecraft:chest"; w 3
+cr_open
+aae_at -10 16
+aae_at -10 76; aae_at 104 111; aae_at 115 68
+cr_toggle 0
+cr_config 0; w 5; cr_cfg_origin
+cr_cfg_at 136 32; c type 12 >/dev/null; w 3; c key enter tap >/dev/null; w 8
+cr_cfg_at 161 11
+cr_config 4; w 5; cr_cfg_origin
+cr_cfg_at 136 119; c type 9 >/dev/null; w 3; c key enter tap >/dev/null; w 8
+cr_cfg_at 161 11
+aae_close
+cr_snap(){ echo "$(cr_get enabled) $(cr_get me_export) $(cr_get sides) $(cr_get redstone) $(cr_keep 0) $(cr_get limit) $(cr_slot 0) $(cr_slot 4) $(cr_slot 31)"; }
+BEFORE=$(cr_snap)
+echo "  before: $BEFORE"
+check "the saved settings are what was set" "$BEFORE" "^\[B; 1b, 0b, 0b, 0b, 0b, 0b, 0b, 0b, 0b\] 0b 2 1 \[L; 12L, 0L\] \[L; 0L, 0L, 0L, 0L, 9L,"
+aae_reload
+me_online "after the restart the crafter is back on the network" $CR
+same "after the restart the pattern, switches, sides, redstone mode, keep, limit and cards are unchanged" "$(cr_snap)" "$BEFORE"
+cr_insert minecraft:oak_planks 64
+eventually "after the restart the crafter still crafts into the chest behind it" 30 10 "^[1-9][0-9]*$" cr_sticks 25 100 4
+cmd "setblock 25 100 4 minecraft:air"
+
+
+section "advanced_ae: slice 6 Quantum Crafter Terminal on a cable lists the crafters of its grid"
+TA="24 100 2"; TB="26 100 2"
+for p in "$CR" "$TA" "$TB" "25 100 4"; do cmd "setblock $p minecraft:air"; done
+cmd "setblock 25 100 2 ae2:fluix_glass_cable"; w 10
+cmd "setblock 25 100 2 ae2:cable_bus{cable:\"ae2:fluix_glass_cable\",p3:{id:\"advanced_ae:quantum_crafter_terminal\"}}"; w 20
+me_online "the terminal part is online on the cable" 25 100 2 3
+for p in "$TA" "$TB"; do cmd "setblock $p advanced_ae:quantum_crafter"; done
+w 20
+cmd "item replace block $TA container.0 with $CR_STICKS 1"
+cmd "item replace block $TB container.0 with $CR_STICKS 1"
+cmd "item replace block $TB container.1 with $CR_BUTTON 1"
+w 5
+me_online "the crafter west of the cable is online" $TA
+me_online "the crafter east of the cable is online" $TB
+tm_open
+same "using the terminal opens its screen" "$(aae_title)" "Quantum Crafter T."
+shot tm-screen
+PNG=$(aae_png tm-screen); K=$(aae_scale "$PNG")
+same "the terminal screen draws no missing-texture pixels" "$(aae_px "$PNG" magenta $((OX - 20)) $OY $((OX + 195)) $((OY + 170)) $K)" 0
+# N: scrolls the crafter list N rows down (negative: up).
+tm_scroll(){ local i; for i in $(seq 1 ${1#-}); do c scroll-at $((OX + 100)) $((OY + 40)) $([ "${1:0:1}" = - ] && echo 1 || echo -1) >/dev/null; done; w 5; }
+tm_toggle 0 0
+same "the first listed crafter's slot 0 toggles from the terminal (the west crafter, sorted by position)" "$(cr_get enabled $TA | cut -c1-6) $(cr_get enabled $TB | cut -c1-6)" "[B; 1b [B; 0b"
+tm_scroll 3
+tm_toggle 0 0
+same "scrolled three lines the second crafter's slot 0 toggles" "$(cr_get enabled $TA | cut -c1-6) $(cr_get enabled $TB | cut -c1-6)" "[B; 1b [B; 1b"
+tm_scroll -3
+tm_toggle 0 0
+same "toggling the first slot again turns it off" "$(cr_get enabled $TA | cut -c1-6)" "[B; 0b"
+aae_at 20 44; w 10
+same "the first slot's config button opens the Pattern Configuration" "$(aae_title)" "Pattern Configuration"
+cr_cfg_origin; cr_cfg_at 161 11
+same "the Back button returns to the terminal" "$(aae_title)" "Quantum Crafter T."
+tm_origin
+# MODE: the show-mode button (visible, not full, all) is at (-12, 36); the second crafter's Show toggle is off in step 2.
+aae_close
+CR=$TB; cr_open; aae_at $CR_SHOW
+same "the crafter's show button hides it from the terminal" "$(cr_get show $TB)" 0b
+aae_close; CR="25 100 3"
+tm_open; tm_scroll 3; tm_toggle 0 0
+same "in Visible mode a hidden crafter is not listed (the scrolled press hits the first crafter again)" "$(cr_get enabled $TA | cut -c1-6) $(cr_get enabled $TB | cut -c1-6)" "[B; 1b [B; 1b"
+aae_at -12 36
+tm_scroll 3; tm_toggle 0 0
+same "in Not full mode it is still not listed" "$(cr_get enabled $TA | cut -c1-6) $(cr_get enabled $TB | cut -c1-6)" "[B; 0b [B; 1b"
+aae_at -12 36
+tm_scroll 3; tm_toggle 0 0
+same "in All mode the hidden crafter is listed and toggles" "$(cr_get enabled $TA | cut -c1-6) $(cr_get enabled $TB | cut -c1-6)" "[B; 0b [B; 0b"
+shot tm-all
+aae_close
+for p in "25 100 2" "$TA" "$TB"; do cmd "setblock $p minecraft:air"; done
+cmd "setblock 25 100 2 ae2:fluix_glass_cable"
+
+
+section "advanced_ae: slice 6 buses: the stock export bus keeps a chest topped up, and the buses open their screens"
+BUS="25 100 2"; BCH="24 100 2"
+bus_new(){ cmd "setblock $BUS minecraft:air"; cmd "setblock $BCH minecraft:air"; w 5; cmd "setblock $BCH minecraft:chest"; cmd "setblock $BUS ae2:cable_bus{cable:\"ae2:fluix_glass_cable\",p4:{id:\"$1\"}}"; w 20; }
+bus_open(){ c tp 26.5 100 2.5 >/dev/null; w 5; c look-at 25.19 100.5 2.5 >/dev/null; w 3; c interact $BUS >/dev/null; w 10; }
+cmd "setblock $CR minecraft:air"; w 3
+bus_new advanced_ae:stock_export_bus_part
+me_online "the stock export bus is online" $BUS 4
+cr_insert minecraft:cobblestone 512
+cmd "item replace block $BCH container.0 with minecraft:cobblestone 56"
+cmd "data merge block $BUS {p4:{nbt:{ghosts:\"minecraft:cobblestone|0|0| 64;;;;;;;;;;;;;;;;;\"}}}"; w 10
+eventually "the stock bus tops the chest up from 56 to the configured 64 cobblestone" 60 10 "^64$" cr_have minecraft:cobblestone $BCH
+w 40
+same "and stops at 64" "$(cr_have minecraft:cobblestone $BCH)" 64
+cmd "item replace block $BCH container.0 with minecraft:cobblestone 44"; w 3
+eventually "taking 20 out of the chest has the bus refill it to 64" 60 10 "^64$" cr_have minecraft:cobblestone $BCH
+bus_open
+shot bus-stock
+check "using the stock bus opens its screen" "$(c screen | head -c 200)" "screen"
+aae_close
+for p in advanced_ae:import_export_bus_part advanced_ae:advanced_io_bus_part; do
+  bus_new $p
+  me_online "$p is online" $BUS 4
+  bus_open
+  check "$p opens a screen" "$(c screen | head -c 200)" "screen"
+  aae_close
+done
+cmd "setblock $BUS minecraft:air"; cmd "setblock $BCH minecraft:air"
+
+# The upgrade card slots of the open bus screen: the column right of the panel.
+bus_cards(){ c ui | python3 -c 'import json, sys; print(sum(1 for w in json.load(sys.stdin)["widgets"] if w["id"].startswith("slot-1000") and w["bounds"][0] > 360))'; }
+bus_have_ge(){ [ "$(cr_have "$1" $BCH)" -ge "$2" ] && echo yes || echo no; }
+
+section "advanced_ae: sweep ME Import Export Bus exports its filter and imports what the filter excludes, never the export"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+c tp 28 101 8 >/dev/null; w 10
+aae_creative
+cmd "setblock $CR minecraft:air"; w 3
+bus_new advanced_ae:import_export_bus_part
+me_online "the import export bus is online" $BUS 4
+cr_insert minecraft:cobblestone 256
+cmd "item replace block $BCH container.0 with minecraft:flint 8"
+cmd "item replace block $BCH container.1 with minecraft:sand 5"
+cmd "data merge block $BUS {p4:{nbt:{ghosts:\"minecraft:cobblestone|0|0| 1;;;;;;;;;;;;;;;;;\"}}}"; w 10
+eventually "the bus exports its filter item, cobblestone, into the chest" 40 20 "^yes$" bus_have_ge minecraft:cobblestone 8
+eventually "and imports the flint, which the filter does not list, out of the chest" 40 20 "^0$" cr_have minecraft:flint $BCH
+eventually "and the sand" 40 20 "^0$" cr_have minecraft:sand $BCH
+same "the network took the 8 flint" "$(me_count minecraft:flint)" 8
+same "the network took the 5 sand" "$(me_count minecraft:sand)" 5
+COB0=$(cr_have minecraft:cobblestone $BCH); w 60; COB1=$(cr_have minecraft:cobblestone $BCH); w 60; COB2=$(cr_have minecraft:cobblestone $BCH)
+echo "  chest cobblestone over time: $COB0 $COB1 $COB2"
+same "the exported cobblestone is not imported again: the chest count only grows" "$([ "$COB0" -le "$COB1" ] && [ "$COB1" -le "$COB2" ] && [ "$COB2" -gt 0 ] && echo yes || echo no)" yes
+cmd "item replace block $BCH container.0 with minecraft:flint 4"
+eventually "a flint put in later is imported too" 40 20 "^0$" cr_have minecraft:flint $BCH
+bus_open
+same "using the import export bus opens its screen with 5 card slots" "$(bus_cards)" 5
+shot bus-ie
+aae_close
+
+section "advanced_ae: sweep ME Advanced IO Bus stocks, trims with Regulate, imports unlisted items and takes 8 cards"
+bus_new advanced_ae:advanced_io_bus_part
+me_online "the advanced io bus is online" $BUS 4
+cmd "item replace block $BCH container.0 with minecraft:cobblestone 40"
+cmd "item replace block $BCH container.1 with minecraft:gravel 8"
+cmd "data merge block $BUS {p4:{nbt:{ghosts:\"minecraft:cobblestone|0|0| 64;;;;;;;;;;;;;;;;;\"}}}"; w 10
+eventually "it stocks the 40 cobblestone up to the configured 64" 40 20 "^64$" cr_have minecraft:cobblestone $BCH
+eventually "and imports the gravel the config does not list" 40 20 "^0$" cr_have minecraft:gravel $BCH
+same "the network took the 8 gravel" "$(me_count minecraft:gravel)" 8
+w 60
+same "the stock stops at 64" "$(cr_have minecraft:cobblestone $BCH)" 64
+cmd "item replace block $BCH container.0 with minecraft:cobblestone 64"
+cmd "item replace block $BCH container.1 with minecraft:cobblestone 36"
+eventually "with Regulate on (the default) the 36 above the target are imported again" 60 20 "^64$" cr_have minecraft:cobblestone $BCH
+bus_open
+OX=179; OY=24
+shot bus-aio
+same "the advanced io bus screen has 8 card slots" "$(bus_cards)" 8
+aae_at -12 36
+check "the Regulate button turns Regulate off" "$(ae2say data get block $BUS)" 'regulate_stock": "NO"'
+aae_close
+cmd "item replace block $BCH container.0 with minecraft:cobblestone 64"
+cmd "item replace block $BCH container.1 with minecraft:cobblestone 36"
+cmd "item replace block $BCH container.2 with minecraft:gravel 5"
+eventually "with Regulate off the unlisted gravel is still imported" 40 20 "^0$" cr_have minecraft:gravel $BCH
+w 100
+same "and the 36 cobblestone above the target stay in the chest" "$(cr_have minecraft:cobblestone $BCH)" 100
+bus_open; aae_at -12 36
+check "the Regulate button turns Regulate on again" "$(ae2say data get block $BUS)" 'regulate_stock": "YES"'
+aae_close
+eventually "and the excess is trimmed back to 64" 80 20 "^64$" cr_have minecraft:cobblestone $BCH
+hand ae2:speed_card 8
+bus_open
+aae_click_slot 0 shift
+aae_close
+same "8 speed cards fit the 8 card slots" "$(ae2say data get block $BUS | grep -o 'Slot: 7[2-9]b, id: "ae2:speed_card"' | wc -l)" 8
+cmd "clear @s"
+cmd "setblock $BUS minecraft:air"; cmd "setblock $BCH minecraft:air"
+
+section "advanced_ae: sweep ME Throughput Monitor and its Configurator: rates up and down, the window cycle and an item switch"
+cmd "gamemode creative"; cmd "clear @s"; cmd "kill @e[type=item]"
+for p in "26 100 2" "27 100 2" "28 100 2"; do cmd "setblock $p minecraft:air"; done
+cmd "setblock $BUS minecraft:air"; cmd "setblock $BCH minecraft:air"; w 5
+cmd "setblock $BCH minecraft:chest"
+cmd "setblock $BUS ae2:cable_bus{cable:\"ae2:fluix_glass_cable\",p3:{id:\"advanced_ae:throughput_monitor\"},p4:{id:\"ae2:export_bus\"}}"; w 20
+me_online "the monitor is online beside an export bus" $BUS 3
+# The monitor's second line as the server saved it.
+mon_text(){ ae2say data get block $BUS | grep -o 'text: "[^"]*"' | head -1; }
+mon_key(){ ae2say data get block $BUS | grep -o 'key: "[^"]*"' | head -1; }
+mon_press(){ c tp 25.5 100 5.5 >/dev/null; w 3; c look-at 25.5 100.5 2.8 >/dev/null; w 3; c interact $BUS >/dev/null; w 5; }
+hand minecraft:cobblestone 1
+mon_press
+check "a held item configures the monitor to cobblestone" "$(mon_key)" "cobblestone"
+w 60
+cr_insert minecraft:cobblestone 128
+eventually "items arriving show a positive rate per second" 40 20 'text: "+[0-9.]*/s"' mon_text
+cmd "data merge block $BUS {p4:{nbt:{ghosts:\"minecraft:cobblestone|0|0| 1;;;;;;;;;;;;;;;;;\"}}}"
+eventually "items leaving show a negative rate per second" 60 20 'text: "-[0-9.]*/s"' mon_text
+hand advanced_ae:throughput_monitor_configurator 1
+for unit in /m /10m /t /s /m; do
+  mon_press
+  eventually "the configurator's next press shows the rate per $unit" 20 10 "text: \"[+-]\\?[0-9.]*$unit\"" mon_text
+done
+hand minecraft:iron_ingot 1
+mon_press
+eventually "switching the item to iron starts the rate over at 0 (the cobblestone rate is gone)" 20 5 'text: "0/m"' mon_text
+check "the monitor tracks iron" "$(mon_key)" "iron_ingot"
+hand minecraft:cobblestone 1
+mon_press
+eventually "switching back to cobblestone starts over too, in the same window" 20 5 'text: "0/m"' mon_text
+eventually "and the falling rate returns" 60 20 'text: "-[0-9.]*/m"' mon_text
+cmd "setblock 26 100 2 ae2:fluix_glass_cable"; cmd "setblock 26 100 2 minecraft:air"; cmd "setblock 26 100 2 ae2:fluix_glass_cable"; w 20
+cmd "clear @s"; cmd "gamemode spectator"; c tp 25.5 100.6 4.2 >/dev/null; w 10; c look-at 25.5 100.55 2.8 >/dev/null
+c key f1 tap >/dev/null; w 20; shot monitor-face; c key f1 tap >/dev/null; cmd "gamemode creative"; w 3
+cmd "setblock $BUS minecraft:air"; cmd "setblock $BCH minecraft:air"; cmd "setblock $BUS ae2:fluix_glass_cable"; w 5
+
+section "advanced_ae: sweep slice 6 crafting recipes and the ExtendedAE circuit cutter recipe"
+cmd "gamemode creative"; cmd "clear @s"
+SS=advanced_ae:shattered_singularity; QA=advanced_ae:quantum_accelerator; QU=advanced_ae:quantum_unit; QP=advanced_ae:quantum_processor
+aae_craft quantumcrafter advanced_ae:quantum_crafter 1 $SS $QA $SS ae2:cell_component_64k $QU ae2:cell_component_64k $SS $QA $SS
+aae_craft quantum_crafter_terminal advanced_ae:quantum_crafter_terminal 1 ae2:pattern_access_terminal $QP - - - - - - -
+aae_craft stock_export_bus advanced_ae:stock_export_bus_part 1 ae2:calculation_processor ae2:export_bus ae2:logic_processor - - - - - -
+aae_craft import_export_bus advanced_ae:import_export_bus_part 1 ae2:import_bus ae2:logic_processor ae2:export_bus - - - - - -
+aae_craft advanced_io_bus advanced_ae:advanced_io_bus_part 1 ae2:speed_card $QP ae2:speed_card advanced_ae:import_export_bus_part $QP advanced_ae:stock_export_bus_part ae2:speed_card $QP ae2:speed_card
+aae_craft throughput_monitor advanced_ae:throughput_monitor 1 ae2:calculation_processor ae2:storage_monitor - - - - - - -
+aae_craft throughput_monitor_configurator advanced_ae:throughput_monitor_configurator 1 - - ae2:speed_card - minecraft:iron_ingot - minecraft:iron_ingot - -
+cmd "setblock 30 100 10 minecraft:air"; cmd "kill @e[type=item]"
+CUT="34 100 12"
+cmd "setblock $CUT minecraft:air"; cmd "setblock $CUT extendedae:circuit_cutter"; w 20
+cmd "item replace block $CUT container.0 with advanced_ae:quantum_alloy_block 1"
+cmd "data merge block $CUT {internalCurrentPower:100000.0d,fluids:[{Fluid:\"minecraft:water\",Amount:300}]}"
+eventually "ExtendedAE's circuit cutter turns a quantum alloy block and 100 mB of water into 9 printed quantum processors" 20 30 "printed_quantum_processor\*9" aae_items $CUT
+check "the cutter used 100 mB of the water" "$(ae2say data get block $CUT)" 'Amount: 200'
+cmd "setblock $CUT minecraft:air"
+
+section "advanced_ae: sweep hover text of the Quantum Upgrade Base card and the 23 upgrade cards"
+cmd "clear @s"; cmd "gamemode survival"
+i=0
+for b in quantum_upgrade_base $UPCARDS; do
+  if [ $i -lt 9 ]; then slot=hotbar.$i; else slot=inventory.$((i - 9)); fi
+  cmd "item replace entity @s $slot with advanced_ae:$b"; i=$((i + 1))
+done
+w 5; c close >/dev/null; w 3; c open-inventory >/dev/null; w 10
+shot card-tip-none
+i=0
+for b in quantum_upgrade_base $UPCARDS; do
+  read -r x y <<< "$(aae_slot_xy $i)"
+  c drag-at 5 5 $x $y >/dev/null; w 10
+  shot card-tip-$(printf %02d $i)-$b
+  K=$(aae_scale "$(aae_png card-tip-none)")
+  aae_over "$b shows a hover tooltip" "$(aae_diff "$(aae_png card-tip-none)" "$(aae_png card-tip-$(printf %02d $i)-$b)" 0 0 533 270 $K)" 1000
+  same "$b's tooltip draws no missing-texture pixels" "$(aae_px "$(aae_png card-tip-$(printf %02d $i)-$b)" magenta 0 0 1600 900)" 0
+  i=$((i + 1))
+done
+c close >/dev/null; w 5; cmd "gamemode creative"; cmd "clear @s"
+
+
+section "advanced_ae: slice 6 Quantum Armor worn in third person"
+cmd "clear @s"; cmd "gamemode creative"
+for pair in head:quantum_helmet chest:quantum_chestplate legs:quantum_leggings feet:quantum_boots; do cmd "item replace entity @s armor.${pair%%:*} with advanced_ae:${pair##*:}"; done
+w 5
+same "the four pieces are worn" "$(c inventory | python3 -c 'import json, sys; print(len([a for a in json.load(sys.stdin).get("armor", []) if a and a.get("item")]))')" 4
+c tp 25.5 100 8.5 >/dev/null; w 5; c look 0 0 >/dev/null
+c key f5 tap >/dev/null; w 40; c key f5 tap >/dev/null; w 40
+shot armor-third-person
+PNG=$(aae_png armor-third-person)
+same "the third-person view of the armored player draws no missing-texture pixels" "$(aae_px "$PNG" magenta 0 0 1600 900)" 0
+same "the client is still running after rendering the worn armor" "$(c screen | python3 -c 'import json, sys; print(json.load(sys.stdin).get("screen", "?"))')" "playing"
+c key f5 tap >/dev/null; w 10; c key f5 tap >/dev/null; w 10; c key f5 tap >/dev/null; w 10
+cmd "clear @s"
+
+section "advanced_ae: slice 6 scenarios not driven in game"
+skip "slice 6: the invalid-pattern indicator (no vanilla recipe damages a tool), the redstone card's hotkey"
+skip "slice 6: the Pattern Encoder hotkey (unbound by default, no way to bind a key from the script yet)"
+skip "slice 6: placing pattern items into a crafter through the terminal list (clicks on its inventory slots do not reach the menu)"
+skip "slice 6: placing the terminal part and the buses by hand and the crafter output limit's effect"

@@ -430,7 +430,8 @@ fn entities_inside(host: &dyn Host, level: LevelRef, lo: Pos, size: [i32; 3]) ->
     // Players by the level's own list too (a player is the one to go for sure).
     let mut all = level.entities_in_owned(host, min, max).unwrap_or_default();
     for p in level.online_players_owned(host).unwrap_or_default() {
-        let e = p.entity();
+        let Some(body) = p.body(host) else { continue };
+        let e = body.entity();
         if !all.contains(&e) {
             all.push(e);
         }

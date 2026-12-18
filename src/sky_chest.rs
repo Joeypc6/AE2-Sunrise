@@ -96,10 +96,11 @@ fn viewers(host: &dyn Host, dim: &'static str, pos: Pos) -> usize {
     for (player, window, opened) in here_now {
         let ok = (|| {
             let p = host.player(player)?;
-            if p.entity().level(host) != here(host) {
+            let body = p.body(host)?;
+            if body.entity().level(host) != here(host) {
                 return None;
             }
-            let at = p.entity().position(host)?;
+            let at = body.entity().position(host)?;
             let d2: f64 = (0..3).map(|i| (at[i] - f64::from(pos[i]) - 0.5).powi(2)).sum();
             if d2 > 64.0 {
                 return None;

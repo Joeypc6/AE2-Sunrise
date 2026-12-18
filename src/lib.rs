@@ -284,7 +284,7 @@ impl Mod {
                 inputs: reach.clone(),
                 outputs: reach,
                 insert_rules: Vec::new(),
-                menu: Some(menu.to_owned()),
+                menu: Some(crate::api::hosts::menu_of(block).unwrap_or(menu).to_owned()),
             });
         }
         // Stage 5: a provider's nine patterns and nine return slots (machines and hoppers put into those from any
@@ -606,6 +606,10 @@ impl Hooks for Mod {
         api::player::dispatch_entity_layers(event);
     }
 
+    fn register_client_item_extensions(&self, _context: &RegistrationContext, event: &mut RegisterClientItemExtensionsEvent<'_>) {
+        api::player::dispatch_client_item_extensions(event);
+    }
+
     // ---- polish: AE2's commands (`/ae2`, `/ae2debug`) and the chunk logger.
 
     fn register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
@@ -757,9 +761,8 @@ impl Hooks for Mod {
 
     fn player_tick_post(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
         let _perf = crate::perf::span(crate::perf::K::PlayerTick);
-        if let HostSide::Server(host) = host
-            && let Some(player) = event.player.entity().uuid(host)
-        {
+        if let HostSide::Server(host) = host {
+            let player = event.player.uuid();
             storage::player_tick(host, player);
             wireless::player_tick(host, player);
             submenu::player_tick(host, player);

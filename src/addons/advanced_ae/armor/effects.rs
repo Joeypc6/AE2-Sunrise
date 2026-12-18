@@ -7,7 +7,8 @@ use mod_api::{
     AttributeModifier, AttributeOperation, ClientHost, Component, Compound, EquipmentSlotGroup, HitHost, Host, HostSide,
     HostTransaction, Identifier, ItemAttributeModifierEvent, ItemKey, ItemPlace, ItemStack, LivingBreatheEvent,
     LivingDamagePreEvent, LivingFallEvent, LivingIncomingDamageEvent, LivingJumpPowerEvent, LivingRef, LivingTravelEvent,
-    LoopContext, LoopSide, MovementInputUpdateEvent, PlayerBreakSpeedEvent, PlayerRef, Registrar, ServerHost, Tag, TravelMode,
+    LoopContext, LoopSide, MovementInputUpdateEvent, PlayerBodyRef, PlayerBreakSpeedEvent, PlayerRef, Registrar,
+    ServerHost, Tag, TravelMode,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -366,7 +367,7 @@ struct Frame {
     stance: Stance,
 }
 
-fn observe(host: &dyn Host, player: PlayerRef, jump_sneak: Option<(bool, bool)>) -> Option<Frame> {
+fn observe(host: &dyn Host, player: PlayerRef, body: PlayerBodyRef, jump_sneak: Option<(bool, bool)>) -> Option<Frame> {
     let keys = KEYS.get()?;
     let stacks: Vec<(Piece, ItemStack)> = player.with_inventory(host, |view| {
         PIECES
@@ -381,7 +382,7 @@ fn observe(host: &dyn Host, player: PlayerRef, jump_sneak: Option<(bool, bool)>)
     if stacks.is_empty() {
         return Some(Frame { stacks, worn: Worn::default(), stance: Stance::default() });
     }
-    let entity = player.entity();
+    let entity = body.entity();
     let living = LivingRef::new(entity);
     let (jump, sneak) = jump_sneak.unwrap_or_else(|| {
         (living.is_jumping(host).unwrap_or(false), entity.is_shift_key_down(host).unwrap_or(false))
@@ -462,10 +463,11 @@ fn tick_owed(before: Option<Stance>, now: &Stance, worn: &Worn, mut owed: [Owed;
 }
 
 fn server_tick(host: &mut dyn ServerHost, player: PlayerRef) {
-    let id = player.entity().id();
+    let Some(body) = player.body(&*host) else { return };
+    let id = body.id().get();
     track(player.uuid(), id);
     let before = stance(LoopSide::Server, id);
-    let Some(frame) = observe(&*host, player, None) else {
+    let Some(frame) = observe(&*host, player, body, None) else {
         publish(LoopSide::Server, id, &Frame { stacks: Vec::new(), worn: Worn::default(), stance: Stance::default() });
         return;
     };
@@ -473,7 +475,7 @@ fn server_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     let creative = player.is_creative(&*host).unwrap_or(false);
     let owed = tick_owed(before, &frame.stance, &frame.worn, take_owed(id));
     if EXTINGUISH.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
-        let _ = player.entity().set_remaining_fire_ticks(host, 0);
+        let _ = body.entity().set_remaining_fire_ticks(host, 0);
     }
     settle(host, player, &frame, owed, creative);
 }
@@ -509,9 +511,10 @@ fn settle(host: &mut dyn ServerHost, player: PlayerRef, frame: &Frame, owed: [Ow
 // ---- The client's tick
 
 fn client_tick_pre(host: &dyn ClientHost, player: PlayerRef) {
-    let id = player.entity().id();
+    let Some(body) = player.body(host) else { return };
+    let id = body.id().get();
     let keys = *KEYS_HELD.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(frame) = observe(host, player, Some(keys)) else {
+    let Some(frame) = observe(host, player, body, Some(keys)) else {
         set_worn(LoopSide::Client, id, None);
         set_stance(LoopSide::Client, id, None);
         return;
@@ -658,7 +661,7 @@ impl PlayerHooks for Effects {
     }
 
     fn breathe(&self, _host: &mut dyn ServerHost, event: &mut LivingBreatheEvent) {
-        let id = event.entity.entity().id();
+        let id = event.entity.entity().id().get();
         if !event.can_breathe && worn(LoopSide::Server, id).is_some_and(|w| w.value[WATER_BREATHING] > 0) {
             event.can_breathe = true;
             owe_card(id, WATER_BREATHING);

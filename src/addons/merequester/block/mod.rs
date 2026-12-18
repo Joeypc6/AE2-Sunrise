@@ -1,3 +1,6 @@
+mod card;
+
+use crate::addons::extendedae::machine_kit::orient;
 use crate::addons::merequester::REQUESTER_BLOCK;
 use crate::addons::merequester::logic::{
     self, DEFAULT_IDLE_ENERGY, DEFAULT_REQUEST_LIMIT, DEFAULT_REQUIRE_CHANNEL, MAX_REQUEST_LIMIT,
@@ -44,6 +47,7 @@ pub(crate) fn register(r: &mut dyn Registrar, _cx: &RegistrationContext) {
         .ticker_when(|_, _, _| true)
         .build();
     let _ = r.block_entity_part(&ty, RequesterBlock);
+    card::register(r);
 }
 
 pub(crate) fn config() -> RequesterConfig {
@@ -243,6 +247,23 @@ pub(crate) fn import_memory_card(state: &mut RequesterState, data: &Compound) ->
     true
 }
 
+pub(crate) fn apply_memory_card(host: &mut dyn ServerHost, dimension: &str, pos: Pos, data: &Compound) -> bool {
+    let mut previous = {
+        let mut map = STATES.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(&(dimension.to_owned(), pos)) else {
+            return false;
+        };
+        let old = entry.state.clone();
+        if !import_memory_card(&mut entry.state, data) {
+            return false;
+        }
+        entry.dirty = true;
+        old
+    };
+    logic::cancel_all_links(host, &mut previous);
+    true
+}
+
 fn load_from_nbt(dim: &str, pos: Pos, nbt: &Compound) -> RequesterState {
     let count = config().requests;
     let mut state = RequesterState::new(count);
@@ -284,17 +305,26 @@ fn remove_block_state(host: &mut dyn ServerHost, pos: Pos) {
 
 fn is_sneaking(host: &dyn ServerHost, player: u128) -> bool {
     host.player(player)
-        .map(|p| {
-            let e = p.entity();
+        .and_then(|p| p.body(host))
+        .is_some_and(|b| {
+            let e = b.entity();
             e.is_shift_key_down(host).unwrap_or(false) || e.is_crouching(host).unwrap_or(false)
         })
-        .unwrap_or(false)
 }
 
 struct RequesterBlock;
 
 #[mod_api::sunrise_part]
 impl BlockPart for RequesterBlock {
+    fn state_for_placement(
+        &self,
+        level: LevelSide<'_>,
+        event: &mut StateForPlacementEvent<'_>,
+    ) -> Option<Option<BlockState>> {
+        let LevelSide::Server(level) = level else { return None };
+        Some(orient::placement_full(level, event))
+    }
+
     fn use_without_item(
         &self,
         side: HostSide<'_>,
