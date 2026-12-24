@@ -757,6 +757,20 @@ pub trait CellHandler: Send + Sync {
     fn drive_sprite(&self, _stack: &ItemStack) -> Option<&'static str> {
         None
     }
+    /// Whether what `stack` holds is preserved: data only, which AE2 never ticks. Its `insert` may store a key other
+    /// than the one given (a frozen form); `list` names the stored keys, and `extract` must answer those, and also the
+    /// given key for what was stored from it (a crafting job takes back what it put in by that key). Such a cell is
+    /// asked on every operation instead of being indexed by key.
+    fn preserves(&self, _stack: &ItemStack) -> bool {
+        false
+    }
+}
+
+/// Whether the registered handler of `stack`'s cell preserves what it holds (`CellHandler::preserves`).
+pub fn cell_preserves(stack: &ItemStack) -> bool {
+    let item = crate::cells::sid(stack);
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().find(|h| h.is_cell(item)).is_some_and(|h| h.preserves(stack))
 }
 
 /// Answers true for a key AE2's own cells must refuse.
