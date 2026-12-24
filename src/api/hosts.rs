@@ -759,6 +759,16 @@ pub trait CellHandler: Send + Sync {
     }
 }
 
+/// Answers true for a key AE2's own cells must refuse.
+pub type CellVeto = fn(&dyn Host, &AeKey) -> bool;
+
+/// Makes AE2's own storage cells (item and fluid, in drives, ME chests and the IO port) and portable cells refuse
+/// the keys `f` answers true for. Registered handlers' cells, `basic_cell` inventories and what is already stored
+/// are unaffected. Registering the same function again does nothing.
+pub fn register_cell_veto(f: CellVeto) {
+    crate::cells::register_veto(f);
+}
+
 /// A basic storage cell of any key type, saved on its item as AE2's own cells are (BasicCellInventory over a
 /// BasicStorageCell of `kind`): what an addon's handler opens for a cell that is AE2's cell for another key type
 /// (Applied Mekanistics' chemical cells). `total_types` at most 63, as AE2's.

@@ -420,7 +420,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, o
                 Some(c) => c,
                 None => {
                     let inv = match cell_type(sid(stack)) {
-                        Some(cell) => Cell::Basic(cell_inventory(stack, cell)),
+                        Some(cell) => Cell::Basic(crate::cells::own_cell_inventory(stack, cell)),
                         None => match crate::api::hosts::open_cell(&*host, stack) {
                             Some(c) => Cell::Addon(c),
                             None => Cell::Creative(cell_config(stack)),
@@ -1405,10 +1405,10 @@ fn fill_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos:
                 put_container(player, dim, pos, carried, &stack, container);
                 fluid_sound(host, player, &resource, true);
                 if n < got {
-                    insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got - n));
+                    crate::cells::returning(|| insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got - n)));
                 }
             } else if got > 0 {
-                insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got));
+                crate::cells::returning(|| insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got)));
             }
         }
     }

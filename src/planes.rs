@@ -301,7 +301,7 @@ fn place_from_network(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: 
         }
         let taken = f.insert(&key, got, Actionable::Modulate);
         if got > taken {
-            crate::storage::insert(host, scope, None, &key, got - taken);
+            crate::cells::returning(|| crate::storage::insert(host, scope, None, &key, got - taken));
         }
         if taken > 0 {
             close_formation(host, f);

@@ -1019,7 +1019,7 @@ fn export_items(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target: Po
     if i64::from(went) < got {
         // Back into the network; what it answers as not stored (a formation plane that refunds) waits at the bus.
         let left = got - i64::from(went);
-        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        let back = crate::cells::returning(|| storage::insert(host, scope, None, key, left)).clamp(0, left);
         crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
@@ -1045,7 +1045,7 @@ fn export_fluid_mb(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, target:
     let went = host.transaction(|host, tx| h.insert(host, tx, &res, got as u32).map_err(|_| ())).unwrap_or(0);
     if i64::from(went) < got {
         let left = got - i64::from(went);
-        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        let back = crate::cells::returning(|| storage::insert(host, scope, None, key, left)).clamp(0, left);
         crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     i64::from(went)
@@ -1068,7 +1068,7 @@ fn export_registered(host: &mut dyn ServerHost, level: LevelRef, pos: Pos, targe
     let went = crate::api::keys::insert_at(host, level, target, face, key, got, Actionable::Modulate);
     if went < got {
         let left = got - went.max(0);
-        let back = storage::insert(host, scope, None, key, left).clamp(0, left);
+        let back = crate::cells::returning(|| storage::insert(host, scope, None, key, left)).clamp(0, left);
         crate::planes::hold(host.dimension(), pos, key.clone(), left - back);
     }
     went
