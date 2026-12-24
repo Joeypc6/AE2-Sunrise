@@ -260,6 +260,10 @@ impl Saved {
 pub(crate) trait Grid {
     fn extract(&mut self, key: &AeKey, amount: i64, modulate: bool) -> i64;
     fn insert(&mut self, key: &AeKey, amount: i64) -> i64;
+    /// Puts back what `extract` gave and no craft used.
+    fn put_back(&mut self, key: &AeKey, amount: i64) -> i64 {
+        self.insert(key, amount)
+    }
     fn stored(&mut self, key: &AeKey) -> i64;
 }
 
@@ -437,7 +441,7 @@ pub(crate) fn perform(view: &PatternView, job: &JobConfig, want: i64, grid: &mut
     for (need, got) in needs.iter().zip(taken) {
         let back = got - if need.consumed { need.amount * done } else { 0 };
         if back > 0 {
-            let put = grid.insert(&need.key, back);
+            let put = grid.put_back(&need.key, back);
             if put < back {
                 bench.queue(&need.key, back - put);
             }
@@ -499,11 +503,11 @@ pub(crate) fn work<N: Grid + power::Grid>(
     Work { busy: true, crafted: true }
 }
 
-/// `pushOutResult` into the grid: the send list, and with `me_export` the output slots.
+/// `pushOutResult` into the grid: the send list (which also holds returned ingredients, so no cell veto may keep it), and with `me_export` the output slots.
 pub(crate) fn push_to_grid(bench: &mut Bench, me_export: bool, grid: &mut dyn Grid) -> bool {
     let mut moved = false;
     for (key, n) in &mut bench.send {
-        let put = grid.insert(key, *n);
+        let put = grid.put_back(key, *n);
         *n -= put;
         moved |= put > 0;
     }

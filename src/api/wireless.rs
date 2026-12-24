@@ -66,6 +66,11 @@ pub fn linked_insert(host: &mut dyn ServerHost, node: LinkedNode, key: &AeKey, a
     }
 }
 
+/// `storage::put_back` for the linked grid: no registered cell veto stops it. What went in.
+pub fn linked_put_back(host: &mut dyn ServerHost, node: LinkedNode, key: &AeKey, amount: i64) -> i64 {
+    crate::cells::put_back(amount, |n| linked_insert(host, node, key, n, Actionable::Modulate))
+}
+
 /// StorageHelper.poweredExtraction from the linked grid, as `storage::extract`.
 pub fn linked_extract(host: &mut dyn ServerHost, node: LinkedNode, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
     if amount <= 0 {

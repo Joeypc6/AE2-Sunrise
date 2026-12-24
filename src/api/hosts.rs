@@ -757,6 +757,30 @@ pub trait CellHandler: Send + Sync {
     fn drive_sprite(&self, _stack: &ItemStack) -> Option<&'static str> {
         None
     }
+    /// Whether what `stack` holds is preserved: data only, which AE2 never ticks. Its `insert` may store a key other
+    /// than the one given (a frozen form); `list` names the stored keys, and `extract` must answer those, and also the
+    /// given key for what was stored from it (a crafting job takes back what it put in by that key). Such a cell is
+    /// asked on every operation instead of being indexed by key.
+    fn preserves(&self, _stack: &ItemStack) -> bool {
+        false
+    }
+}
+
+/// Whether the registered handler of `stack`'s cell preserves what it holds (`CellHandler::preserves`).
+pub fn cell_preserves(stack: &ItemStack) -> bool {
+    let item = crate::cells::sid(stack);
+    let handlers = CELL_HANDLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    handlers.iter().find(|h| h.is_cell(item)).is_some_and(|h| h.preserves(stack))
+}
+
+/// Answers true for a key AE2's own cells must refuse.
+pub type CellVeto = fn(&dyn Host, &AeKey) -> bool;
+
+/// Makes AE2's own storage cells (item and fluid, in drives, ME chests and the IO port) and portable cells refuse
+/// the keys `f` answers true for. Registered handlers' cells, `basic_cell` inventories and what is already stored
+/// are unaffected. Registering the same function again does nothing.
+pub fn register_cell_veto(f: CellVeto) {
+    crate::cells::register_veto(f);
 }
 
 /// A basic storage cell of any key type, saved on its item as AE2's own cells are (BasicCellInventory over a

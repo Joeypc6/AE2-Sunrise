@@ -1,5 +1,14 @@
 # Changelog
 
+## 15.4.21
+
+Addon API 1.8, for mods with their own cells, cables and blocks (`docs/addon-api.md` §16):
+
+- `api::hosts::register_cell_veto`: AE2's own storage and portable cells refuse the keys a mod names.
+- `CellHandler::preserves` and `api::hosts::cell_preserves`: cells whose contents are data only and may be stored under another key.
+- `api::menu::open_terminal_at`: AE2's terminal on another mod's grid node.
+- `api::report_backbone_node`: a cable node with no channel limit.
+
 ## 15.4.19
 
 Pinned to Sunrise Dev 2026-12-02 (`814d486`).

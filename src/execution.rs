@@ -477,7 +477,7 @@ impl CraftingCpu {
         let held: Vec<(AeKey, i64)> = self.inventory.iter().map(|(k, a)| (k.clone(), a)).collect();
         for (key, amount) in held {
             self.changed.insert(key.clone());
-            let inserted = net.insert(&key, amount, Actionable::Modulate);
+            let inserted = crate::cells::put_back(amount, |n| net.insert(&key, n, Actionable::Modulate));
             self.inventory.remove(&key, inserted);
         }
         self.inventory.remove_zeros();

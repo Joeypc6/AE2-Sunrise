@@ -167,8 +167,8 @@ pub(crate) struct Viewer {
     pub(crate) chest_term: bool,
     /// The menu's window id.
     window: Option<i32>,
-    /// A wireless terminal's (`wireless`): an item's menu, no reach to the block; the wireless session checks the item,
-    /// the range and the power instead (`wireless::session_ok`).
+    /// A menu of no block at `pos`: a wireless terminal's or a node terminal's (`node_term`), whose own session checks
+    /// stand in for the block and the reach (`remote_ok`).
     pub(crate) remote: bool,
     /// The store's tick when it opened.
     opened_tick: u64,
@@ -360,6 +360,15 @@ fn own_is(own: &Own<'_>, host_dim: &'static str, d: &'static str, pos: Pos) -> b
     d == host_dim && matches!(own, Some((p, _)) if *p == pos)
 }
 
+/// A preserving cell may store a key other than the one inserted, so it is never indexed by key.
+fn mount_cell(storage: &mut NetworkStorage<Cell>, id: u64, priority: i32, cell: Cell, preserves: bool) {
+    if preserves {
+        storage.mount_volatile(id, priority, cell);
+    } else {
+        storage.mount(id, priority, cell);
+    }
+}
+
 /// Opens `scope`'s storage: its cells mounted (kept while they stay where they are), its storage buses' containers
 /// and interfaces' networks, its formation planes. None when the network is off or already being asked.
 pub(crate) fn open(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, own: &mut Own<'_>) -> Option<Opened> {
@@ -420,7 +429,7 @@ pub(crate) fn open(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, o
                 Some(c) => c,
                 None => {
                     let inv = match cell_type(sid(stack)) {
-                        Some(cell) => Cell::Basic(cell_inventory(stack, cell)),
+                        Some(cell) => Cell::Basic(crate::cells::own_cell_inventory(stack, cell)),
                         None => match crate::api::hosts::open_cell(&*host, stack) {
                             Some(c) => Cell::Addon(c),
                             None => Cell::Creative(cell_config(stack)),
@@ -438,7 +447,8 @@ pub(crate) fn open(host: &mut dyn ServerHost, dim: &'static str, scope: Scope, o
                 Some(level) => holder_priority(&*host, level, &None, *pos),
                 None => 0,
             };
-            mounted.storage.mount(mounted.cells.len() as u64, priority, inv);
+            let preserves = matches!(inv, Cell::Addon(_)) && crate::api::hosts::cell_preserves(stack);
+            mount_cell(&mut mounted.storage, mounted.cells.len() as u64, priority, inv, preserves);
             mounted.cells.push((*d, *pos, *slot, cid, ver));
         }
         // Old cache entries go after a minute.
@@ -1047,6 +1057,11 @@ pub(crate) fn chest_term_open(player: u128) -> bool {
     with_store(|s| s.viewers.get(&player).is_some_and(|v| v.chest_term && v.block == "ae2:chest"))
 }
 
+/// A viewer with no block in reach: a wireless terminal's session, or a node terminal's.
+fn remote_ok(host: &dyn Host, player: u128) -> bool {
+    crate::wireless::session_ok(player) || crate::node_term::session_ok(host, player)
+}
+
 /// The block a player's click acts on, if they still may (AE2's menus' `stillValid`): on, in this level, within 8
 /// blocks of it, with a menu open. A stale record is dropped.
 fn viewer_checked(host: &dyn Host, player: u128) -> Option<(Pos, String, bool)> {
@@ -1054,7 +1069,7 @@ fn viewer_checked(host: &dyn Host, player: u128) -> Option<(Pos, String, bool)> 
         with_store(|s| s.viewers.get(&player).map(|v| (v.dim, v.pos, v.block.clone(), v.chest_term, v.opened_tick, v.remote)))?;
     if remote {
         // A wireless terminal: its session checked the item, the range and the power this tick.
-        if dim != host.dimension() || !crate::wireless::session_ok(player) {
+        if dim != host.dimension() || !remote_ok(host, player) {
             closed(player);
             return None;
         }
@@ -1107,7 +1122,7 @@ pub(crate) fn viewer_for_button(host: &dyn Host, player: u128) -> Option<(Pos, S
     }
     if remote {
         // A wireless terminal: no reach to the block; its session's checks stand in.
-        return crate::wireless::session_ok(player).then_some((pos, block, false));
+        return remote_ok(host, player).then_some((pos, block, false));
     }
     let at = host.player(player)?.body(host)?.entity().position(host)?;
     // A hosted part's record names its virtual position (past the world's top): the reach is to its cable bus's
@@ -1405,10 +1420,10 @@ fn fill_carried(host: &mut dyn ServerHost, player: u128, dim: &'static str, pos:
                 put_container(player, dim, pos, carried, &stack, container);
                 fluid_sound(host, player, &resource, true);
                 if n < got {
-                    insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got - n));
+                    crate::cells::put_back(i64::from(got - n), |n| insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, n));
                 }
             } else if got > 0 {
-                insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, i64::from(got));
+                crate::cells::put_back(i64::from(got), |n| insert(host, scope, own.as_mut().map(|(p, e)| (*p, &mut **e)), key, n));
             }
         }
     }
@@ -2700,5 +2715,81 @@ mod drive_slots_tests {
         assert_eq!((holder_slots("ae2:drive"), holder_slots("ae2:chest")), (10, 1));
         assert!(is_holder("ae2:drive") && is_holder("ae2:chest") && !is_holder("ae2:terminal"));
         assert_eq!(cells_tag("ae2:chest").len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod preserving_tests {
+    use super::*;
+    use crate::api::hosts::{CellInventory, CellStatus};
+
+    /// Stores an inserted key under `frozen`, and gives it back under either.
+    #[derive(Default)]
+    struct Freezer {
+        held: i64,
+    }
+
+    fn fresh() -> AeKey {
+        AeKey::item("preserve_test:bread", "", 0, 0)
+    }
+
+    fn frozen() -> AeKey {
+        AeKey::item("preserve_test:frozen_bread", "", 0, 0)
+    }
+
+    impl CellInventory for Freezer {
+        fn insert(&mut self, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+            if *key != fresh() {
+                return 0;
+            }
+            if mode == Actionable::Modulate {
+                self.held += amount;
+            }
+            amount
+        }
+        fn extract(&mut self, key: &AeKey, amount: i64, mode: Actionable) -> i64 {
+            if *key != fresh() && *key != frozen() {
+                return 0;
+            }
+            let n = amount.min(self.held);
+            if mode == Actionable::Modulate {
+                self.held -= n;
+            }
+            n
+        }
+        fn list(&self) -> Vec<(AeKey, i64)> {
+            if self.held > 0 { vec![(frozen(), self.held)] } else { Vec::new() }
+        }
+        fn status(&self) -> CellStatus {
+            CellStatus::NotEmpty
+        }
+        fn idle_drain(&self) -> f64 {
+            0.0
+        }
+        fn persist(&mut self, _stack: &mut ItemStack) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_preserving_cell_that_rewrites_keys_is_counted_by_what_it_stores() {
+        let mut net: NetworkStorage<Cell> = NetworkStorage::new();
+        mount_cell(&mut net, 0, 0, Cell::Addon(Box::new(Freezer::default())), true);
+        assert!(net.contents().get(&frozen()) == 0);
+        crate::grid::CPU_WATCH.with_borrow_mut(|w| {
+            w.keys = vec![fresh()];
+            w.log.clear();
+        });
+        assert_eq!(net.insert(&fresh(), 10, Actionable::Modulate), 10);
+        let noted = crate::grid::CPU_WATCH.with_borrow_mut(|w| {
+            w.keys.clear();
+            std::mem::take(&mut w.log)
+        });
+        assert_eq!(noted.iter().map(|n| n.3).sum::<i64>(), 10, "a waiting CPU is told");
+        let list = net.contents();
+        assert_eq!((list.get(&frozen()), list.get(&fresh())), (10, 0), "no phantom of the inserted key");
+        assert_eq!(net.extract(&frozen(), 4, Actionable::Modulate), 4, "by the listed key");
+        assert_eq!(net.extract(&fresh(), 3, Actionable::Modulate), 3, "by the inserted key");
+        assert_eq!(net.contents().get(&frozen()), 3);
     }
 }

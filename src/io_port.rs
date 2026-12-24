@@ -109,7 +109,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
             move_out(fields, slot);
             continue;
         };
-        let mut inv = cell_inventory(&stack, cell);
+        let mut inv = crate::cells::own_cell_inventory(&stack, cell);
         if left > 0 {
             let before = left;
             left = with_storage(host, Scope::Grid(pos), None, |st| {
@@ -141,9 +141,9 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
                     if put < got {
                         // What didn't go goes back where it came from.
                         if fill {
-                            st.insert(&key, got - put, Actionable::Modulate);
+                            crate::cells::put_back(got - put, |n| st.insert(&key, n, Actionable::Modulate));
                         } else {
-                            inv.insert(&key, got - put, Actionable::Modulate);
+                            crate::cells::put_back(got - put, |n| inv.insert(&key, n, Actionable::Modulate));
                         }
                     }
                     if put > 0 {

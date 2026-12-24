@@ -177,6 +177,14 @@ pub fn open_host_screen(host: &mut dyn ServerHost, player: u128, pos: super::Pos
     crate::devices::open_block_menu(host, player, pos, &block, false, false)
 }
 
+/// AE2's terminal on the grid of `node`, another mod's block in the host's level that reports itself
+/// (`report_external_node`, `report_backbone_node`, `report_device_node`). The menu stays while the node is reported
+/// and the player is within 8 blocks. False when nothing opened, and always for `crafting`: a crafting grid needs
+/// storage on the node, which another mod's block doesn't give AE2.
+pub fn open_terminal_at(host: &mut dyn ServerHost, player: u128, node: super::Pos, crafting: bool) -> bool {
+    crate::node_term::open(host, player, node, crafting)
+}
+
 /// The Cell Workbench hosted by the item in the player's inventory slot `slot` (ItemPlace::PlayerSlot's numbers, the
 /// armour slots 100..=103 included), as an `ItemMenuHost` opens CellWorkbenchMenu: its cell, cards and config are
 /// kept on that item, and it closes when the item leaves the slot. False when nothing opened.

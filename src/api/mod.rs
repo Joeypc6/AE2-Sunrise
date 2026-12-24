@@ -80,6 +80,12 @@ pub fn report_external_node(host: &mut dyn ServerHost, pos: [i32; 3], node: Exte
     crate::net::report_external(host.dimension(), pos, node);
 }
 
+/// Like [`report_external_node`], but the node carries any number of channels and never costs one (`node.dense` is
+/// ignored). Remove it with [`remove_external_node`].
+pub fn report_backbone_node(host: &mut dyn ServerHost, pos: [i32; 3], node: ExternalNode) {
+    crate::net::report_backbone(host.dimension(), pos, node);
+}
+
 /// The node at `pos` in the host's level is gone (its block broken or unloaded): it leaves the grid at once.
 pub fn remove_external_node(host: &mut dyn ServerHost, pos: [i32; 3]) {
     crate::net::remove_external(host.dimension(), pos);
@@ -204,7 +210,7 @@ pub type Pos = [i32; 3];
 
 /// The addon API's version: major, minor. A minor bump only adds; a major bump may change or remove. An addon
 /// checks it with `api_version()` when it needs something added in a later minor.
-pub const API_VERSION: (u16, u16) = (1, 7);
+pub const API_VERSION: (u16, u16) = (1, 8);
 
 /// `API_VERSION`, as a function an optional dependency can call through `mod_api::if_installed!`.
 pub fn api_version() -> (u16, u16) {

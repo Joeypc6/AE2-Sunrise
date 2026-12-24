@@ -860,7 +860,7 @@ impl<'a> CpuNet<'a> {
         if amount <= 0 {
             return;
         }
-        let stored = self.storage(|st| st.insert(what, amount, Actionable::Modulate)).unwrap_or(0);
+        let stored = self.storage(|st| crate::cells::put_back(amount, |n| st.insert(what, n, Actionable::Modulate))).unwrap_or(0);
         spill(self.host, at, what, amount - stored);
     }
 }
@@ -1210,7 +1210,7 @@ fn refresh_cpus(host: &mut dyn ServerHost, level: LevelRef, dim: &'static str) {
         let via = c.blocks.iter().copied().find(|p| blocks.contains_key(p) && grid_of(dim, *p).is_some());
         for (k, n) in held {
             let stored = match via {
-                Some(v) => quiet(|| storage::with_storage(host, Scope::Grid(v), None, |st| st.insert(&k, n, Actionable::Modulate)).unwrap_or(0)),
+                Some(v) => quiet(|| storage::with_storage(host, Scope::Grid(v), None, |st| crate::cells::put_back(n, |n| st.insert(&k, n, Actionable::Modulate))).unwrap_or(0)),
                 None => 0,
             };
             spill(host, (dim, key), &k, n - stored);
@@ -1414,7 +1414,7 @@ fn run_cpus(host: &mut dyn ServerHost, dim: &'static str, tick: u64) {
     // Results with no CPU left: into the assembler's network (fixD: in its own level), or dropped.
     for (((ad, asm), _), job) in done {
         for (k, n) in job.outputs {
-            let stored = quiet(|| storage::with_storage_in(host, ad, Scope::Grid(asm), None, |st| st.insert(&k, n, Actionable::Modulate)).unwrap_or(0));
+            let stored = quiet(|| storage::with_storage_in(host, ad, Scope::Grid(asm), None, |st| crate::cells::put_back(n, |n| st.insert(&k, n, Actionable::Modulate))).unwrap_or(0));
             spill(host, (ad, asm), &k, n - stored);
         }
     }
@@ -2582,7 +2582,7 @@ fn take_matrix_jobs(s: &mut State, dim: &'static str, crafters: &[Pos]) -> Vec<(
 pub(crate) fn matrix_cancel(host: &mut dyn ServerHost, dim: &'static str, at: Pos, crafters: &[Pos]) {
     for (what, amount) in with_state(|s| take_matrix_jobs(s, dim, crafters)) {
         // Not `quiet`: a CPU waiting for this key takes it, as from CraftingMatrixThread's flush to ME storage.
-        let stored = storage::with_storage_in(host, dim, Scope::Grid(at), None, |st| st.insert(&what, amount, Actionable::Modulate)).unwrap_or(0);
+        let stored = storage::with_storage_in(host, dim, Scope::Grid(at), None, |st| crate::cells::put_back(amount, |n| st.insert(&what, n, Actionable::Modulate))).unwrap_or(0);
         spill(host, (dim, at), &what, amount - stored);
     }
 }

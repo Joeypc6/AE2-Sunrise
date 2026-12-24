@@ -426,6 +426,64 @@ pub(crate) fn cell_inventory(stack: &ItemStack, cell: CellType) -> BasicCellInve
     inv
 }
 
+// ---- Vetoes on AE2's own cells
+
+static VETOES: std::sync::Mutex<Vec<crate::api::hosts::CellVeto>> = std::sync::Mutex::new(Vec::new());
+static ANY_VETO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    static RETURNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn register_veto(f: crate::api::hosts::CellVeto) {
+    let mut v = VETOES.lock().unwrap_or_else(|e| e.into_inner());
+    if !v.iter().any(|g| *g as usize == f as usize) {
+        v.push(f);
+    }
+    ANY_VETO.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Puts back `amount` of what was taken out of the network: `insert` runs as usual first, so a cell made for the key
+/// takes it, and only what that refused is tried again past the vetoes, or it would be lost. What went in.
+pub(crate) fn put_back(amount: i64, mut insert: impl FnMut(i64) -> i64) -> i64 {
+    let put = insert(amount).clamp(0, amount.max(0));
+    if put >= amount || !ANY_VETO.load(std::sync::atomic::Ordering::Acquire) {
+        return put;
+    }
+    put + returning(|| insert(amount - put)).clamp(0, amount - put)
+}
+
+fn returning<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RETURNING.set(self.0);
+        }
+    }
+    let _restore = Restore(RETURNING.replace(true));
+    f()
+}
+
+fn vetoed(key: &AeKey) -> bool {
+    if !ANY_VETO.load(std::sync::atomic::Ordering::Acquire) || RETURNING.get() {
+        return false;
+    }
+    let vetoes = VETOES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // Every insert into a mounted or portable cell runs inside `ext_cache::with_host`.
+    crate::ext_cache::host_do(|h| vetoes.iter().any(|f| f(&*h, key))).unwrap_or(false)
+}
+
+/// [`cell_inventory`] for AE2's own storage and portable cells, the only ones a registered veto reaches (never
+/// `api::hosts::basic_cell` or a handler's).
+pub(crate) fn own_cell_inventory(stack: &ItemStack, cell: CellType) -> BasicCellInventory {
+    let mut inv = cell_inventory(stack, cell);
+    if crate::tool_cells::cell_type(sid(stack)).is_none() {
+        let accepts = inv.accepts.take();
+        inv.accepts = Some(Box::new(move |k: &AeKey| accepts.as_ref().is_none_or(|a| a(k)) && !vetoed(k)));
+    }
+    inv
+}
+
 /// A key that is a storage cell with something in it (AE2 keeps those out of cells).
 fn is_filled_cell_key(key: &AeKey) -> bool {
     key.key_type() == KeyType::Items && cell_type(key.id()).is_some() && key.components().len() > 0 && {
@@ -588,5 +646,75 @@ mod card_slot_tests {
         assert_eq!(key_from_string("^unknown:gas^mod:hydrogen|0|0|"), None);
         assert_eq!(key_from_string("^ae2:i^minecraft:diamond|0|0|"), None);
         assert_eq!(key_from_string("^ae2:f^minecraft:water|0|0|"), None);
+    }
+}
+
+#[cfg(test)]
+mod veto_tests {
+    use super::*;
+    use crate::core::Actionable;
+
+    /// A server with no items, which is all `basic_cell` asks of it.
+    struct NoItems;
+    impl Host for NoItems {}
+    mod_api::impl_host_areas!(NoItems, except(keys));
+    impl mod_api::prelude::KeysHost for NoItems {
+        fn item_keys(&self) -> Vec<ItemKey> {
+            Vec::new()
+        }
+    }
+    impl ServerHost for NoItems {}
+    mod_api::impl_server_host_areas!(NoItems);
+
+    fn refuse_marker(_: &dyn Host, key: &AeKey) -> bool {
+        key.id() == "veto_test:food"
+    }
+
+    fn filled(inv: &mut BasicCellInventory) -> Option<CellContents> {
+        inv.insert(&AeKey::item("minecraft:dirt", "", 0, 0), 4, Actionable::Modulate);
+        inv.persist()
+    }
+
+    #[test]
+    fn a_vetoed_key_is_refused_by_ae2_cells_only() {
+        crate::api::hosts::register_cell_veto(refuse_marker);
+        crate::api::hosts::register_cell_veto(refuse_marker);
+        let registered = VETOES.lock().unwrap().iter().filter(|f| **f as usize == refuse_marker as usize).count();
+        assert_eq!(registered, 1, "the same function is kept once");
+        let stack = ItemStack::of(mod_api::__private::parts_installation::item_key(1));
+        let kind = CellType::item_cell(StorageTier::ALL[0]);
+        let food = AeKey::item("veto_test:food", "", 0, 0);
+        let mut host = NoItems;
+        let mut own = own_cell_inventory(&stack, kind);
+        let mut addon = crate::api::hosts::basic_cell(&host, &stack, KeyType::Items, kind.total_bytes, kind.total_types, 0.5);
+        crate::ext_cache::with_host(&mut host, || {
+            assert_eq!(own.insert(&food, 4, Actionable::Simulate), 0);
+            assert_eq!(own.insert(&food, 4, Actionable::Modulate), 0);
+            assert_eq!(addon.insert(&food, 4, Actionable::Modulate), 4, "a basic_cell inventory never asks the veto");
+            assert_eq!(put_back(3, |n| own.insert(&food, n, Actionable::Modulate)), 3, "a put-back goes back");
+            // With room elsewhere the exemption is not used: 2 of 4 fit the cell made for it, the rest goes past the veto.
+            let mut made_for_it = 0;
+            let put = put_back(4, |n| {
+                let took = n.min(2 - made_for_it);
+                made_for_it += took;
+                took + own.insert(&food, n - took, Actionable::Modulate)
+            });
+            assert_eq!((put, made_for_it), (4, 2));
+            assert_eq!(own.extract(&food, 9, Actionable::Simulate), 5);
+            assert_eq!(own.insert(&food, 1, Actionable::Modulate), 0, "only during the put-back");
+            assert_eq!(own.extract(&food, 2, Actionable::Modulate), 2, "what is stored stays extractable");
+        });
+    }
+
+    #[test]
+    fn a_veto_leaves_other_keys_and_the_saved_bytes_as_they_were() {
+        crate::api::hosts::register_cell_veto(refuse_marker);
+        let stack = ItemStack::of(mod_api::__private::parts_installation::item_key(1));
+        let kind = CellType::item_cell(StorageTier::ALL[0]);
+        let mut host = NoItems;
+        let mut own = own_cell_inventory(&stack, kind);
+        let vetoed = crate::ext_cache::with_host(&mut host, || filled(&mut own));
+        assert!(vetoed.is_some());
+        assert_eq!(vetoed, filled(&mut cell_inventory(&stack, kind)), "the same contents as without a veto");
     }
 }

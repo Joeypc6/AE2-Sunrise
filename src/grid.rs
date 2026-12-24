@@ -29,7 +29,7 @@ pub fn ad_hoc_channels() -> usize {
 pub(crate) fn capacity(base: u32) -> u32 {
     match channel_factor() {
         0 => u32::MAX,
-        f => base * f,
+        f => base.saturating_mul(f),
     }
 }
 

@@ -301,7 +301,7 @@ fn place_from_network(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: 
         }
         let taken = f.insert(&key, got, Actionable::Modulate);
         if got > taken {
-            crate::storage::insert(host, scope, None, &key, got - taken);
+            crate::cells::put_back(got - taken, |n| crate::storage::insert(host, scope, None, &key, n));
         }
         if taken > 0 {
             close_formation(host, f);
@@ -894,7 +894,7 @@ fn give_back(host: &mut dyn ServerHost, mut r: Refund) {
             return;
         }
     }
-    r.amount -= crate::storage::insert(host, Scope::Grid(r.pos), None, &r.key, r.amount);
+    r.amount -= crate::cells::put_back(r.amount, |n| crate::storage::insert(host, Scope::Grid(r.pos), None, &r.key, n));
     debug(&format!("plane: {:?} gives back {want} {} (player {:?}): {} left waiting", r.pos, r.key.id(), to.map(|p| format!("{p:032x}")), r.amount.max(0)));
     if r.amount > 0 {
         queue_back(vec![r]);

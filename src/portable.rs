@@ -186,7 +186,7 @@ impl Open {
         let creative = host.player(player).and_then(|p| p.is_creative(host)).unwrap_or(false);
         Some(Open {
             cell: cell.clone(),
-            inv: cell_inventory(cell, ty),
+            inv: crate::cells::own_cell_inventory(cell, ty),
             power: item_power(cell),
             creative,
             usage: crate::config::config().power_usage_multiplier,
@@ -194,10 +194,15 @@ impl Open {
         })
     }
 
-    fn insert(&mut self, key: &AeKey, n: i64) -> i64 {
-        let fits = self.inv.insert(key, n, Actionable::Simulate);
+    /// What the cell takes of `n`, its charge aside (`host`: for the cell vetoes).
+    fn fits(&mut self, host: &mut dyn ServerHost, key: &AeKey, n: i64) -> i64 {
+        crate::ext_cache::with_host(host, || self.inv.insert(key, n, Actionable::Simulate))
+    }
+
+    fn insert(&mut self, host: &mut dyn ServerHost, key: &AeKey, n: i64) -> i64 {
+        let fits = self.fits(host, key, n);
         let want = if self.creative { fits } else { affordable(key, fits, self.power, self.usage) };
-        let done = if want > 0 { self.inv.insert(key, want, Actionable::Modulate) } else { 0 };
+        let done = if want > 0 { crate::ext_cache::with_host(host, || self.inv.insert(key, want, Actionable::Modulate)) } else { 0 };
         if !self.creative {
             self.power = (self.power - cost(key, done, self.usage)).max(0.0);
         }
@@ -232,7 +237,7 @@ pub(crate) fn store(host: &mut dyn ServerHost, player: u128, s: &Session, cell: 
     }
     let Some(mut open) = Open::new(&*host, player, cell) else { return 0 };
     let key = key_of(&*host, st);
-    let n = open.insert(&key, i64::from(st.count())).clamp(0, i64::from(st.count())) as u32;
+    let n = open.insert(host, &key, i64::from(st.count())).clamp(0, i64::from(st.count())) as u32;
     if n == 0 {
         return 0;
     }
@@ -258,7 +263,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, s: &Session, cell:
         (Some(st), _) if open.fluid && bucket_fluid(sid(st)).is_some() => {
             let fluid = bucket_fluid(sid(st)).unwrap_or_default();
             let key = AeKey::fluid(&fluid, "");
-            if open.inv.insert(&key, 1000, Actionable::Simulate) == 1000 && open.insert(&key, 1000) == 1000 {
+            if open.fits(host, &key, 1000) == 1000 && open.insert(host, &key, 1000) == 1000 {
                 swap_bucket(&*host, &mut cursor, &mut gives, st, "minecraft:bucket");
             }
         }
@@ -271,7 +276,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, s: &Session, cell:
         }
         (Some(st), ROLL_DOWN) => {
             let key = key_of(&*host, st);
-            let n = open.insert(&key, 1) as u32;
+            let n = open.insert(host, &key, 1) as u32;
             cursor = with_count(st, st.count() - n);
         }
         (_, ROLL_UP | 3) => {
@@ -304,7 +309,7 @@ pub(crate) fn button(host: &mut dyn ServerHost, player: u128, s: &Session, cell:
                 return;
             }
             let key = key_of(&*host, st);
-            let n = open.insert(&key, if action & RIGHT != 0 { 1 } else { i64::from(st.count()) }) as u32;
+            let n = open.insert(host, &key, if action & RIGHT != 0 { 1 } else { i64::from(st.count()) }) as u32;
             cursor = with_count(st, st.count() - n);
         }
         (None, _) => {
