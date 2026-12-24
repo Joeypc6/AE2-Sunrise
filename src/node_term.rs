@@ -3,7 +3,7 @@
 
 use crate::cells::{key_of, with_count};
 use crate::storage::{self, Scope};
-use crate::util::{Fields, Pos, debug, here};
+use crate::util::{Fields, PlaceCopy, Pos, debug, here};
 use mod_api::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
