@@ -644,7 +644,18 @@ mod card_slot_tests {
 mod veto_tests {
     use super::*;
     use crate::core::Actionable;
-    use crate::mp_tests::support::{OVERWORLD, StubHost};
+
+    /// A server with no items, which is all `basic_cell` asks of it.
+    struct NoItems;
+    impl Host for NoItems {}
+    mod_api::impl_host_areas!(NoItems, except(keys));
+    impl mod_api::prelude::KeysHost for NoItems {
+        fn item_keys(&self) -> Vec<ItemKey> {
+            Vec::new()
+        }
+    }
+    impl ServerHost for NoItems {}
+    mod_api::impl_server_host_areas!(NoItems);
 
     fn refuse_marker(_: &dyn Host, key: &AeKey) -> bool {
         key.id() == "veto_test:food"
@@ -664,7 +675,7 @@ mod veto_tests {
         let stack = ItemStack::of(mod_api::__private::parts_installation::item_key(1));
         let kind = CellType::item_cell(StorageTier::ALL[0]);
         let food = AeKey::item("veto_test:food", "", 0, 0);
-        let mut host = StubHost::new(OVERWORLD);
+        let mut host = NoItems;
         let mut own = own_cell_inventory(&stack, kind);
         let mut addon = crate::api::hosts::basic_cell(&host, &stack, KeyType::Items, kind.total_bytes, kind.total_types, 0.5);
         crate::ext_cache::with_host(&mut host, || {
@@ -682,7 +693,7 @@ mod veto_tests {
         crate::api::hosts::register_cell_veto(refuse_marker);
         let stack = ItemStack::of(mod_api::__private::parts_installation::item_key(1));
         let kind = CellType::item_cell(StorageTier::ALL[0]);
-        let mut host = StubHost::new(OVERWORLD);
+        let mut host = NoItems;
         let mut own = own_cell_inventory(&stack, kind);
         let vetoed = crate::ext_cache::with_host(&mut host, || filled(&mut own));
         assert!(vetoed.is_some());
