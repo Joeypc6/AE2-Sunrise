@@ -503,11 +503,11 @@ pub(crate) fn work<N: Grid + power::Grid>(
     Work { busy: true, crafted: true }
 }
 
-/// `pushOutResult` into the grid: the send list, and with `me_export` the output slots.
+/// `pushOutResult` into the grid: the send list (which also holds returned ingredients, so no cell veto may keep it), and with `me_export` the output slots.
 pub(crate) fn push_to_grid(bench: &mut Bench, me_export: bool, grid: &mut dyn Grid) -> bool {
     let mut moved = false;
     for (key, n) in &mut bench.send {
-        let put = grid.insert(key, *n);
+        let put = grid.put_back(key, *n);
         *n -= put;
         moved |= put > 0;
     }
