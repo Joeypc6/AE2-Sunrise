@@ -265,7 +265,7 @@ fn auto_stock(host: &mut dyn ServerHost, player: PlayerRef, node: LinkedNode, wo
                 left -= added;
                 let count = merge.get(&slot).map_or(0, |(count, _)| *count) + added;
                 if player.set_inventory_slot(host, slot, with_count(&wanted, count)).is_err() {
-                    crate::cells::returning(|| wireless::linked_insert(host, node, key, i64::from(added), Actionable::Modulate));
+                    wireless::linked_put_back(host, node, key, i64::from(added));
                 }
             }
             acted |= got > 0;

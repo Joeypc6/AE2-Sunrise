@@ -639,6 +639,7 @@ registered AE2 behaves as before and saves are unchanged.
 | Seam | Item | Java |
 |---|---|---|
 | `hosts` | `CellVeto`, `register_cell_veto` | `appeng.api.storage.cells.ICellWorkbenchItem` filters (no direct mirror) |
+| `storage`, `wireless` | `put_back`, `linked_put_back` | `appeng.api.storage.StorageHelper.poweredInsert` |
 | `hosts` | `CellHandler::preserves`, `cell_preserves` | `appeng.api.storage.cells.StorageCell` |
 | `menu` | `open_terminal_at` | `appeng.api.parts.IPartHost`, `appeng.menu.MenuOpener` |
 | shared | `report_backbone_node` | `appeng.api.networking.GridFlags` (a cable with no channel limit) |
@@ -646,8 +647,8 @@ registered AE2 behaves as before and saves are unchanged.
 - `register_cell_veto(f)`: AE2's own item and fluid storage cells (drive, ME chest, IO port) and portable cells refuse
   the keys `f(host, key)` answers true for, in simulation too. Registered handlers' cells and `basic_cell` inventories
   never ask it. What is already stored stays extractable, and what AE2 puts back after taking it out is not refused.
-  `api::storage::insert` is an ordinary insert, so a mod putting back what it took from such a cell may be refused and
-  must keep what `insert` did not take. Registering the same function again does nothing; `f` runs on the server
+  A mod that extracted something it cannot use returns it with `api::storage::put_back` (or `wireless::linked_put_back`),
+  which no veto stops; an ordinary `insert` may be refused, and the mod keeps what it did not take. Registering the same function again does nothing; `f` runs on the server
   thread for every insert, so keep it cheap and do not insert from it.
 - `CellHandler::preserves(stack)` (default false) promises the contents are data only: AE2 never ticks them. Such a
   cell's `insert` may store a key other than the one given (a frozen form). `list` names the stored keys; `extract`
