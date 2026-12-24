@@ -74,6 +74,7 @@ pub(crate) const EXT: &str = "ae2:external_node";
 #[derive(Clone, Copy, PartialEq)]
 enum Reported {
     Cable(crate::api::ExternalNode),
+    Backbone(crate::api::ExternalNode),
     Device(crate::api::device::DeviceNode),
 }
 
@@ -98,6 +99,18 @@ fn with_ext<R>(dim: &'static str, f: impl FnOnce(&mut ExtLevel) -> R) -> R {
 /// A node's report: a new one or a change makes the level's grids again.
 pub(crate) fn report_external(dim: &'static str, pos: Pos, node: crate::api::ExternalNode) {
     let node = Reported::Cable(node);
+    let changed = with_ext(dim, |e| {
+        let seen = e.tick;
+        e.nodes.insert(pos, (node, seen)).is_none_or(|(was, _)| was != node)
+    });
+    if changed {
+        mark_dirty(dim);
+    }
+}
+
+/// A channel-free backbone's report (`api::report_backbone_node`).
+pub(crate) fn report_backbone(dim: &'static str, pos: Pos, node: crate::api::ExternalNode) {
+    let node = Reported::Backbone(node);
     let changed = with_ext(dim, |e| {
         let seen = e.tick;
         e.nodes.insert(pos, (node, seen)).is_none_or(|(was, _)| was != node)
@@ -182,7 +195,7 @@ fn reported(dim: &'static str, pos: Pos) -> Option<Reported> {
 /// The node reported at `pos`, if any (a hosted position never is one; cables only for Joeypc6's API).
 pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::ExternalNode> {
     match reported(dim, pos) {
-        Some(Reported::Cable(n)) => Some(n),
+        Some(Reported::Cable(n) | Reported::Backbone(n)) => Some(n),
         _ => None,
     }
 }
@@ -205,6 +218,7 @@ pub(crate) fn ext_kind(node: &crate::api::ExternalNode) -> NodeKind {
 fn reported_kind(node: &Reported) -> NodeKind {
     match node {
         Reported::Cable(n) => ext_kind(n),
+        Reported::Backbone(n) => NodeKind { max_channels: u32::MAX, dense: true, ..ext_kind(n) },
         Reported::Device(n) => {
             let idle = n.idle_power.max(0.0);
             if n.requires_channel { NodeKind::device(idle) } else { NodeKind::passive(idle) }
@@ -219,7 +233,7 @@ pub(crate) fn ext_opens(node: &crate::api::ExternalNode, d: Pos) -> bool {
 
 fn reported_opens(node: &Reported, d: Pos) -> bool {
     match node {
-        Reported::Cable(n) => ext_opens(n, d),
+        Reported::Cable(n) | Reported::Backbone(n) => ext_opens(n, d),
         Reported::Device(n) => SIDES.iter().position(|s| *s == d).is_some_and(|s| n.sides >> s & 1 == 1),
     }
 }
@@ -2077,6 +2091,27 @@ mod external_node_tests {
         let dense = ExternalNode { idle_power: 2.5, ..ExternalNode::cable(true, 63) };
         assert_eq!(ext_kind(&dense), NodeKind { idle_power: 2.5, ..NodeKind::DENSE_CABLE });
         assert_eq!(ext_kind(&node).max_channels, 8);
+    }
+
+    #[test]
+    fn a_backbone_carries_any_number_of_channels_and_costs_none() {
+        let node = ExternalNode::cable(false, 63);
+        let mut net = Network::new();
+        let at = |x: i32| [x, 64, 0];
+        net.add_node(pack(at(0)), NodeKind::CONTROLLER, at(0));
+        net.add_node(pack(at(1)), reported_kind(&Reported::Backbone(node)), at(1));
+        net.connect(pack(at(0)), pack(at(1)));
+        for i in 0..80 {
+            let p = [1, 65 + i, 0];
+            net.add_node(pack(p), NodeKind::device(0.5), p);
+            net.connect(pack(at(1)), pack(p));
+        }
+        let grids = net.grids();
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].channels_in_use, 80, "no channel limit on the backbone");
+        assert!(!reported_kind(&Reported::Backbone(node)).requires_channel);
+        assert_eq!(crate::grid::capacity(u32::MAX), u32::MAX);
+        assert_eq!(ext_kind(&node).max_channels, 8, "a cable node is as before");
     }
 
     #[test]
