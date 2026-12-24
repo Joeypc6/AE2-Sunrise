@@ -186,7 +186,7 @@ static PROBE_PATTERN_EXT: ProbePatternExtension = ProbePatternExtension;
 #[test]
 fn probe_shared_api_surface() {
     assert_eq!(api::api_version(), api::API_VERSION);
-    assert_eq!(api::API_VERSION, (1, 7));
+    assert_eq!(api::API_VERSION, (1, 8));
 
     let ext = ExternalNode::cable(true, 0b111111);
     assert!(ext.dense);
@@ -205,6 +205,15 @@ fn probe_shared_api_surface() {
         None
     }
     api::register_machine(probe_machine);
+
+    fn probe_veto(_: &dyn Host, _: &AeKey) -> bool {
+        false
+    }
+    let veto: hosts::CellVeto = probe_veto;
+    hosts::register_cell_veto(veto);
+    let _: fn(&ItemStack) -> bool = hosts::cell_preserves;
+    let _: fn(&mut dyn ServerHost, u128, Pos, bool) -> bool = menu::open_terminal_at;
+    let _: fn(&mut dyn ServerHost, Pos, ExternalNode) = api::report_backbone_node;
 
     let stack = GenericStack {
         what: AeKey::item("minecraft:diamond", "", 0, 0),

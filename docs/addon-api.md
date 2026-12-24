@@ -255,9 +255,9 @@ registry by `HostSpec.menu`.
 | 1 `storage` | `GridStatus`, `Energy`, `grid_status`, `list`, `amount_of`, `insert`, `extract`, `energy`, `extract_energy`, `inject_energy`, `key_of_stack`, `stack_of_key`, `key_to_string`, `key_from_string` | `IStorageService`, `MEStorage`, `StorageHelper`, `IEnergyService`, `AEItemKey`, `AEKey.toTagGeneric` |
 | 2 `crafting` | `CraftingLink`, `Requester`, `JobState`, `is_craftable`, `craftables`, `is_requesting`, `request`, `status`, `cancel`, `links_of`, `take_ended` | `ICraftingService`, `ICraftingRequester`, `ICraftingLink` |
 | 3 `keys` | `KeyTypeSpec`, `KeyBridge`, `register_key_type`, `key_type`, `key_types`, `spec_of`, `key` | `AEKeyType`, `AEKeyTypes`, `StackImportStrategy`/`StackExportStrategy`/`ExternalStorageStrategy`, `AEKeyRendering` |
-| 4 `hosts` | `HostKind`, `HostSpec`, `register_host`, `host_slots`, `CellStatus`, `CellInventory`, `CellHandler`, `basic_cell`, `register_cell_handler`, `CpuRole`, `ClusterRule`, `register_cpu_block`, `register_cluster_rule`, `PatternExtension`, `register_pattern_extension` | `PatternProviderLogicHost`, `InterfaceLogicHost`, `PartItem`, `Upgrades`, `ICellHandler`, `StorageCell`, `ICraftingUnitType`, `CraftingCPUCalculator`, `IPatternDetailsDecoder` |
+| 4 `hosts` | `HostKind`, `HostSpec`, `register_host`, `host_slots`, `CellStatus`, `CellInventory`, `CellHandler`, `basic_cell`, `register_cell_handler`, `CellVeto`, `register_cell_veto`, `cell_preserves`, `CpuRole`, `ClusterRule`, `register_cpu_block`, `register_cluster_rule`, `PatternExtension`, `register_pattern_extension` | `PatternProviderLogicHost`, `InterfaceLogicHost`, `PartItem`, `Upgrades`, `ICellHandler`, `StorageCell`, `ICraftingUnitType`, `CraftingCPUCalculator`, `IPatternDetailsDecoder` |
 | 5 `device` | `DeviceNode`, `report_device_node`, `remove_device_node`, `device_status` | `GridHelper.createManagedNode`, `IManagedGridNode`, `GridFlags.REQUIRE_CHANNEL` |
-| 6 `menu` | `PROVIDER_*` ids, `key_name`, `draw_key`, `slot_amount`, `fit_text`, `translate`, `side_panel`, `state_button`, `slot_accepts`, `open_host_screen` | `AEBaseScreen`, `StackSizeRenderer`, `UpgradesPanel`, `SettingToggleButton`, `AppEngSlot`, `MenuOpener` |
+| 6 `menu` | `PROVIDER_*` ids, `key_name`, `draw_key`, `slot_amount`, `fit_text`, `translate`, `side_panel`, `state_button`, `slot_accepts`, `open_host_screen`, `open_terminal_at` | `AEBaseScreen`, `StackSizeRenderer`, `UpgradesPanel`, `SettingToggleButton`, `AppEngSlot`, `MenuOpener` |
 
 How an addon uses it, as an optional or required dependency: it names `ae2 = { version = "^15.4.17" }` (the first
 release with the seams), and it calls `ae2::api::…` from its hooks. It registers in its `register` hook (key types,
@@ -630,3 +630,55 @@ item extension is attached.
   substitution flag, unlike `hosts::pattern_lists`.
 - `client_item_extensions` is called at resource load on the client with the registrar; listeners run in registration
   order. An addon registers its `ClientItemExtensions` there, as AE2 does for nothing itself.
+
+## 16. Amendment net1 (API 1.8)
+
+Generic additions for mods with their own storage cells, cables and blocks. `API_VERSION` is `(1, 8)`. With nothing
+registered AE2 behaves as before and saves are unchanged.
+
+| Seam | Item | Java |
+|---|---|---|
+| `hosts` | `CellVeto`, `register_cell_veto` | `appeng.api.storage.cells.ICellWorkbenchItem` filters (no direct mirror) |
+| `hosts` | `CellHandler::preserves`, `cell_preserves` | `appeng.api.storage.cells.StorageCell` |
+| `menu` | `open_terminal_at` | `appeng.api.parts.IPartHost`, `appeng.menu.MenuOpener` |
+| shared | `report_backbone_node` | `appeng.api.networking.GridFlags` (a cable with no channel limit) |
+
+- `register_cell_veto(f)`: AE2's own item and fluid storage cells (drive, ME chest, IO port) and portable cells refuse
+  the keys `f(host, key)` answers true for, in simulation too. Registered handlers' cells and `basic_cell` inventories
+  never ask it. What is already stored stays extractable, and what AE2 puts back after taking it out is not refused.
+  `api::storage::insert` is an ordinary insert, so a mod putting back what it took from such a cell may be refused and
+  must keep what `insert` did not take. Registering the same function again does nothing; `f` runs on the server
+  thread for every insert, so keep it cheap and do not insert from it.
+- `CellHandler::preserves(stack)` (default false) promises the contents are data only: AE2 never ticks them. Such a
+  cell's `insert` may store a key other than the one given (a frozen form). `list` names the stored keys; `extract`
+  must answer those, and also the given key for what was stored from it, because a crafting job takes back what it
+  waited for by that key. Terminals, monitors and crafting plans see the stored keys. The network asks a preserving
+  cell on every operation instead of indexing it, so use it only for cells that need it. `cell_preserves(stack)` asks
+  the stack's handler.
+- `open_terminal_at(host, player, node, crafting)`: AE2's terminal on the grid of another mod's block that reports
+  itself as a node, with a terminal's clicks and crafting requests. It stays while the node is reported and the player
+  is within 8 blocks. Check your own permissions before calling it. `crafting` must be false: a crafting grid needs
+  storage on the node, and true answers false.
+- `report_backbone_node(host, pos, node)` is `report_external_node` for a cable that carries any number of channels
+  and costs none (`node.dense` is ignored). Call it every tick; remove it with `remove_external_node`.
+- A handler's cell needs nothing else from AE2 to sit in a drive: `CellHandler::drive_sprite` draws it, `status` and
+  `idle_drain` give its light and power draw. Its recipes are the mod's own data-pack recipes, and its tooltip lines the
+  mod's own `item_tooltip` hook.
+
+```rust
+fn no_food_in_ae2_cells(_: &dyn mod_api::Host, key: &ae2::api::AeKey) -> bool {
+    key.id() == "mymod:fresh_bread"
+}
+
+fn server_starting() {
+    ae2::api::hosts::register_cell_veto(no_food_in_ae2_cells);
+}
+
+fn cable_tick(host: &mut dyn mod_api::ServerHost, pos: [i32; 3]) {
+    ae2::api::report_backbone_node(host, pos, ae2::api::ExternalNode::cable(true, 0b11_1111));
+}
+
+fn panel_used(host: &mut dyn mod_api::ServerHost, player: u128, pos: [i32; 3]) {
+    ae2::api::menu::open_terminal_at(host, player, pos, false);
+}
+```
