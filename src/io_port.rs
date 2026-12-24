@@ -141,9 +141,9 @@ pub(crate) fn tick(host: &mut dyn ServerHost, pos: Pos, block: &str, fields: &mu
                     if put < got {
                         // What didn't go goes back where it came from.
                         if fill {
-                            crate::cells::returning(|| st.insert(&key, got - put, Actionable::Modulate));
+                            crate::cells::put_back(got - put, |n| st.insert(&key, n, Actionable::Modulate));
                         } else {
-                            crate::cells::returning(|| inv.insert(&key, got - put, Actionable::Modulate));
+                            crate::cells::put_back(got - put, |n| inv.insert(&key, n, Actionable::Modulate));
                         }
                     }
                     if put > 0 {

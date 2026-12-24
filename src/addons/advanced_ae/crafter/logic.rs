@@ -260,6 +260,10 @@ impl Saved {
 pub(crate) trait Grid {
     fn extract(&mut self, key: &AeKey, amount: i64, modulate: bool) -> i64;
     fn insert(&mut self, key: &AeKey, amount: i64) -> i64;
+    /// Puts back what `extract` gave and no craft used.
+    fn put_back(&mut self, key: &AeKey, amount: i64) -> i64 {
+        self.insert(key, amount)
+    }
     fn stored(&mut self, key: &AeKey) -> i64;
 }
 
@@ -437,7 +441,7 @@ pub(crate) fn perform(view: &PatternView, job: &JobConfig, want: i64, grid: &mut
     for (need, got) in needs.iter().zip(taken) {
         let back = got - if need.consumed { need.amount * done } else { 0 };
         if back > 0 {
-            let put = grid.insert(&need.key, back);
+            let put = grid.put_back(&need.key, back);
             if put < back {
                 bench.queue(&need.key, back - put);
             }

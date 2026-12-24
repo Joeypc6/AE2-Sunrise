@@ -162,6 +162,10 @@ impl logic::Grid for NetGrid<'_> {
         storage::insert(self.host, self.pos, key, amount, Actionable::Modulate)
     }
 
+    fn put_back(&mut self, key: &AeKey, amount: i64) -> i64 {
+        storage::put_back(self.host, self.pos, key, amount)
+    }
+
     fn stored(&mut self, key: &AeKey) -> i64 {
         storage::amount_of(self.host, self.pos, key)
     }

@@ -200,9 +200,10 @@ pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::Extern
     }
 }
 
-/// Whether another mod's block at `pos` is reported as a grid node.
+/// Whether another mod's block at `pos` is reported as a grid node, and still was within the last 40 ticks (the maps
+/// themselves only drop it at a rebuild).
 pub(crate) fn has_node(dim: &'static str, pos: Pos) -> bool {
-    reported(dim, pos).is_some()
+    !is_hosted(pos) && with_ext(dim, |e| e.nodes.get(&pos).is_some_and(|(_, seen)| e.tick.saturating_sub(*seen) <= 40))
 }
 
 /// At a rebuild: the nodes not reported for 40 ticks go (as devices do); the positions left.

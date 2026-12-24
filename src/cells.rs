@@ -443,8 +443,17 @@ pub(crate) fn register_veto(f: crate::api::hosts::CellVeto) {
     ANY_VETO.store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// Runs a put-back of what was just taken out of the network: no veto stops it, or it would be lost.
-pub(crate) fn returning<R>(f: impl FnOnce() -> R) -> R {
+/// Puts back `amount` of what was taken out of the network: `insert` runs as usual first, so a cell made for the key
+/// takes it, and only what that refused is tried again past the vetoes, or it would be lost. What went in.
+pub(crate) fn put_back(amount: i64, mut insert: impl FnMut(i64) -> i64) -> i64 {
+    let put = insert(amount).clamp(0, amount.max(0));
+    if put >= amount || !ANY_VETO.load(std::sync::atomic::Ordering::Acquire) {
+        return put;
+    }
+    put + returning(|| insert(amount - put)).clamp(0, amount - put)
+}
+
+fn returning<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -682,7 +691,16 @@ mod veto_tests {
             assert_eq!(own.insert(&food, 4, Actionable::Simulate), 0);
             assert_eq!(own.insert(&food, 4, Actionable::Modulate), 0);
             assert_eq!(addon.insert(&food, 4, Actionable::Modulate), 4, "a basic_cell inventory never asks the veto");
-            assert_eq!(returning(|| own.insert(&food, 3, Actionable::Modulate)), 3, "a put-back goes back");
+            assert_eq!(put_back(3, |n| own.insert(&food, n, Actionable::Modulate)), 3, "a put-back goes back");
+            // With room elsewhere the exemption is not used: 2 of 4 fit the cell made for it, the rest goes past the veto.
+            let mut made_for_it = 0;
+            let put = put_back(4, |n| {
+                let took = n.min(2 - made_for_it);
+                made_for_it += took;
+                took + own.insert(&food, n - took, Actionable::Modulate)
+            });
+            assert_eq!((put, made_for_it), (4, 2));
+            assert_eq!(own.extract(&food, 9, Actionable::Simulate), 5);
             assert_eq!(own.insert(&food, 1, Actionable::Modulate), 0, "only during the put-back");
             assert_eq!(own.extract(&food, 2, Actionable::Modulate), 2, "what is stored stays extractable");
         });

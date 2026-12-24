@@ -63,10 +63,10 @@ pub fn insert(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64, mod
     }
 }
 
-/// Puts back what was just extracted from the grid of `pos` and could not be used: `insert` with `Modulate` that no
-/// registered cell veto stops, or the items would have nowhere to go. What went in.
+/// Puts back what was just extracted from the grid of `pos` and could not be used: an ordinary
+/// insert first, then past any registered cell veto, or the items would have nowhere to go. What went in.
 pub fn put_back(host: &mut dyn ServerHost, pos: Pos, key: &AeKey, amount: i64) -> i64 {
-    crate::cells::returning(|| insert(host, pos, key, amount, Actionable::Modulate))
+    crate::cells::put_back(amount, |n| insert(host, pos, key, n, Actionable::Modulate))
 }
 
 /// StorageHelper.poweredExtraction: up to `amount` of `key` out of the grid of `pos`; what came out (or would).
