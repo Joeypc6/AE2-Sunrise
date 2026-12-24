@@ -200,6 +200,11 @@ pub(crate) fn external(dim: &'static str, pos: Pos) -> Option<crate::api::Extern
     }
 }
 
+/// Whether another mod's block at `pos` is reported as a grid node.
+pub(crate) fn has_node(dim: &'static str, pos: Pos) -> bool {
+    reported(dim, pos).is_some()
+}
+
 /// At a rebuild: the nodes not reported for 40 ticks go (as devices do); the positions left.
 fn expire_external(dim: &'static str, tick: u64) -> Vec<Pos> {
     with_ext(dim, |e| {

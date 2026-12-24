@@ -37,6 +37,7 @@ mod execution;
 mod grid;
 mod mathexpr;
 mod net;
+mod node_term;
 mod part_screens;
 mod parts;
 mod screens;
@@ -471,6 +472,7 @@ impl Hooks for Mod {
         world::register(r);
         powered::register(r);
         wireless::register(r);
+        node_term::register(r);
         submenu::register(r);
         meteor::register(r);
         handtools::register(r);
@@ -765,6 +767,7 @@ impl Hooks for Mod {
             let player = event.player.uuid();
             storage::player_tick(host, player);
             wireless::player_tick(host, player);
+            node_term::player_tick(host, player);
             submenu::player_tick(host, player);
             access_term::player_tick(host, player);
             matrix::player_tick(host, player);
@@ -782,6 +785,7 @@ impl Hooks for Mod {
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         sky_chest::closed(host, event.player);
         wireless::logged_out(event.player);
+        node_term::logged_out(event.player);
         submenu::logged_out(event.player);
         handtools::logged_out(event.player);
         autocraft::logged_out(event.player);
@@ -848,6 +852,7 @@ impl Hooks for Mod {
         craft_cards::forget_all();
         wrench::forget_all();
         wireless::forget_all();
+        node_term::forget_all();
         submenu::forget_all();
         access_term::forget_all();
         matrix::forget_all();

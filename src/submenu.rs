@@ -70,6 +70,8 @@ pub(crate) enum MenuHost {
     Block { pos: Pos, block: String, chest_term: bool },
     /// A wireless terminal in the player's inventory slot `slot` (ItemPlace::PlayerSlot's numbers).
     Item { slot: i32, item: String },
+    /// AE2's terminal on another mod's node (`api::menu::open_terminal_at`).
+    Node { pos: Pos },
     /// An item in `slot` crafting on its linked grid (`api::menu::open_craft_amount`): it has no menu to return to.
     Linked { slot: i32, item: String, dim: &'static str, pos: Pos },
 }
@@ -81,6 +83,7 @@ pub(crate) enum Target {
     /// A cable bus cell and the side of its part.
     Part(Pos, usize),
     Item(i32),
+    Node(Pos),
     /// No screen.
     Close,
 }
@@ -92,6 +95,7 @@ impl MenuHost {
             MenuHost::Block { chest_term: true, .. } => "ae2:chest",
             MenuHost::Block { block, .. } => block,
             MenuHost::Item { item, .. } | MenuHost::Linked { item, .. } => item,
+            MenuHost::Node { .. } => "ae2:terminal",
         }
     }
 
@@ -103,6 +107,7 @@ impl MenuHost {
             }
             MenuHost::Block { pos, .. } => Target::Block(*pos),
             MenuHost::Item { slot, .. } => Target::Item(*slot),
+            MenuHost::Node { pos } => Target::Node(*pos),
             MenuHost::Linked { .. } => Target::Close,
         }
     }
@@ -112,7 +117,7 @@ impl MenuHost {
     /// whose config cells keep amounts.
     pub(crate) fn takes(&self, menu: &str) -> bool {
         match (self, menu) {
-            (MenuHost::Item { .. } | MenuHost::Linked { .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => true,
+            (MenuHost::Item { .. } | MenuHost::Linked { .. } | MenuHost::Node { .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => true,
             (MenuHost::Block { block, chest_term, .. }, CRAFT_AMOUNT | CRAFT_CONFIRM) => !chest_term && crate::storage::is_terminal(block),
             (MenuHost::Block { block, chest_term: false, .. }, PRIORITY) => crate::priority::has_priority(block) || crate::autocraft::is_provider(block),
             (MenuHost::Block { block, .. }, SET_STOCK) => {
@@ -390,6 +395,9 @@ fn current_host(host: &dyn Host, player: u128) -> Option<MenuHost> {
         return None;
     }
     if remote {
+        if let Some(pos) = crate::node_term::node_of(player) {
+            return Some(MenuHost::Node { pos });
+        }
         let (slot, item, _) = crate::wireless::sub_host(host, player)?;
         return Some(MenuHost::Item { slot, item: item.to_owned() });
     }
@@ -471,6 +479,7 @@ fn return_to_main(host: &mut dyn ServerHost, player: u128) {
         }
         (Target::Part(cell, side), _) => crate::bus::queue_part_open(host, player, cell, side),
         (Target::Item(slot), _) => crate::wireless::reopen(host, player, slot),
+        (Target::Node(pos), _) => crate::node_term::reopen(host, player, pos),
         _ => false,
     };
     debug(&format!("submenu: {player:x} back to {} ({opened})", s.host.icon()));
@@ -501,6 +510,7 @@ fn end_host(host: &mut dyn ServerHost, player: u128, s: &Sub) {
     match s.host {
         MenuHost::Block { .. } => crate::storage::closed(player),
         MenuHost::Item { .. } => crate::wireless::sub_ended(host, player),
+        MenuHost::Node { .. } => crate::node_term::end(player),
         MenuHost::Linked { .. } => {}
     }
     debug(&format!("submenu: {player:x}'s {} closed, host {} let go", s.menu, s.host.icon()));
@@ -551,6 +561,7 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: u128) {
     let alive = match s.host {
         MenuHost::Block { .. } => crate::storage::viewer_alive(&*host, player),
         MenuHost::Item { .. } => crate::wireless::session_ok(player),
+        MenuHost::Node { .. } => crate::node_term::session_ok(&*host, player),
         MenuHost::Linked { slot, ref item, dim, pos } => {
             crate::api::wireless::linked_node(&*host, &(dim.to_owned(), pos)).is_some()
                 && ItemPlace::PlayerSlot { player, slot }.stack_owned(host).is_some_and(|st| sid(&st) == item)

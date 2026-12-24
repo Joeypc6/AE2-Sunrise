@@ -270,6 +270,11 @@ pub(crate) fn screen(block: &str) -> Option<MenuScreenLayout> {
                 Some(base(176.0, 166.0, vec![Some([80.0, 37.0])], 84.0))
             }
         }
+        crate::node_term::MENU => {
+            let rows = layout_rows(on_server_thread(), 97.0);
+            let h = 17.0 + 18.0 * rows as f32 + 97.0;
+            Some(base(195.0, h, Vec::new(), h - 82.0))
+        }
         "ae2:terminal" => {
             let rows = layout_rows(on_server_thread(), 97.0);
             let h = 17.0 + 18.0 * rows as f32 + 97.0;
@@ -304,7 +309,7 @@ pub(crate) fn chest_term_open() -> bool {
 }
 
 fn is_term_screen(block: &str) -> bool {
-    is_terminal(block) || crate::wireless::is_item_term(block) || (block == "ae2:chest" && with_client(|c| c.chest_term))
+    is_terminal(block) || block == crate::node_term::MENU || crate::wireless::is_item_term(block) || (block == "ae2:chest" && with_client(|c| c.chest_term))
 }
 
 /// Whether this terminal screen has the crafting grid (the crafting terminal, the wireless crafting terminal).

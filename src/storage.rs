@@ -167,8 +167,8 @@ pub(crate) struct Viewer {
     pub(crate) chest_term: bool,
     /// The menu's window id.
     window: Option<i32>,
-    /// A wireless terminal's (`wireless`): an item's menu, no reach to the block; the wireless session checks the item,
-    /// the range and the power instead (`wireless::session_ok`).
+    /// A menu of no block at `pos`: a wireless terminal's or a node terminal's (`node_term`), whose own session checks
+    /// stand in for the block and the reach (`remote_ok`).
     pub(crate) remote: bool,
     /// The store's tick when it opened.
     opened_tick: u64,
@@ -1057,6 +1057,11 @@ pub(crate) fn chest_term_open(player: u128) -> bool {
     with_store(|s| s.viewers.get(&player).is_some_and(|v| v.chest_term && v.block == "ae2:chest"))
 }
 
+/// A viewer with no block in reach: a wireless terminal's session, or a node terminal's.
+fn remote_ok(host: &dyn Host, player: u128) -> bool {
+    crate::wireless::session_ok(player) || crate::node_term::session_ok(host, player)
+}
+
 /// The block a player's click acts on, if they still may (AE2's menus' `stillValid`): on, in this level, within 8
 /// blocks of it, with a menu open. A stale record is dropped.
 fn viewer_checked(host: &dyn Host, player: u128) -> Option<(Pos, String, bool)> {
@@ -1064,7 +1069,7 @@ fn viewer_checked(host: &dyn Host, player: u128) -> Option<(Pos, String, bool)> 
         with_store(|s| s.viewers.get(&player).map(|v| (v.dim, v.pos, v.block.clone(), v.chest_term, v.opened_tick, v.remote)))?;
     if remote {
         // A wireless terminal: its session checked the item, the range and the power this tick.
-        if dim != host.dimension() || !crate::wireless::session_ok(player) {
+        if dim != host.dimension() || !remote_ok(host, player) {
             closed(player);
             return None;
         }
@@ -1117,7 +1122,7 @@ pub(crate) fn viewer_for_button(host: &dyn Host, player: u128) -> Option<(Pos, S
     }
     if remote {
         // A wireless terminal: no reach to the block; its session's checks stand in.
-        return crate::wireless::session_ok(player).then_some((pos, block, false));
+        return remote_ok(host, player).then_some((pos, block, false));
     }
     let at = host.player(player)?.body(host)?.entity().position(host)?;
     // A hosted part's record names its virtual position (past the world's top): the reach is to its cable bus's

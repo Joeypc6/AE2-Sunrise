@@ -2112,6 +2112,9 @@ pub(crate) fn menu<'a>(menu: Option<&'a str>) -> Option<&'a str> {
     if menu == Some(MENU) {
         return with_open(|o| o.client.as_ref().and_then(|(_, id)| menu_name(id)));
     }
+    if menu == Some(crate::node_term::MENU) {
+        return Some("ae2:terminal");
+    }
     menu
 }
 
